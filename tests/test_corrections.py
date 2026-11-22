@@ -450,6 +450,7 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             f"{cls.CdTe_example_dir}/v_Cd_example_data",
             bulk_path=cls.CdTe_bulk_data_dir,
             dielectric=cls.CdTe_dielectric,
+            json_filename=False,  # don't write parsed defect dict JSON into the example data folder
         ).defect_dict
 
         cls.ytos_dielectric = [40.7, 40.7, 25.2]  # from legacy Materials Project
