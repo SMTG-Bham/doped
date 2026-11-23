@@ -1342,10 +1342,8 @@ def _get_site_mapping_from_coords_and_indices(
             if lattice is None
             else np.sqrt(pbc_shortest_vectors(lattice, subset_coords, superset_coords, return_d2=True)[1])
         )
-        # summed distances are exactly degenerate for collinear sites (I -> V vs I -> k -> V, with k on the
-        # I-V line; common in unrelaxed structures), so add a tiny concave tie-breaker which favours fewer
-        # displaced sites (squared distances are not degenerate here, but instead favour the chain whenever
-        # the I-k-V angle is obtuse, which we avoid):
+        # summed distances are degenerate for collinear sites (I -> V vs I -> k -> V, with k on the I-V
+        # line; common in unrelaxed structures), so add a tiny concave term to favour fewer moved sites:
         cost = dists**2 if rms else (dists + 1e-6 * np.sqrt(dists))
         site_matches, _ = get_linear_assignment_solution(cost)
         matched_dists = dists[np.arange(len(site_matches)), site_matches]
