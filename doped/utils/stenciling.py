@@ -583,9 +583,16 @@ def _scan_symm_ops_to_place_site_closest_to_frac_coords(
         symm_opped_site.to_unit_cell(in_place=True)  # faster with in_place
         symm_op_pos_dict[i] = symm_opped_site.frac_coords
 
-    # get symm_op which puts defect closest to target_frac_coords:
-    closest_site = min(symm_op_pos_dict.items(), key=lambda x: np.linalg.norm(x[1] - target_frac_coords))
-    return symm_ops[closest_site[0]]
+    # get symm_op which puts defect closest to target_frac_coords. Many operations typically give equally
+    # close positions (up to numerical noise; e.g. placing the defect on symmetry-equivalent sites), so we
+    # compare with a tolerance, breaking ties by taking the lowest (x, y, z) position and then the first
+    # such operation, so that the choice is deterministic:
+    positions = np.array(list(symm_op_pos_dict.values()))
+    keys = np.column_stack([np.linalg.norm(positions - target_frac_coords, axis=1), positions])
+    tied_indices = np.arange(len(positions))
+    for key in keys.T:  # distance to target, then x, y, z
+        tied_indices = tied_indices[key[tied_indices] - key[tied_indices].min() < 1e-5]
+    return symm_ops[tied_indices[0]]
 
 
 def stencil_target_cell_from_big_cell(
@@ -1081,8 +1088,10 @@ def _remove_overlapping_sites(
     Remove sites in ``candidate_new_supercell_sites`` which overlap (within 50%
     of the bulk bond length) either with each other (in which case the site
     which is furthest from any other site in ``candidate_new_supercell_sites``
-    or ``def_new_supercell_sites_to_check`` is kept) or with sites in
-    ``def_new_supercell_sites_to_check``.
+    or ``def_new_supercell_sites_to_check`` is kept, with ties broken by
+    keeping that closest to the defect / stencil centre, then that with the
+    smallest absolute fractional coordinates (for determinism)) or with sites
+    in ``def_new_supercell_sites_to_check``.
 
     Args:
         candidate_new_supercell_sites (list[|PeriodicSite|]):
@@ -1141,6 +1150,8 @@ def _remove_overlapping_sites(
         if def_frac_coords.size
         else np.full(n, np.inf)
     )
+    # distance of each candidate to the stencil centre (i.e. the defect), for tie-breaking below:
+    cand_centre_dists = np.linalg.norm(lattice.get_cartesian_coords(cand_frac_coords - 0.5), axis=1)
 
     def _check_other_sites(idx):
         for other_idx in range(n):
@@ -1161,7 +1172,18 @@ def _remove_overlapping_sites(
                     np.min(cand_cand_dists[other_idx, pair_mask], initial=np.inf),
                     min_cand_def_dists[other_idx],
                 )
-                overlapping_site_indices.add(idx if min_d_idx <= min_d_other else other_idx)
+                # overlapping candidates are often periodic images of the same site, separated only by the
+                # lattice mismatch, which can give (near-)equal ``min_d`` values (up to numerical noise).
+                # So we compare with a tolerance, breaking ties by removing the site furthest from the
+                # defect (being that which would have a new (larger) min distance to the defect than in the
+                # original cell), then by (min) fractional coordinates, to ensure determinism:
+                keys = [
+                    (float(min_d_idx), float(min_d_other)),  # Python floats; no ``inf - inf`` warning
+                    (-cand_centre_dists[idx], -cand_centre_dists[other_idx]),
+                    *zip(-cand_frac_coords[idx], -cand_frac_coords[other_idx], strict=True),
+                ]
+                remove_idx = next((a < b for a, b in keys if abs(a - b) > 1e-5), False)
+                overlapping_site_indices.add(idx if remove_idx else other_idx)
 
     for idx in range(n):
         if pbar is not None:

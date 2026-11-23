@@ -47,6 +47,7 @@ from doped.utils.eigenvalues import get_eigenvalue_analysis
 from doped.utils.parsing import (
     Vasprun,
     _create_unrelaxed_defect_structure,
+    _get_site_mapping_from_coords_and_indices,
     _num_electrons_from_charge_state,
     _simple_spin_degeneracy_from_num_electrons,
     compare_incar_tags,
@@ -2446,6 +2447,20 @@ class DefectsParsingTestCase(unittest.TestCase):
             sorted([0, neighbour.index]),
             [len(si) - 2],
         )
+
+    def test_site_mapping_collinear_tie_break(self):
+        """
+        Test that exactly-degenerate (collinear) site mappings are resolved in
+        favour of fewer displaced sites, rather than by floating point noise
+        (which was previously platform-dependent).
+        """
+        # I -> V (5 Å) and I -> k -> V (2 + 3 Å) have equal summed distances, with k displaced 1e-9 Å
+        # toward V (i.e. noise) making the chain marginally cheaper, but the direct I -> V mapping should
+        # be chosen:
+        mapping = _get_site_mapping_from_coords_and_indices(  # (I, k) defect sites, (k, V) bulk sites:
+            [[-2, 0, 0], [1e-9, 0, 0]], [[0, 0, 0], [3, 0, 0]]
+        )
+        assert sorted((i, j) for _dist, i, j in mapping) == [(0, 1), (1, 0)]  # (defect, bulk) indices
 
     def test_defect_site_indices_split_interstitials(self):
         """
