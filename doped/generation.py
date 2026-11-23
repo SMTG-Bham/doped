@@ -1261,6 +1261,84 @@ def _guess_complex_charge_states(
     return list(range(charge_state_range[0], charge_state_range[1] + 1)), charge_state_guessing_log
 
 
+def _get_constituent_charge_states(
+    defect_complex: DefectComplex, charge_state: int, probability_threshold: float = 0.0075
+) -> list[float] | None:
+    """
+    Get the most probable split of the total charge state of a defect complex
+    over its constituent point defects (e.g. for multi-site charge
+    corrections).
+
+    The probability of each constituent charge state is taken as that of the
+    corresponding oxidation state (of the defect element for substitutions and
+    interstitials, as given by its prevalence in the ICSD, or of the vacant
+    site for vacancies; as in charge state guessing, see
+    ``guess_defect_charge_states``), and the split which maximises the product
+    of the constituent probabilities (out of those which sum to
+    ``charge_state``) is returned. Unlike in charge state guessing, the charge
+    state magnitude factors of ``charge_state_probability`` are not included
+    (as these instead reflect the energy penalty of large isolated (total)
+    charge, while the probability of the total charge state is irrelevant here
+    as we are determining the constituent charge state split under the
+    assumption of a fixed stable total charge state), nor are vacancy charge
+    states beyond neutral (e.g. ``v_O^-1``) or those with probabilities below
+    10% of ``probability_threshold``. Equally probable splits (e.g. a hole on
+    either of two equivalent constituents) are averaged, so that equivalent
+    constituents get equal (possibly fractional) charges.
+
+    Args:
+        defect_complex (|DefectComplex|):
+            |DefectComplex| to split the charge state of.
+        charge_state (int):
+            Total charge state of the defect complex.
+        probability_threshold (float):
+            Charge state probability threshold, as for charge state guessing
+            (see ``guess_defect_charge_states``), 10% of which is the minimum
+            probability for the constituent charge states to consider. Default
+            is 0.0075.
+
+    Returns:
+        list[float] | None:
+            The charges of the constituents (in the same order as
+            ``defect_complex.defects``), or ``None`` if no candidate split of
+            the constituent charge states sums to ``charge_state``. Errors are
+            raised if the oxidation state probabilities cannot be determined
+            (e.g. if oxidation states are not assigned).
+    """
+    log_probabilities = []  # {charge state: log(probability)} for each constituent
+    for defect in defect_complex.defects:
+        orig_oxi = get_defect_site_orig_oxi_state(defect)  # checks vacancy oxi state validity first
+        is_vacancy = defect.defect_type == core.DefectType.Vacancy
+        log_probabilities.append(
+            {
+                oxi - orig_oxi: np.log(p)
+                for oxi, p in _get_possible_oxi_states(defect).items()
+                if p > 0.1 * probability_threshold
+                and not (is_vacancy and (oxi - orig_oxi) * orig_oxi > 0)  # vacancy charge beyond neutral
+            }
+        )
+
+    # maximise the (log) probability product over the constituents, one at a time (as for the convolution
+    # in ``_guess_complex_charge_states``), with {total charge: (max log probability, number of maximising
+    # splits, sum of their constituent charges)}:
+    best: dict[int, tuple[float, int, np.ndarray]] = {0: (0.0, 1, np.zeros(0))}
+    for probabilities in log_probabilities:
+        combined: dict[int, tuple[float, int, np.ndarray]] = {}
+        for total, (log_probability, n_splits, charge_sums) in best.items():
+            for q, log_factor in probabilities.items():
+                candidate = (log_probability + log_factor, n_splits, np.append(charge_sums, n_splits * q))
+                if (prev := combined.get(total + q)) is None or candidate[0] > prev[0] + 1e-9:
+                    combined[total + q] = candidate
+                elif candidate[0] > prev[0] - 1e-9:  # equally probable, so average over the splits
+                    combined[total + q] = (prev[0], prev[1] + n_splits, prev[2] + candidate[2])
+        best = combined
+
+    if charge_state not in best:
+        return None
+    _log_probability, n_splits, charge_sums = best[charge_state]
+    return (charge_sums / n_splits).tolist()
+
+
 def guess_defect_charge_states(
     defect: Defect, probability_threshold: float = 0.0075, return_log: bool = False
 ) -> list[int] | tuple[list[int], list[dict]]:

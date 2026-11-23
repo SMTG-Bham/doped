@@ -55,12 +55,15 @@ from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
 from doped.analysis import _custom_formatwarning
+from doped.core import DefectComplex
+from doped.generation import _get_constituent_charge_states
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
     _get_core_potentials_from_outcar_obj,
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
+    _get_defect_supercell_sites,
     get_core_potentials_from_outcar,
     get_half_max_face_distance,
     get_locpot,
@@ -126,6 +129,37 @@ def _check_if_pathlike_and_get_locpot_or_core_pots(
         )
 
     return locpot_or_outcar
+
+
+def _get_complex_point_charges(defect_entry) -> list[tuple[float, np.ndarray | list]] | None:
+    """
+    Get the default model charge distribution of a charged defect complex for
+    the charge corrections, as the total charge split over its constituent
+    point defects (at their supercell sites), using the most probable split of
+    the charge state (see ``_get_constituent_charge_states``).
+
+    Returns ``None`` (i.e. a single point charge) for point defects, neutral
+    complexes, or if no split of the charge state over the constituents is
+    found, or (with a warning) if the split could not be determined.
+    """
+    if not isinstance(defect_entry.defect, DefectComplex) or not defect_entry.charge_state:
+        return None
+    try:
+        charges = _get_constituent_charge_states(defect_entry.defect, defect_entry.charge_state)
+        if charges is None:  # no split of the charge state over the constituent oxidation states
+            return None
+        if (sites := _get_defect_supercell_sites(defect_entry)) is None:
+            raise ValueError("Constituent supercell sites of the defect complex could not be determined!")
+        return [(q, site.frac_coords) for q, site in zip(charges, sites, strict=True)]
+    except Exception as exc:  # fall back to a single point charge, rather than no correction
+        warnings.warn(
+            f"Could not split the charge of defect complex {defect_entry.name} over its constituent point "
+            f"defects for the charge correction ({exc}), so a single point charge at the complex centroid "
+            f"will be used instead. The (model) charge distribution can be set manually with the "
+            f"``point_charges`` argument of ``DefectEntry.get_kumagai_correction()`` / "
+            f"``get_freysoldt_correction()``."
+        )
+        return None
 
 
 def _check_and_unwrap_point_charges(
@@ -361,8 +395,11 @@ def get_freysoldt_correction(
     (alignment) term.
 
     The defect coordinates are taken as the relaxed defect site by default
-    (``DefectEntry.defect_supercell_site``) -- which is the bulk site for vacancies,
-    but this can be overridden with the ``defect_frac_coords`` keyword argument.
+    (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
+    vacancies, but this can be overridden with the ``defect_frac_coords``
+    keyword argument. For charged defect complexes, the charge is instead split
+    over the constituent point defects with the most probable (estimated) split
+    by default (see ``point_charges``).
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -426,12 +463,22 @@ def get_freysoldt_correction(
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple
             (Gaussian) model charges for the defect (e.g. for the constituents
-            of a defect complex), used in place of the default single charge
-            (total defect charge at the defect site), as with multiple charges
-            in ``sxdefectalign``. The charges must sum to the defect charge
-            state, and are unwrapped to a single (minimum image) configuration.
-            The potential alignment along each axis is then sampled furthest
-            from all charges. Default is ``None`` (single charge).
+            of a defect complex), used in place of a single charge (total
+            defect charge at the defect site), as with multiple charges in
+            ``sxdefectalign``. The charges must sum to the defect charge state,
+            and are unwrapped to a single (minimum image) configuration. The
+            potential alignment along each axis is then sampled furthest from
+            all charges. If ``None`` (default), a single charge is used for
+            point defects and neutral defect complexes (or if
+            ``defect_frac_coords`` is set), while the charge of a charged
+            defect complex is split over its constituent point defects, using
+            the most probable split of the charge state based on the
+            probabilities of the constituent oxidation states (as used in
+            charge state guessing; see
+            :func:`~doped.generation.guess_defect_charge_states`), or a single
+            charge if no such split is found (or, with a warning, if it cannot
+            be determined). Set to ``[]`` to use a single charge for defect
+            complexes.
         **kwargs:
             Additional keyword arguments for the FNV correction; ``q_model``
             (``pymatgen-analysis-defects`` ``QModel`` object for the model
@@ -466,6 +513,12 @@ def get_freysoldt_correction(
         if isinstance(defect_locpot, dict)
         else defect_locpot.structure.lattice
     )
+    if (  # complex: split over constituents (only supported for Gaussian model charges)
+        point_charges is None
+        and "defect_frac_coords" not in kwargs
+        and not getattr(kwargs.get("q_model"), "expnorm", 0)
+    ):
+        point_charges = _get_complex_point_charges(defect_entry)
     defect_frac_coords = kwargs.pop(  # _relaxed_ defect coords (except for vacancies) by default
         "defect_frac_coords", _get_defect_supercell_frac_coords(defect_entry)
     )
@@ -737,7 +790,9 @@ def get_kumagai_correction(
     The defect coordinates are taken as the relaxed defect site by default
     (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
     vacancies, but this can be overridden with the ``defect_coords`` keyword
-    argument.
+    argument. For charged defect complexes, the charge is instead split over
+    the constituent point defects with the most probable (estimated) split by
+    default (see ``point_charges``).
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -761,14 +816,22 @@ def get_kumagai_correction(
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple point
             charges for the defect (e.g. for the constituents of a defect
-            complex), used in place of the default single point charge (total
-            defect charge at ``DefectEntry.defect_supercell_site`` /
-            ``defect_coords``). The charges must sum to the defect charge
-            state. The point charges are unwrapped to a single (minimum image)
-            configuration, and the potential sampling region is then defined by
-            the distance to the nearest point charge (so
-            ``defect_region_radius`` applies around each). Default is ``None``
-            (single point charge).
+            complex), used in place of a single point charge (total defect
+            charge at ``DefectEntry.defect_supercell_site``/``defect_coords``).
+            The charges must sum to the defect charge state. The point charges
+            are unwrapped to a single (minimum image) configuration, and the
+            potential sampling region is then defined by the distance to the
+            nearest point charge (so ``defect_region_radius`` applies around
+            each). If ``None`` (default), a single point charge is used for
+            point defects and neutral defect complexes (or if ``defect_coords``
+            is set), while the charge of a charged defect complex is split over
+            its constituent point defects, using the most probable split of the
+            charge state based on the probabilities of the constituent
+            oxidation states (as used in charge state guessing; see
+            :func:`~doped.generation.guess_defect_charge_states`), or a single
+            point charge if no such split is found (or, with a warning, if it
+            cannot be determined). Set to ``[]`` to use a single point charge
+            for defect complexes.
         defect_region_radius (float):
             Radius of the defect region (in Å). Sites outside the defect region
             are used for sampling the electrostatic potential far from the
@@ -1030,6 +1093,8 @@ def get_kumagai_correction(
         potentials=core_potentials_dict["bulk"],
     )
 
+    if point_charges is None and "defect_coords" not in kwargs:  # charged complex: split over constituents
+        point_charges = _get_complex_point_charges(defect_entry)
     # _relaxed_ defect coords (except for vacancies) by default:
     defect_coords = kwargs.pop("defect_coords", _get_defect_supercell_frac_coords(defect_entry))
     efnv_correction = doped_make_efnv_correction(

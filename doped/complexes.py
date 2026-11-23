@@ -883,9 +883,13 @@ def get_split_vacancies_from_database(*args, verbose: bool | str = False):
     """
     # TODO: ``MP_ES_MACE_lean_lookup_table.csv.gz`` (per-material ES/MACE split vacancy summary table for
     #  all screened MP materials; read with ``pd.read_csv(..., keep_default_na=False)`` so that sodium
-    #  nitride's "NaN" formula stays a string) in the https://github.com/SAM-Laboratory/Split_Vacancies_Screening
-    #  repo may be useful here, e.g. for matching the host structure to the database (by formula and space
-    #  group) before taking candidate split vacancies from the per-material files there.
+    #  nitride's "NaN" formula stays a string) in the
+    #  https://github.com/SAM-Laboratory/Split_Vacancies_Screening repo may be useful here, e.g. for
+    #  matching the host structure to the database (by formula and space group) before taking candidate
+    #  split vacancies from the per-material files there. Note that the symmetry and multiplicity fields
+    #  stored in those per-material files (e.g. ``split_vac_multiplicity``) were computed with a 2025
+    #  development version and are unreliable (~17% of the multiplicities differ from a brute-force count),
+    #  so should be recomputed (e.g. with ``get_complex_defect_multiplicity``) rather than used directly.
     raise NotImplementedError("Not implemented yet.")
 
 

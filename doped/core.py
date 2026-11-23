@@ -399,7 +399,10 @@ class DefectEntry(thermo.DefectEntry):
         The defect coordinates are taken as the relaxed defect site by default
         (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
         vacancies, but this can be overridden with the ``defect_frac_coords``
-        keyword argument.
+        keyword argument. For charged defect complexes, the charge is instead
+        split over the constituent point defects with the most probable
+        (estimated) split by default (see ``point_charges`` in
+        :func:`~doped.corrections.get_freysoldt_correction`).
 
         As a general rule of thumb, the charge correction terms should follow
         relatively consistent trends in terms of magnitudes. A large outlier
@@ -579,7 +582,10 @@ class DefectEntry(thermo.DefectEntry):
         The defect coordinates are taken as the relaxed defect site by default
         (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
         vacancies, but this can be overridden with the ``defect_coords``
-        keyword argument.
+        keyword argument. For charged defect complexes, the charge is instead
+        split over the constituent point defects with the most probable
+        (estimated) split by default (see ``point_charges`` in
+        :func:`~doped.corrections.get_kumagai_correction`).
 
         As a general rule of thumb, the charge correction terms should follow
         relatively consistent trends in terms of magnitudes. A large outlier
