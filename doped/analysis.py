@@ -533,26 +533,25 @@ def _defect_complex_from_sites_info(
 
     # UNWRAP COMPLEX SITES
 
-    # the complex should be unwrapped once, here according to the sites corresponding to Defect.site.
-    # other sets of sites use the same unwrapping to avoid inconsistent unwrappings eg if a site relaxes
-    # across WS cell boundary
+    # the complex should be unwrapped once, here according to the sites corresponding to Defect.site. Other
+    # sets of sites follow this unwrapping (each taking the periodic image nearest its unwrapped
+    # Defect.site; see ``_centroid``) to avoid inconsistent unwrappings (e.g. if a site relaxes across the
+    # WS cell boundary)
     unwrapped_obj_fc = _get_unwrapped_complex_frac_coords(bulk_supercell, defect_obj_sites_sc)
-    image_cells = [  # the (integer) cell each constituent is unwrapped into, shared by all site sets
+    image_cells = [  # the (integer) cell each ``Defect.site`` is unwrapped into
         np.rint(obj_fc - site.frac_coords)
         for site, obj_fc in zip(defect_obj_sites_sc, unwrapped_obj_fc, strict=True)
     ]
 
-    # centroids in the supercell frame
-    bulk_site_centroid, defect_site_centroid = (
-        np.mean(
-            [
-                site.frac_coords + image_cell
-                for site, image_cell in zip(sites_list, image_cells, strict=True)
-            ],
-            axis=0,
-        )
-        for sites_list in (defect_sites_in_bulk, defect_sites)
-    )
+    def _centroid(sites):
+        # a site can be stored in a different periodic image to its ``Defect.site`` (e.g. an atom which
+        # relaxed across a cell face), so shift each by whole lattice vectors (``np.rint``) to the image
+        # nearest its unwrapped ``Defect.site``, before averaging:
+        frac_coords = np.array([site.frac_coords for site in sites])
+        return np.mean(frac_coords + np.rint(unwrapped_obj_fc - frac_coords), axis=0)
+
+    # centroids in the supercell frame:
+    bulk_site_centroid, defect_site_centroid = _centroid(defect_sites_in_bulk), _centroid(defect_sites)
 
     # TRANSFORM COMPLEX SITES TO PRIMITIVE CELL
 
