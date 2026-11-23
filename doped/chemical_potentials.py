@@ -3327,8 +3327,9 @@ class ChemicalPotentialGrid(MSONable):
                 )
                 for i in range(n_dims)
             ]
-            grid = np.meshgrid(*grid_ranges, indexing="ij")  # Create N-dimensional grid
-            grid_points = np.vstack([g.ravel() for g in grid]).T  # Flatten the grid to points
+            # flattened N-D grid of points, without full-grid temporaries (for memory):
+            grid_points = np.stack(np.meshgrid(*grid_ranges, indexing="ij", copy=False), axis=-1)
+            grid_points = grid_points.reshape(-1, n_dims)
 
             # Delaunay triangulation to get points inside the convex hull
             grid_with_values = _griddata_linear_in_hull(
@@ -3340,10 +3341,11 @@ class ChemicalPotentialGrid(MSONable):
                 coords_hull, values_hull, n_points=n_points, resolution=resolution, max_points=max_points
             )  # resolution handling in ``_lattice_in_hull``
 
-        grid_df = pd.DataFrame(
-            grid_with_values,
+        grid_df = pd.DataFrame(  # round in-place & don't copy, to minimise memory for large grids
+            np.round(grid_with_values, decimal_places, out=grid_with_values),
             columns=[*list(independent_vars.columns), *list(dependent_vars.columns)],
-        ).round(decimal_places)
+            copy=False,
+        )
 
         if include_vertices:  # prepend the exact (unrounded) vertices, ensuring the chemical potential
             # limits are in the grid `exactly` (``drop_duplicates`` only drops exactly-equal rows):
@@ -3697,18 +3699,13 @@ def _lattice_in_hull(
     # more precision is needed in output predictions, can just scale ``n_points`` as needed). Can always
     # be implemented if needed
 
-    verts_per_simplex = vertices[simplices]  # shape (S, k_s+1, k); where S is the number of simplices
-
-    # Vectorised Cartesian coordinates (and interpolated values if dependent_var is provided):
-    # points_inside: (S, L, k) -> reshape -> (S*L, k)
-    points_inside = np.einsum("LK,SKk->SLk", bary_coords, verts_per_simplex).reshape(-1, k)  # K = k_s+1
-    if Y is None:
-        return points_inside
-
-    Y_2d = np.asarray(Y).reshape(len(Y), -1)  # (n, m); promotes (n,) -> (n, 1)
-    vals_per_simplex = Y_2d[simplices]  # (S, k_s+1, m)
-    Y_inside = np.einsum("LK,SKm->SLm", bary_coords, vals_per_simplex).reshape(-1, Y_2d.shape[1])
-    return np.hstack((points_inside, Y_inside))
+    # Vectorised Cartesian coordinates (and interpolated values if ``Y`` is provided), written directly
+    # into the output array to avoid output-sized temporaries: (S, L, k[+m]) -> reshape -> (S*L, k[+m]):
+    Y_2d = np.empty((len(vertices), 0)) if Y is None else np.asarray(Y).reshape(len(Y), -1)  # (n, m)
+    out = np.empty((len(simplices), len(bary_coords), k + Y_2d.shape[1]))  # S = number of simplices
+    np.einsum("LK,SKk->SLk", bary_coords, vertices[simplices], out=out[..., :k])  # K = k_s+1
+    np.einsum("LK,SKm->SLm", bary_coords, Y_2d[simplices], out=out[..., k:])  # (S, L, m)
+    return out.reshape(-1, out.shape[-1])
 
 
 def _griddata_linear_in_hull(
@@ -3758,7 +3755,9 @@ def _griddata_linear_in_hull(
         simplex_indices = np.where(np.all(bary >= -tol, axis=1), 0, -1)  # (L,)
     else:  # setup Delaunay triangulation
         delaunay_tri = Delaunay(X, qhull_options=qhull_options)
-        simplex_indices = delaunay_tri.find_simplex(xi, tol=tol)  # simplex indices; (L,) -> L is len(xi)
+        simplex_indices = np.concatenate(  # simplex indices; (L,) -> L is len(xi); chunked as ``find_...``
+            [delaunay_tri.find_simplex(c, tol=tol) for c in np.array_split(xi, len(xi) // 2**20 + 1)]
+        )  # ``...simplex`` copies its input (e.g. otherwise +4 GB for a 1e8-point 4D grid)
         simplices = delaunay_tri.simplices  # (S, k+1)
         transform = delaunay_tri.transform  # (S, k+1, k)
 
