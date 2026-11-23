@@ -371,8 +371,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         # slightly higher atol here, due to LOCPOT sub-sampling for file compression on repo:
         assert np.isclose(dp.defect_dict["v_Cd_-2"].get_ediff(), 8.398, atol=2e-3)
         # Int_Te_3_2 parsed as a Te_i + v_Cd + Cd_i complex (``site_tol = 0.4``), with the eFNV correction
-        # evaluated at its centroid (-6.2009 eV as a Te_i point defect, with ``site_tol=None``):
-        assert np.isclose(dp.defect_dict["Int_Te_3_2"].get_ediff(), -6.2046, atol=1e-3)
+        # charge split over the constituents (v_Cd -2, Cd_i +2, Te_i +2; -6.2046 eV with a single point
+        # charge at its centroid, and -6.2009 eV as a Te_i point defect, with ``site_tol=None``):
+        assert np.isclose(dp.defect_dict["Int_Te_3_2"].get_ediff(), -6.2160, atol=1e-3)
 
     def _check_default_CdTe_DefectsParser_outputs(
         self, CdTe_dp, recorded_warnings, multiple_outcars_warning=True, dist_tol=1.5, test_attributes=True
@@ -657,7 +658,7 @@ class DefectsParsingTestCase(unittest.TestCase):
                 for i in [
                     "Estimated error in the Kumagai (eFNV) charge correction for certain defects",
                     "greater than the `error_tolerance` (= 0.010 eV):",
-                    "Int_Te_3_2: 0.014 eV",
+                    "Int_Te_3_2: 0.026 eV",
                     "You may want to check the accuracy",
                 ]
             )
@@ -808,10 +809,10 @@ class DefectsParsingTestCase(unittest.TestCase):
             "charge correction for certain defects is greater than the `error_tolerance` (= 1.00e-03 eV):",
             "v_Cd_-2: 1.08e-02 eV",
             # "v_Cd_-1: 8.46e-03 eV",  # now not printed because not stable charge states
-            "Int_Te_3_1: 4.37e-03 eV",
+            "Int_Te_3_1: 3.79e-03 eV",
             "Te_Cd_+1: 4.24e-03 eV",
             # "Int_Te_3_Unperturbed_1: 4.91e-03 eV",  # now not printed because not stable charge states
-            "Int_Te_3_2: 1.35e-02 eV",
+            "Int_Te_3_2: 2.55e-02 eV",
             "You may want to check the accuracy of the corrections by",
             "(using `defect_entry.get_freysoldt_correction()` with `plot=True`)",
             "(using `defect_entry.get_kumagai_correction()` with `plot=True`)",
@@ -1855,7 +1856,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             )
             assert (
                 f"Estimated error in the Kumagai (eFNV) charge correction for defect "
-                f"{parsed_int_Te_2_fake_aniso.name} is 0.151 eV (i.e. which is greater than the "
+                f"{parsed_int_Te_2_fake_aniso.name} is 0.131 eV (i.e. which is greater than the "
                 f"`error_tolerance`: 0.025 eV). You may want to check the accuracy of the correction "
                 f"by plotting the site potential differences (using "
                 f"`defect_entry.get_kumagai_correction()` with `plot=True`). Large errors are often due "
@@ -1872,9 +1873,11 @@ class DefectsParsingTestCase(unittest.TestCase):
             atol=3e-3,
         )  # uncorrected energy
         # Int_Te_3_2 is parsed as a Cd_i-Te_i-v_Cd complex with the default ``site_tol``, so the eFNV
-        # sampling region is centred on the complex centroid, rather than the Te_i site (``site_tol=None``,
-        # which gives -4.9912 eV with an error of 0.157 eV here); differences exaggerated by this ε:
-        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -5.0034, atol=1e-3)
+        # model charge is split over the constituents (v_Cd -2, Cd_i +2, Te_i +2) by default (-5.0034 eV
+        # with a single point charge at the complex centroid, and -4.9912 eV with an error of 0.157 eV for
+        # the Te_i point defect, with ``site_tol=None``); differences greatly exaggerated by this weak
+        # screening (ε):
+        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -4.7063, atol=1e-3)
 
         # test isotropic dielectric but only OUTCAR present:
         with warnings.catch_warnings(record=True) as w:
@@ -1884,9 +1887,13 @@ class DefectsParsingTestCase(unittest.TestCase):
                 dielectric=self.CdTe_dielectric,
                 charge_state=2,
             ).defect_entry
-        assert len(w) == 1  # no charge correction warning with iso dielectric, parsing from OUTCARs,
-        # but multiple OUTCARs present -> warning
-        assert np.isclose(parsed_int_Te_2.get_ediff(), -6.2046, atol=1e-3)  # complex; see above
+        # multiple OUTCARs present -> warning, and the estimated eFNV error with the charge split over the
+        # complex constituents (default) is just above the default tolerance (0.014 eV with a single point
+        # charge at the complex centroid):
+        assert len(w) == 2
+        assert "Multiple `OUTCAR` files found in defect directory" in str(w[0].message)
+        assert "charge correction for defect Int_Te_3_2 is 0.026 eV" in str(w[1].message)
+        assert np.isclose(parsed_int_Te_2.get_ediff(), -6.2160, atol=1e-3)  # complex; see above
 
         # test warning when only OUTCAR present but no core level info (ICORELEVEL != 0)
         shutil.move(
@@ -2924,7 +2931,13 @@ class DefectsParsingTestCase(unittest.TestCase):
             )
 
             assert np.isclose(raw_efnv.correction_energy, efnv_w_doped_site.correction_energy, atol=1e-3)
-            assert np.isclose(raw_efnv.correction_energy, sum(Te_i_ent.corrections.values()), atol=1e-3)
+            # Int_Te_3_1 is parsed as a Te_i-Te_i-v_Te complex (Te dimer on a Te site), for which the
+            # charge is split over the constituents by default (v_Te +1), so compare a single point charge
+            # at the doped defect site:
+            single_site_corr = Te_i_ent.get_kumagai_correction(
+                defect_coords=Te_i_ent.sc_defect_frac_coords, verbose=False
+            )
+            assert np.isclose(raw_efnv.correction_energy, single_site_corr.correction_energy, atol=1e-3)
             assert np.isclose(raw_efnv.correction_energy, correction_energy, atol=1e-3)
 
             efnv_w_fcked_site = make_efnv_correction(

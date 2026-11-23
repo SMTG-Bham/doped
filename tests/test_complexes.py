@@ -10,6 +10,7 @@ import unittest
 import warnings
 from collections import Counter
 from itertools import permutations
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ from pymatgen.core.structure import Molecule, PeriodicSite, Structure
 from test_generation import _check_defect_entry
 from test_utils import EXAMPLE_DIR
 
+from doped.analysis import defect_from_structures
 from doped.complexes import (
     are_equivalent_molecules,
     classify_vacancy_geometry,
@@ -32,11 +34,12 @@ from doped.complexes import (
 from doped.core import (
     DefectComplex,
     Interstitial,
+    Substitution,
     Vacancy,
     _get_oxi_state_modes,
     defect_structure_from_sites,
 )
-from doped.generation import DefectsGenerator
+from doped.generation import DefectsGenerator, _get_constituent_charge_states
 from doped.utils.parsing import get_matching_site
 from doped.utils.supercells import _get_unwrapped_complex_frac_coords
 from doped.utils.symmetry import (
@@ -241,6 +244,65 @@ class ComplexDefectGenerationTest(unittest.TestCase):
         assert not any(
             "Some input defect sites are less than 0.1" in str(warning.message)  # no Å codepoint issues
             for warning in w
+        )
+
+    def test_generate_complex_clusters_Ga2O3(self):
+        """
+        Test ``DefectsGenerator.generate_complex_clusters``, for nearest-
+        neighbour V_Ga + Si_Ga pairs in R-3c Ga2O3.
+
+        Each Ga site (C3 site symmetry, 4 per primitive cell) has one Ga
+        neighbour along its C3 axis (2.84 Å) and three off-axis Ga neighbours
+        (2.95 Å), giving one C3 complex with multiplicity 4 (= 4 x 1) and one
+        C1 complex with multiplicity 12 (= 4 x 3).
+        """
+        bulk_supercell = self.Ga2O3_defect_gen.bulk_supercell
+        self.Ga2O3_defect_gen.generate_complex_clusters(
+            ["v_Ga", "Si_Ga"], allow_repeats=False, max_diameter=3.25
+        )
+        complexes = {  # complex names without charge states
+            entry.name.rsplit("_", 1)[0]: entry
+            for entry in self.Ga2O3_defect_gen.defect_entries.values()
+            if isinstance(entry.defect, DefectComplex)
+        }
+        expected = {"v_Ga-2.84-Si_Ga-C3": ("C3", 4), "v_Ga-2.95-Si_Ga-C1": ("C1", 12)}
+        assert set(complexes) == set(expected)
+
+        host_order = group_order_from_schoenflies("D3d")  # R-3c point group
+        for name, (point_group, multiplicity) in expected.items():
+            print(f"Checking {name}")
+            defect_complex = complexes[name].defect
+            assert defect_complex.point_group == point_group
+            assert defect_complex.multiplicity == multiplicity
+            assert multiplicity * group_order_from_schoenflies(point_group) == host_order  # orbit-stab.
+
+            # parsing the generated complex supercell back gives the same complex:
+            parsed_complex = defect_from_structures(
+                complexes[name].defect_supercell, bulk_supercell, _parameter_order_warn=False
+            )
+            assert isinstance(parsed_complex, DefectComplex)
+            assert parsed_complex.point_group == point_group
+            assert parsed_complex.multiplicity == multiplicity
+            # (unrelaxed) point symmetry with a bulk reference; previously gave C1 for the C3 complex, as
+            # its Si_Ga site is in a different periodic image to the bulk site, giving the wrong centroid:
+            assert (
+                point_symmetry_from_structure(complexes[name].defect_supercell, bulk_supercell)
+                == point_group
+            )
+
+        # an off-axis (2.95 Å) V_Ga + Si_Ga pair, built from the generated point defect sites, gives the
+        # same multiplicity with ``get_complex_defect_multiplicity``:
+        vacancy_site = self.Ga2O3_defect_gen["v_Ga_-3"].defect_supercell_site
+        substitution_site = next(  # selected by distance, so independent of the equivalent site ordering
+            site
+            for site in self.Ga2O3_defect_gen["Si_Ga_+1"].equivalent_supercell_sites
+            if np.isclose(vacancy_site.distance(site), 2.947, atol=1e-2)
+        )
+        assert (
+            get_complex_defect_multiplicity(
+                bulk_supercell, vacancy_sites=[vacancy_site], substitution_sites=[substitution_site]
+            )
+            == 12
         )
 
 
@@ -698,3 +760,230 @@ class GetOxiStateModesTest(unittest.TestCase):
     def test_invalid_input_raises(self):
         with pytest.raises(TypeError, match="must be a pymatgen Structure, Composition or dict"):
             _get_oxi_state_modes("not a valid input")
+
+
+class ConstituentChargeStatesTest(unittest.TestCase):
+    """
+    Tests for the split of defect complex charge states over their constituent
+    point defects (``_get_constituent_charge_states``, used for the default
+    multi-site charge corrections of defect complexes), against the constituent
+    charges assigned in the literature for known complexes (Kröger-Vink
+    effective charges, from EPR, spectroscopy and DFT studies).
+    """
+
+    prototypes: ClassVar[dict] = {  # spacegroup, lattice, species, coords, oxidation states
+        "CdTe": (216, Lattice.cubic(6.48), ["Cd", "Te"], [[0, 0, 0], [0.25] * 3], {"Cd": 2, "Te": -2}),
+        "GaAs": (216, Lattice.cubic(5.653), ["Ga", "As"], [[0, 0, 0], [0.25] * 3], {"Ga": 3, "As": -3}),
+        "NaCl": (225, Lattice.cubic(5.64), ["Na", "Cl"], [[0, 0, 0], [0.5] * 3], {"Na": 1, "Cl": -1}),
+        "AgCl": (225, Lattice.cubic(5.55), ["Ag", "Cl"], [[0, 0, 0], [0.5] * 3], {"Ag": 1, "Cl": -1}),
+        "MgO": (225, Lattice.cubic(4.21), ["Mg", "O"], [[0, 0, 0], [0.5] * 3], {"Mg": 2, "O": -2}),
+        "CaF2": (225, Lattice.cubic(5.46), ["Ca", "F"], [[0, 0, 0], [0.25] * 3], {"Ca": 2, "F": -1}),
+        "ZrO2": (225, Lattice.cubic(5.07), ["Zr", "O"], [[0, 0, 0], [0.25] * 3], {"Zr": 4, "O": -2}),
+        "CeO2": (225, Lattice.cubic(5.41), ["Ce", "O"], [[0, 0, 0], [0.25] * 3], {"Ce": 4, "O": -2}),
+        "SrTiO3": (
+            221, Lattice.cubic(3.905), ["Sr", "Ti", "O"], [[0, 0, 0], [0.5] * 3, [0.5, 0.5, 0]],
+            {"Sr": 2, "Ti": 4, "O": -2},
+        ),
+        "PbTiO3": (
+            221, Lattice.cubic(3.97), ["Pb", "Ti", "O"], [[0, 0, 0], [0.5] * 3, [0.5, 0.5, 0]],
+            {"Pb": 2, "Ti": 4, "O": -2},
+        ),
+        "GaN": (
+            186, Lattice.hexagonal(3.189, 5.185), ["Ga", "N"], [[1 / 3, 2 / 3, 0], [1 / 3, 2 / 3, 0.377]],
+            {"Ga": 3, "N": -3},
+        ),
+        "ZnO": (
+            186, Lattice.hexagonal(3.25, 5.207), ["Zn", "O"], [[1 / 3, 2 / 3, 0], [1 / 3, 2 / 3, 0.382]],
+            {"Zn": 2, "O": -2},
+        ),
+        "CuInSe2": (
+            122, Lattice.tetragonal(5.78, 11.62), ["Cu", "In", "Se"],
+            [[0, 0, 0], [0, 0, 0.5], [0.2257, 0.25, 0.125]], {"Cu": 1, "In": 3, "Se": -2},
+        ),
+        "Cu2ZnSnS4": (
+            82, Lattice.tetragonal(5.434, 10.856), ["Cu", "Cu", "Zn", "Sn", "S"],
+            [[0, 0, 0], [0, 0.5, 0.25], [0, 0.5, 0.75], [0, 0, 0.5], [0.756, 0.757, 0.872]],
+            {"Cu": 1, "Zn": 2, "Sn": 4, "S": -2},
+        ),
+    }  # fmt: skip
+
+    @classmethod
+    def _complex(cls, prototype: str, constituents: list[tuple[str, str, list]]) -> DefectComplex:
+        """
+        Build a |DefectComplex| in the (oxidation state decorated) ideal
+        ``prototype`` bulk structure, from ``(defect type, species,
+        frac_coords)`` constituents (vacancies and substitutions on host sites,
+        interstitials at the given fractional coordinates).
+        """
+        spacegroup, lattice, species, coords, oxi_states = cls.prototypes[prototype]
+        bulk = Structure.from_spacegroup(spacegroup, lattice, species, coords)
+        bulk.add_oxidation_state_by_element(oxi_states)
+        defect_classes = {"v": Vacancy, "sub": Substitution, "i": Interstitial}
+        defects = [
+            defect_classes[defect_type](
+                bulk, PeriodicSite(element, frac_coords, bulk.lattice), multiplicity=1
+            )
+            for defect_type, element, frac_coords in constituents
+        ]
+        return DefectComplex(defects, multiplicity=1, map_to_unit_cell=False)
+
+    def _check_charges(self, prototype, constituents, expected_charges):
+        """
+        Check the split of each total charge state in ``expected_charges``
+        (``{charge state: {constituent name: charge}}``) for the complex.
+        """
+        defect_complex = self._complex(prototype, constituents)
+        for charge_state, charges in expected_charges.items():
+            assert _get_constituent_charge_states(defect_complex, charge_state) == [
+                charges[defect.name] for defect in defect_complex.defects
+            ], (prototype, [defect.name for defect in defect_complex.defects], charge_state)
+
+    def test_dopant_vacancy_complexes_in_oxides(self):
+        """
+        Test acceptor dopant - oxygen vacancy (defect dipole) complexes in
+        perovskite and fluorite oxides, with Kröger-Vink assignments; e.g.
+        (Al'_Ti-V_O^..)^. (= (Al_Ti^-1 - V_O^+2)^+1 and (Al'_Ti-V_O^.)^x in
+        SrTiO3 (e.g. Ogawa et al. JACS 2025), (Fe'_Ti-V_O^..)^. and
+        (Mn''_Ti-V_O^..)^x in SrTiO3 (Merkle & Maier, PCCP 5, 2297 (2003)),
+        (Cu''_Ti-V_O^..)^x in PbTiO3 (Eichel et al., PRL 100, 095504 (2008)),
+        and dopant-vacancy pairs/triplets in YSZ and CeO2.
+        """
+        ti_site, o_site = [0.5, 0.5, 0.5], [0.5, 0.5, 0]  # nearest neighbours in the cubic perovskite cell
+        for prototype, dopant, expected_charges in [
+            ("SrTiO3", "Al", {1: {"Al_Ti": -1, "v_O": 2}, 0: {"Al_Ti": -1, "v_O": 1}}),
+            ("SrTiO3", "Fe", {1: {"Fe_Ti": -1, "v_O": 2}}),
+            ("SrTiO3", "Mn", {0: {"Mn_Ti": -2, "v_O": 2}}),
+            ("PbTiO3", "Cu", {0: {"Cu_Ti": -2, "v_O": 2}}),
+        ]:
+            self._check_charges(
+                prototype, [("sub", dopant, ti_site), ("v", "O", o_site)], expected_charges
+            )
+
+        # (Y'_Zr-V_O^..)^. and (Y'_Zr-V_O^..-Y'_Zr)^x in cubic ZrO2 (YSZ), and Gd-doped CeO2:
+        for prototype, dopant in [("ZrO2", "Y"), ("CeO2", "Gd")]:
+            host = "Zr" if prototype == "ZrO2" else "Ce"
+            o_and_dopant = [("v", "O", [0.25] * 3), ("sub", dopant, [0, 0, 0])]
+            self._check_charges(prototype, o_and_dopant, {1: {f"{dopant}_{host}": -1, "v_O": 2}})
+            self._check_charges(
+                prototype,
+                [*o_and_dopant, ("sub", dopant, [0.5, 0.5, 0])],
+                {0: {f"{dopant}_{host}": -1, "v_O": 2}},
+            )
+
+        # (V''_Zn-Al^._Zn)' and (V''_Zn-H^._i)' in ZnO (Frodason et al., PRB 97, 104109 (2018)):
+        zn_site, o_site = [1 / 3, 2 / 3, 0], [1 / 3, 2 / 3, 0.382]
+        self._check_charges(
+            "ZnO", [("v", "Zn", zn_site), ("sub", "Al", [4 / 3, 2 / 3, 0])], {-1: {"v_Zn": -2, "Al_Zn": 1}}
+        )
+        h_site = [1 / 3, 2 / 3, o_site[2] - 1.0 / 5.207]  # H 1 Å from the O neighbour, inside V_Zn
+        self._check_charges(
+            "ZnO", [("v", "Zn", zn_site), ("i", "H", h_site)], {-1: {"v_Zn": -2, "H_i": 1}}
+        )
+
+    def test_semiconductor_complexes(self):
+        """
+        Test defect complexes in semiconductors with established constituent
+        charges; the CdTe A-centres (V_Cd-Cl_Te and V_Cd-In_Cd; acceptor
+        complexes with (0/-) levels, e.g. Krasikov & Sankin, J.
+
+        Mater. Chem. A 5, 3503 (2017)), V_Ga-O_N, Mg_Ga-H_i and C_N-O_N in GaN
+        (Van de Walle & Neugebauer, J. Appl. Phys. 95, 3851 (2004); Neugebauer
+        & Van de Walle, PRL 75, 4452 (1995); Demchenko et al., PRL 110, 087404
+        (2013)), Si_Ga-V_Ga in GaAs (Northrup & Zhang, PRB 47, 6791 (1993)),
+        and the charge-neutral defect clusters in CuInSe2 (Zhang et al., PRB
+        57, 9642 (1998)) and Cu2ZnSnS4 (Chen et al., PRB 81, 245204 (2010) and
+        Adv. Mater. 25, 1522 (2013)).
+        """
+        for donor, donor_site in [("Cl", [0.25] * 3), ("In", [0.5, 0.5, 0])]:  # CdTe A-centres
+            name = f"{donor}_{'Te' if donor == 'Cl' else 'Cd'}"
+            self._check_charges(
+                "CdTe",
+                [("v", "Cd", [0, 0, 0]), ("sub", donor, donor_site)],
+                {-1: {"v_Cd": -2, name: 1}, 0: {"v_Cd": -1, name: 1}},
+            )
+
+        ga_site, n_site = [1 / 3, 2 / 3, 0], [1 / 3, 2 / 3, 0.377]
+        self._check_charges(
+            "GaN", [("v", "Ga", ga_site), ("sub", "O", n_site)], {-2: {"v_Ga": -3, "O_N": 1}}
+        )
+        h_site = [1 / 3, 2 / 3, n_site[2] + 1.0 / 5.185]  # H 1 Å from N (antibonding site)
+        self._check_charges(
+            "GaN", [("sub", "Mg", ga_site), ("i", "H", h_site)], {0: {"Mg_Ga": -1, "H_i": 1}}
+        )
+        self._check_charges(
+            "GaN", [("sub", "C", n_site), ("sub", "O", [4 / 3, 2 / 3, 0.377])], {0: {"C_N": -1, "O_N": 1}}
+        )
+        self._check_charges(
+            "GaAs", [("v", "Ga", [0, 0, 0]), ("sub", "Si", [0.5, 0.5, 0])], {-2: {"v_Ga": -3, "Si_Ga": 1}}
+        )
+        self._check_charges(  # (2V'_Cu-In^.._Cu)^x in CuInSe2
+            "CuInSe2",
+            [("sub", "In", [0, 0, 0]), ("v", "Cu", [0, 0.5, 0.25]), ("v", "Cu", [0.5, 0, -0.25])],
+            {0: {"In_Cu": 2, "v_Cu": -1}},
+        )
+        for constituents, expected_charges in [  # Cu2ZnSnS4 clusters
+            ([("sub", "Cu", [0, 0.5, 0.75]), ("sub", "Zn", [0, 0, 1])], {0: {"Cu_Zn": -1, "Zn_Cu": 1}}),
+            (
+                [
+                    ("sub", "Sn", [0, 0.5, 0.75]),
+                    ("sub", "Cu", [1, 0.5, 0.75]),
+                    ("sub", "Cu", [-1, 0.5, 0.75]),
+                ],
+                {0: {"Sn_Zn": 2, "Cu_Zn": -1}},
+            ),
+            ([("v", "Cu", [0, 0, 0]), ("sub", "Zn", [0, 0.5, 0.25])], {0: {"v_Cu": -1, "Zn_Cu": 1}}),
+            (
+                [("sub", "Zn", [0, 0, 0.5]), ("sub", "Zn", [0, 0, 0]), ("sub", "Zn", [0, 0, 1])],
+                {0: {"Zn_Sn": -2, "Zn_Cu": 1}},
+            ),
+        ]:
+            self._check_charges("Cu2ZnSnS4", constituents, expected_charges)
+
+    def test_ionic_dopant_vacancy_and_frenkel_pairs(self):
+        """
+        Test classic impurity-vacancy, interstitial and Frenkel pairs in ionic
+        halides (Kröger-Vink); (Ca^._Na-V'_Na)^x in NaCl, (Y^._Ca-F'_i)^x in
+        CaF2 and (Ag^._i-V'_Ag)^x in AgCl.
+        """
+        self._check_charges(
+            "NaCl", [("sub", "Ca", [0, 0, 0]), ("v", "Na", [0.5, 0.5, 0])], {0: {"Ca_Na": 1, "v_Na": -1}}
+        )
+        self._check_charges(
+            "CaF2", [("i", "F", [0.5, 0.5, 0.5]), ("sub", "Y", [0.5, 0.5, 0])], {0: {"Y_Ca": 1, "F_i": -1}}
+        )
+        self._check_charges(
+            "AgCl", [("i", "Ag", [0.25, 0.25, 0.25]), ("v", "Ag", [0, 0, 0])], {0: {"Ag_i": 1, "v_Ag": -1}}
+        )
+
+    def test_unsplittable_and_ambiguous_charge_states(self):
+        """
+        Test charge states which cannot be split over the constituent oxidation
+        states (``None``, so a single point charge is used in the charge
+        corrections), and the averaging of equally probable splits.
+        """
+        # Mg is only +2 (ICSD) and vacancy charges beyond neutral (here V_O^-1) are excluded, so the +1
+        # Mg_i-V_O complex in MgO has no split (charge then modelled as a single point charge):
+        mg_i_v_o = self._complex("MgO", [("i", "Mg", [0.25] * 3), ("v", "O", [0.5] * 3)])
+        assert _get_constituent_charge_states(mg_i_v_o, 1) is None
+        assert _get_constituent_charge_states(mg_i_v_o, 3) == [2, 1]  # Mg_i^+2 + F+ centre (V_O^+1)
+
+        # Cd is only +2 (ICSD), so a -2 charge state of a V_Cd + Cd_Te + Cd_i complex in CdTe would need
+        # a V_Cd^-8 (far in the Gaussian tail of the vacancy charge probabilities), which is excluded by
+        # the probability floor (10% of the charge state guessing ``probability_threshold``):
+        cd_te_complex = self._complex(
+            "CdTe", [("v", "Cd", [0, 0, 0]), ("sub", "Cd", [0.25] * 3), ("i", "Cd", [0.5] * 3)]
+        )
+        assert _get_constituent_charge_states(cd_te_complex, -2) is None
+        assert _get_constituent_charge_states(cd_te_complex, 6) == [0, 4, 2]  # neutral V_Cd
+
+        # vacancy charge states between neutral and fully-ionised are equally probable, so the neutral
+        # Schottky pair is averaged over (V''_Mg-V_O^..), (V'_Mg-V_O^.) and (V_Mg-V_O)^x (neutral complexes
+        # get no charge correction): (TODO: fix!)
+        schottky = self._complex("MgO", [("v", "Mg", [0, 0, 0]), ("v", "O", [0.5, 0, 0])])
+        assert _get_constituent_charge_states(schottky, 0) == [-1, 1]
+
+        # same-element constituents on different sites with permuted oxidation states (Cu+/Cu2+) are also
+        # equally probable and so averaged; (Cu_i-Cu_Cd)^+ in CdTe has been assigned as Cu^._i + Cu^x_Cd
+        # (Krasikov & Sankin, J. Mater. Chem. A 5, 3503 (2017)): (TODO: try fix?)
+        cu_complex = self._complex("CdTe", [("i", "Cu", [0.5, 0.5, 0.5]), ("sub", "Cu", [0.5, 0.5, 0])])
+        assert _get_constituent_charge_states(cu_complex, 1) == [1.5, -0.5]

@@ -1305,9 +1305,9 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         Test outputs of transition level functions for CdTe.
         """
         assert self.CdTe_defect_thermo.transition_level_map == {
-            "Int_Te_3": {0.03838191221220488: [2, 1]},
+            "Int_Te_3": {0.0454623068106943: [2, 1]},
             "Te_Cd": {},
-            "v_Cd": {0.4706614445959504: [0, -2]},
+            "v_Cd": {0.4706619368194853: [0, -2]},
         }
 
         tl_info = ["Defect: v_Cd", "Defect: Te_Cd"]
@@ -1327,7 +1327,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             + tl_info_not_all
             + [
                 "Defect: Int_Te_3\x1b",
-                "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.045 eV above the VBM",
             ]
         ):
             assert i in tl_output
@@ -1344,8 +1344,8 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             + tl_info_all
             + [
                 "Defect: Int_Te_3\x1b",
-                "Transition level ε(+2/+1) at 0.038 eV above the VBM",
-                "Transition level ε(+2/+1*) at 0.094 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.045 eV above the VBM",
+                "Transition level ε(+2/+1*) at 0.105 eV above the VBM",
             ]
         ):
             assert i in tl_output
@@ -1364,7 +1364,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 + tl_info_not_all
                 + [
                     "Defect: Int_Te_3\x1b",
-                    "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+                    "Transition level ε(+2/+1) at 0.045 eV above the VBM",
                 ]
             ):
                 assert i in tl_output
@@ -1372,7 +1372,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 *tl_info_all,
                 "Defect: Int_Te_3_a",
                 "Defect: Int_Te_3_b",
-                "Transition level ε(+2/+1) at 0.094 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.105 eV above the VBM",
             ]:
                 assert i not in tl_output
 
@@ -1386,7 +1386,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 + tl_info_all
                 + [
                     "Defect: Int_Te_3\x1b",
-                    "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+                    "Transition level ε(+2/+1) at 0.045 eV above the VBM",
                 ]
             ):
                 assert i in tl_output
@@ -1395,7 +1395,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 *tl_info_not_all,
                 "Defect: Int_Te_3_a",
                 "Defect: Int_Te_3_b",
-                "Transition level ε(+2/+1) at 0.094 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.105 eV above the VBM",
             ]:
                 assert i not in tl_output
 
@@ -1415,14 +1415,14 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             + [
                 "Defect: Int_Te_3_a",
                 "Defect: Int_Te_3_b",
-                "Transition level ε(+2/+1) at 0.094 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.105 eV above the VBM",
             ]
         ):
             assert i in tl_output
         for i in [
             *tl_info_all,
             "Defect: Int_Te_3\x1b",
-            "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.045 eV above the VBM",
         ]:
             assert i not in tl_output
 
@@ -1437,7 +1437,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             + [
                 "Defect: Int_Te_3_a",
                 "Defect: Int_Te_3_b",
-                "Transition level ε(+2/+1) at 0.094 eV above the VBM",
+                "Transition level ε(+2/+1) at 0.105 eV above the VBM",
             ]
         ):
             assert i in tl_output
@@ -1445,7 +1445,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         for i in [
             *tl_info_not_all,
             "Defect: Int_Te_3\x1b",
-            "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.045 eV above the VBM",
         ]:
             assert i not in tl_output
 
@@ -1468,8 +1468,8 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         for i in [
             *tl_info_all,
             "Defect: Int_Te_3\x1b",
-            "Transition level ε(+2/+1) at 0.094 eV above the VBM",
-            "Transition level ε(+2/+1) at 0.038 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.105 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.045 eV above the VBM",
         ]:
             assert i not in tl_output
 
@@ -1492,8 +1492,8 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         for i in [
             *tl_info_not_all,
             "Defect: Int_Te_3\x1b",
-            "Transition level ε(+2/+1) at 0.038 eV above the VBM",
-            "Transition level ε(+2/+1) at 0.094 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.045 eV above the VBM",
+            "Transition level ε(+2/+1) at 0.105 eV above the VBM",
         ]:
             assert i not in tl_output
 
@@ -1505,7 +1505,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             assert list(tl_df.index.to_numpy()[1]) == ["Te_Cd", "None"]
             assert list(tl_df.iloc[1]) == [np.inf, False]
             assert list(tl_df.index.to_numpy()[2]) == ["Int_Te_3", "ε(+2/+1)"]
-            assert list(tl_df.iloc[2]) == [0.038, True]
+            assert list(tl_df.iloc[2]) == [0.045, True]
 
         _test_default_all_Int_Te_3_merged_tl_df(self.CdTe_defect_thermo.get_transition_levels())
         self.CdTe_defect_thermo.dist_tol = 2.0
@@ -1515,14 +1515,14 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         tl_df = self.CdTe_defect_thermo.get_transition_levels()
         assert tl_df.shape == (4, 2)
         assert list(tl_df.index.to_numpy()[2]) == ["Int_Te_3_a", "ε(+2/+1)"]
-        assert list(tl_df.iloc[2]) == [0.094, True]
+        assert list(tl_df.iloc[2]) == [0.105, True]
         assert list(tl_df.index.to_numpy()[3]) == ["Int_Te_3_b", "None"]
         assert list(tl_df.iloc[3]) == [np.inf, False]
 
         tl_df = self.CdTe_defect_thermo.get_transition_levels(all=True)
         assert tl_df.shape == (5, 3)
         assert list(tl_df.index.to_numpy()[3]) == ["Int_Te_3_a", "ε(+2/+1)"]
-        assert list(tl_df.iloc[3]) == [0.094, True, 0]
+        assert list(tl_df.iloc[3]) == [0.105, True, 0]
         assert list(tl_df.index.to_numpy()[4]) == ["Int_Te_3_b", "None"]
         assert list(tl_df.iloc[4]) == [np.inf, False, 0]
 
@@ -1535,7 +1535,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
         assert list(tl_df.index.to_numpy()[2]) == ["Te_Cd", "None"]
         assert list(tl_df.iloc[2]) == [np.inf, False, 0]
         assert list(tl_df.index.to_numpy()[3]) == ["Int_Te_3_a", "ε(+2/+1)"]
-        assert list(tl_df.iloc[3]) == [0.094, True, 0]
+        assert list(tl_df.iloc[3]) == [0.105, True, 0]
         assert list(tl_df.index.to_numpy()[4]) == ["Int_Te_3_b", "None"]
         assert list(tl_df.iloc[4]) == [np.inf, False, 0]
 
@@ -1924,7 +1924,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.238,
                 -0.272,
                 f"{self.CdTe_EXAMPLE_DIR}/Te_Cd_+1/vasp_ncl",
-                0.002,
+                0.004,
             ],
             [
                 "Int_Te_3",
@@ -1934,10 +1934,10 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 1.499,
                 "N/A",
                 0,
-                0.9,
-                -1.413,
+                0.889,
+                -1.424,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_2/vasp_ncl",
-                0.012,
+                0.026,
             ],
             [
                 "Int_Te_3",
@@ -1947,10 +1947,10 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.749,
                 "N/A",
                 0,
-                0.3,
-                -2.124,
+                0.295,
+                -2.128,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_1/vasp_ncl",
-                0.003,
+                0.004,
             ],
             [
                 "Int_Te_3_Unperturbed",
@@ -1963,7 +1963,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.297,
                 -2.069,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_Unperturbed_1/vasp_ncl",
-                0.005,
+                0.006,
             ],
         ]
         # test sum of formation energy terms equals total and other formation energy df properties:
@@ -2123,7 +2123,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.238,
                 1.932,
                 f"{self.CdTe_EXAMPLE_DIR}/Te_Cd_+1/vasp_ncl",
-                0.002,
+                0.004,
             ],
             [
                 "Int_Te_3",
@@ -2133,10 +2133,10 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 1.499,
                 4.471,
                 0.0,
-                0.9,
-                3.058,
+                0.889,
+                3.046,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_2/vasp_ncl",
-                0.012,
+                0.026,
             ],
             [
                 "Int_Te_3",
@@ -2146,10 +2146,10 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.749,
                 4.471,
                 0.0,
-                0.3,
-                2.347,
+                0.295,
+                2.342,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_1/vasp_ncl",
-                0.003,
+                0.004,
             ],
             [
                 "Int_Te_3_Unperturbed",
@@ -2162,7 +2162,7 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
                 0.297,
                 2.402,
                 f"{self.CdTe_EXAMPLE_DIR}/Int_Te_3_Unperturbed_1/vasp_ncl",
-                0.005,
+                0.006,
             ],
         ]
 
@@ -2240,8 +2240,8 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             6,
             1,
             -3,
-            0.9,
-            1.088,
+            0.889,
+            1.077,
         ]
         assert list(manual_form_en_df.index.to_numpy()[4]) == ["Int_Te_3", "+2"]
 
@@ -3016,8 +3016,8 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             ("v_Cd_-2", 1.028),
             ("Te_Cd_+1", np.inf),
             ("Int_Te_3_Unperturbed_1", -np.inf),
-            ("Int_Te_3_1", 1.4636),
-            ("Int_Te_3_2", 0.03497),
+            ("Int_Te_3_1", 1.4531),
+            ("Int_Te_3_2", 0.04546),
         ]:
             print(f"Testing {defect_entry}...")
             assert np.isclose(
