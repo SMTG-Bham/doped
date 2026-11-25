@@ -32,6 +32,7 @@ from doped.utils.parsing import (
     check_atom_mapping_far_from_defect,
     get_coords_and_idx_of_species,
     get_defect_type_and_composition_diff,
+    get_defect_type_and_site_indices,
     get_half_max_face_distance,
     get_site_mappings,
 )
@@ -440,7 +441,7 @@ def get_defect_in_supercell(
             oriented_new_defect_supercell = _orient_to_match_target(
                 new_defect_supercell,
                 target_supercell,
-                trans,
+                (*trans[:2], []),  # no site mapping here; ``trans[2]`` indexes the `bulk` supercell sites
                 new_lattice=oriented_new_bulk_supercell.lattice,
             )
         else:
@@ -545,7 +546,66 @@ def get_defect_in_supercell(
         f"Output composition ({oriented_new_defect_supercell.composition}) does not match expected "
         f"stenciled defect composition, indicating fatal issues with stenciling here!"
     )
+
+    # check that the same defect sites are identified in the original and stenciled supercells (sites and
+    # their separations); can differ if e.g. a defect complex does not fit within ``target_supercell``:
+    (orig_sites, orig_dists), (new_sites, new_dists) = (
+        _get_defect_site_labels_and_distances(defect_supercell, bulk_supercell)
+        for defect_supercell, bulk_supercell in [
+            (orig_supercell, orig_bulk_supercell),
+            (oriented_new_defect_supercell, oriented_new_bulk_supercell),
+        ]
+    )
+    if orig_sites != new_sites or not np.allclose(orig_dists, new_dists, rtol=0, atol=0.1):
+        warnings.warn(
+            f"The defect sites identified in the stenciled supercell ({', '.join(new_sites)}; with "
+            f"inter-site distances {np.round(new_dists, 2).tolist()} Å) differ from those in the original "
+            f"supercell ({', '.join(orig_sites)}; {np.round(orig_dists, 2).tolist()} Å). This typically "
+            f"means that the defect (complex) does not fit within ``target_supercell`` (e.g. with its "
+            f"constituent sites now closer to periodic images of each other), in which case the stenciled "
+            f"supercell does not correspond to the same defect. Please check the output structure!"
+        )
+
     return oriented_new_defect_supercell, oriented_new_bulk_supercell
+
+
+def _get_defect_site_labels_and_distances(
+    defect_supercell: Structure, bulk_supercell: Structure
+) -> tuple[list[str], np.ndarray]:
+    """
+    Get labels for the defect sites in ``defect_supercell`` (identified by
+    site-matching with ``bulk_supercell``; see
+    ``get_defect_type_and_site_indices``), and the distances between them.
+
+    Used to check that the same defect sites are present before and after
+    stenciling in ``get_defect_in_supercell``.
+
+    Args:
+        defect_supercell (|Structure|):
+            The defect supercell structure.
+        bulk_supercell (|Structure|):
+            The corresponding bulk supercell structure.
+
+    Returns:
+        tuple[list[str], np.ndarray]:
+            The sorted labels of the defect sites (``v_X`` for bulk sites with
+            no matching site in the defect supercell, ``X_i`` for additional
+            sites in the defect supercell), and the sorted (minimum image)
+            distances between these sites, in Å.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # just the site indices here; no supercell mismatch warnings etc
+        _defect_type, bulk_site_indices, defect_site_indices = get_defect_type_and_site_indices(
+            defect_supercell, bulk_supercell, site_tol=0.4
+        )
+    bulk_sites = [bulk_supercell[i] for i in bulk_site_indices]
+    defect_sites = [defect_supercell[i] for i in defect_site_indices]
+    labels = [f"v_{site.specie.symbol}" for site in bulk_sites]
+    labels += [f"{site.specie.symbol}_i" for site in defect_sites]
+    frac_coords = np.array([site.frac_coords for site in bulk_sites + defect_sites]).reshape(-1, 3)
+    distances = bulk_supercell.lattice.get_all_distances(frac_coords, frac_coords)
+
+    return sorted(labels), np.sort(distances[np.triu_indices(len(labels), k=1)])
 
 
 def _scan_symm_ops_to_place_site_closest_to_frac_coords(
