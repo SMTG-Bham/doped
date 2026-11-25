@@ -279,9 +279,9 @@ def get_defect_in_supercell(
             orig_bulk_supercell, orig_def_to_centre, frac_coords=True
         )
 
-        # get big_supercell, which is an expanded version of trans_orig_supercell so that _each_ lattice
-        # vector is now bigger than the _largest_ lattice vector in target_supercell (so that
-        # target_supercell is fully encompassed by big_supercell):
+        # get big_supercell, which is an expanded version of trans_orig_supercell so that the distance
+        # between each pair of opposite cell faces is now at least the _largest_ dimension of
+        # target_supercell (so that target_supercell is fully encompassed by big_supercell):
         superset_matrix = _get_superset_matrix_and_supercells(trans_orig_supercell, target_supercell)
 
         # add "X" marker (fake species) to defect site in trans_orig_supercell"
@@ -1312,9 +1312,14 @@ def _get_superset_matrix_and_supercells(
     target_supercell: Structure,
 ) -> np.ndarray:
     """
-    Given a structure and a target supercell, return the transformation
-    ('superset') matrix which makes all lattice vectors for the structure
-    larger than or equal to the largest lattice vector in ``target_supercell``.
+    Given a structure and a target supercell, return the (diagonal)
+    transformation ('superset') matrix which expands the structure to fully
+    encompass ``target_supercell``, regardless of orientation.
+
+    For this, the distances between opposite cell faces of the expanded
+    structure (which are shorter than the lattice vectors for non-orthogonal
+    cells) must be at least the largest dimension of ``target_supercell`` (i.e.
+    the diameter of its encompassing sphere).
 
     Args:
         structure (|Structure|):
@@ -1325,14 +1330,15 @@ def _get_superset_matrix_and_supercells(
 
     Returns:
         superset_matrix (np.ndarray):
-            Transformation matrix to make all lattice vectors for ``structure``
-            larger than or equal to the largest lattice vector in
-            ``target_supercell``.
+            Multiples of the lattice vectors of ``structure`` which give a
+            supercell that fully encompasses ``target_supercell``.
     """
     min_cell_length = _get_all_encompassing_cube_length(target_supercell.lattice)
 
-    # get supercell matrix which makes all lattice vectors for orig_supercell larger than min_cell_length:
-    return np.ceil(min_cell_length / structure.lattice.abc)
+    # get supercell matrix which makes all face-to-face distances of orig_supercell (= 1 / reciprocal
+    # lattice vector lengths; shorter than the lattice vectors for non-orthogonal cells) larger than
+    # min_cell_length:
+    return np.ceil(min_cell_length * np.linalg.norm(structure.lattice.inv_matrix, axis=0))
     # could possibly use non-diagonal supercells to make this more efficient in some cases, but a lot of
     # work, shouldn't really contribute much to slowdowns, and only relevant in some rare cases (?)
 
