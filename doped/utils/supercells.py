@@ -221,6 +221,11 @@ def _get_unwrapped_complex_frac_coords(
     if n_sites < 2:
         return list(frac_coords)
 
+    # unwrap the sites in a canonical order (sorted by their coordinates in the unit cell), so that the
+    # result (including the choice between equidistant periodic images) does not depend on the input order:
+    order = np.lexsort((np.round(frac_coords, 6) % 1).T[::-1])
+    frac_coords = frac_coords[order]
+
     # u_ij is the shortest vector from constituent i to any periodic image of constituent j (the 'minimum
     # image' of j, with u_ij in the Wigner-Seitz cell). The complex minimum image distance (CMID) is the
     # shortest distance from any constituent to a constituent of a neighbouring periodic copy of the
@@ -305,7 +310,7 @@ def _get_unwrapped_complex_frac_coords(
                     translations[grp] += shifts[index]
                 reduced = np.all(translations - translations[:, None] == w, axis=-1) & intersite
 
-    unwrapped_fc = list(frac_coords + translations)
+    unwrapped_fc = list((frac_coords + translations)[np.argsort(order)])  # back in the input order
     if not reduced[intersite].all():  # no unambiguous unwrapping exists
         cmid = min(  # use ``initial`` as may have no (un)reduced pairs; e.g. exact Wigner-Seitz cell ties
             d_min,

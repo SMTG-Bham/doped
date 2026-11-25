@@ -410,7 +410,8 @@ class FiniteSizeChargeCorrectionTest(unittest.TestCase):
         """
         Test that complexes with 3+ sites separated by exactly half lattice
         vectors (so that all pairs are Wigner-Seitz cell boundary ties) are
-        unwrapped with a warning, rather than raising an error.
+        unwrapped with a warning, rather than raising an error, and
+        independently of the order of the sites.
         """
         for frac_coords in [
             [[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0]],
@@ -422,6 +423,11 @@ class FiniteSizeChargeCorrectionTest(unittest.TestCase):
                 )
             shifts = np.array(unwrapped_frac_coords) - frac_coords
             assert np.allclose(shifts, np.round(shifts))  # same sites, modulo lattice vectors
+            with pytest.warns(UserWarning, match="not a minimum image of the supercell"):
+                reversed_frac_coords = _get_unwrapped_complex_frac_coords(  # sites in reversed order
+                    Lattice.cubic(10), np.array(frac_coords, dtype=float)[::-1]
+                )
+            assert np.allclose(reversed_frac_coords[::-1], unwrapped_frac_coords)  # same unwrapping
 
 
 class CorrectionsPlottingTestCase(unittest.TestCase):
