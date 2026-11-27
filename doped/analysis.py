@@ -19,7 +19,6 @@ import numpy as np
 from emmet.core.mpid import AlphaID
 from monty.json import MontyDecoder
 from monty.serialization import dumpfn
-from mp_api.client import MPRester, MPRestError
 from pymatgen.analysis.defects.corrections.freysoldt import (
     _get_dielectric_tensor,
     get_spherically_averaged_dielectric,
@@ -2889,6 +2888,8 @@ class DefectParser:
         api_key = api_key or self.kwargs.get("api_key", None)
 
         if use_MP and mpid is None:
+            from mp_api.client import MPRester  # ``mp_api`` can be slow to import; only imported if used
+
             try:  # material docs (one per material ID, with structure) for the bulk formula:
                 with MPRester(api_key=api_key) as mpr:
                     mp_docs = mpr.materials.search(
@@ -2931,6 +2932,8 @@ class DefectParser:
                 mpid = None
 
         if mpid is not None:
+            from mp_api.client import MPRester, MPRestError  # ``mp_api`` can be slow to import
+
             print(f"Using mp-id for bulk band structure: {mpid}.")
             try:
                 with MPRester(api_key=api_key) as mpr:

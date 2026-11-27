@@ -27,7 +27,6 @@ from matplotlib.ticker import AutoMinorLocator
 from matplotlib.tri import Triangulation
 from monty.json import MontyDecoder, MSONable
 from monty.serialization import dumpfn, loadfn
-from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester, MPRestError
 from numpy.typing import NDArray
 from pymatgen.analysis.chempot_diagram import ChemicalPotentialDiagram
 from pymatgen.analysis.phase_diagram import PDEntry, PhaseDiagram
@@ -79,6 +78,9 @@ from doped.vasp import (
     default_relax_set,
     singlepoint_incar_settings,
 )
+
+if TYPE_CHECKING:  # ``mp_api`` is slow to import, so is only imported in the functions which use it
+    from mp_api.client.mprester import MPRester
 
 # globally ignore:
 _ignore_pmg_warnings()
@@ -143,7 +145,7 @@ supplied ``kwargs`` take precedence over these.
 
 def _attach_summary_data_to_entries(
     entries: list[ComputedEntry],
-    mpr: MPRester,
+    mpr: "MPRester",
     summary_data: Iterable[str] = MPRESTER_SUMMARY_DATA,
 ) -> None:
     """
@@ -178,7 +180,7 @@ def _get_magnetic_ordering(magmoms: Iterable[float | None]) -> str:
     return ("NM", "FM", "AFM/FiM")[len(signs)]
 
 
-def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: MPRester) -> None:
+def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: "MPRester") -> None:
     r"""
     Attach magnetic data of Materials Project (MP) r2SCAN calculations to their
     ``entries``, in-place.
@@ -564,6 +566,8 @@ def get_entries_in_chemsys(
     """
     kwargs = {**default_get_entries_kwargs, **kwargs}  # User-supplied kwargs win over the defaults
 
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
+
     with MPRester(api_key) as mpr:  # get all entries in the chemical system:
         MP_full_pd_entries = mpr.get_entries_in_chemsys(elements=chemsys, **kwargs)
         _sanitise_entry_data_keys(MP_full_pd_entries)  # Element keys in mixed thermo doc entry data
@@ -642,6 +646,9 @@ def get_entries(
             List of |ComputedStructureEntry| objects for the input chemical
             system.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester
+
     # default the thermo type to match ``get_entries_in_chemsys()`` handling; unlike
     # ``MPRester.get_entries_in_chemsys`` (currently); plain ``MPRester.get_entries`` applies no
     # ``thermo_types`` default, and so would otherwise return multiple (inconsistent) thermo types:
@@ -687,6 +694,9 @@ def _check_MP_API_key(api_key: str | None = None) -> str | None:
         str | None:
             The Materials Project (MP) API key, if valid.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import MPRester, MPRestError
+
     try:
         with MPRester(api_key) as mpr:
             mpr.get_entry_by_material_id("mp-1")  # check if API key is valid
@@ -761,6 +771,8 @@ def get_MP_summary_dicts(
         summary_search_kwargs["material_ids"] = [entry.data["material_id"] for entry in entries]
     elif chemsys is not None:  # convert to ``MPRester.summary.search`` chemsys format:
         summary_search_kwargs["chemsys"] = _get_all_chemsyses(chemsys)
+
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
 
     with MPRester(api_key) as mpr:  # ``SummaryDoc`` -> JSON-safe dict via ``model_dump(mode="json")``
         MP_doc_dicts = {
@@ -1603,6 +1615,9 @@ class CompetingPhases(_EntriesMixin, MSONable):
             if set(entry.composition.elements) <= intrinsic_el_set
             and entry.data.get("energy_above_hull", 0) <= self.energy_above_hull
         ]
+        # ``mp_api`` can be slow to import; only imported if used:
+        from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA
+
         # record the effective ``mp-api`` thermo-type criteria (for reference/serialisation). Copies avoid
         # mutating the caller's dict or aliasing the ``mp-api`` module-level list:
         self._get_entries_kwargs["additional_criteria"] = {
