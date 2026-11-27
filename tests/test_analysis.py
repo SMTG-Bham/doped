@@ -1816,8 +1816,9 @@ class DefectsParsingTestCase(unittest.TestCase):
                 f"to unstable or shallow defect charge states (which can't be accurately modelled with "
                 f"the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies." in str(w[1].message)
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies." in str(w[1].message)
             )
 
         assert np.isclose(
@@ -2616,9 +2617,10 @@ class DefectsParsingTestCase(unittest.TestCase):
             f"potential differences (using `defect_entry.get_kumagai_correction()` with "
             f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
             f"which can't be accurately modelled with the supercell approach; see "
-            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). If "
-            f"this error is not acceptable, you may need to use a larger supercell for more accurate "
-            f"energies." in str(w[0].message)
+            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). "
+            f"Note that this estimated error is a lower bound, from the sampling noise in the potential "
+            f"alignment. If this error is not acceptable, you may need to use a larger supercell for more "
+            f"accurate energies." in str(w[0].message)
         )
 
         with warnings.catch_warnings(record=True) as w:

@@ -1940,8 +1940,10 @@ def _handle_charge_correction_errors(
                 f"You may want to check the accuracy of the corrections by plotting the site potential "
                 f"differences (using `defect_entry.get_{long_name.lower()}_correction()` with "
                 f"`plot=True`). Large errors are often due to unstable or shallow defect charge states "
-                f"(which can't be accurately modelled with the supercell approach). If these errors are "
-                f"not acceptable, you may need to use a larger supercell for more accurate energies."
+                f"(which can't be accurately modelled with the supercell approach). Note that these "
+                f"estimated errors are lower bounds, from the sampling noise in the potential alignment. "
+                f"If these errors are not acceptable, you may need to use a larger supercell for more "
+                f"accurate energies."
             )
 
     # check if same type of charge correction was used in each case or not:

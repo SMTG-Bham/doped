@@ -331,8 +331,9 @@ class DefectEntry(thermo.DefectEntry):
                 f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
                 f"which can't be accurately modelled with the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies."
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies."
             )
 
         return correction_output
