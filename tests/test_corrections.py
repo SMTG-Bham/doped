@@ -36,7 +36,7 @@ from test_utils import (
 from doped.analysis import DefectParser, DefectsParser
 from doped.core import DefectEntry, Vacancy
 from doped.corrections import get_efnv_alignment_error, get_freysoldt_correction, get_kumagai_correction
-from doped.utils.parsing import get_defect_type_and_site_indices
+from doped.utils.parsing import get_defect_site_indices
 from doped.utils.supercells import _get_unwrapped_complex_frac_coords
 
 mpl.use("Agg")  # don't show interactive plots if testing from CLI locally
@@ -944,7 +944,7 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
         }.items():
             entry = self.defect_dict[key]
             defect, bulk = entry.sc_entry.structure, entry.bulk_entry.structure
-            _type, bulk_idxs, defect_idxs = get_defect_type_and_site_indices(defect, bulk, site_tol=0.4)
+            bulk_idxs, defect_idxs = get_defect_site_indices(defect, bulk, site_tol=0.4)
             point_charges = [(-3, bulk[i].frac_coords) for i in bulk_idxs]
             point_charges += [(3, defect[i].frac_coords) for i in defect_idxs]
             stored_point_charges = entry.calculation_metadata["point_charges"]  # unwrapped

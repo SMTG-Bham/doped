@@ -63,12 +63,13 @@ from doped.utils.parsing import (
     compare_kpoints,
     compare_potcar_symbols,
     get_core_potentials_from_outcar,
-    get_defect_type_and_site_indices,
+    get_defect_site_indices,
     get_dimer_bonds,
     get_locpot,
     get_matching_site,
     get_procar,
     get_vasprun,
+    guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
     total_charge_from_vasprun,
 )
@@ -174,12 +175,12 @@ def defect_site_from_structures(
         site_tol (float | None):
             The (fractional) tolerance for matching sites between the defect
             and bulk structures, as a fraction of the shortest bond length of
-            each bulk site (see ``get_defect_type_and_site_indices``). If
-            ``None`` (default), a single point defect is assumed, with the
-            defect site as the site of largest mismatch. Defect complexes are
-            not yet supported here, so if multiple defect sites are identified
-            with ``site_tol``, the defect is instead parsed as a single point
-            defect (``site_tol=None``), with a warning.
+            each bulk site (see ``get_defect_site_indices``). If ``None``
+            (default), a single point defect is assumed, with the defect site
+            as the site of largest mismatch. Defect complexes are not yet
+            supported here, so if multiple defect sites are identified with
+            ``site_tol``, the defect is instead parsed as a single point defect
+            (``site_tol=None``), with a warning.
 
     Returns:
         defect_site (|PeriodicSite|):
@@ -216,8 +217,11 @@ def defect_site_from_structures(
     if _parameter_order_warn:
         _warn_parameter_order("defect_site_from_structures")  # TODO: Remove in doped v4.1
     # automatic defect site detection -- this gives us the "unrelaxed" defect structure:
-    defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-        get_defect_type_and_site_indices(defect_supercell, bulk_supercell, site_tol=site_tol)
+    defect_type = guess_defect_type_from_composition_diff(
+        defect_supercell, bulk_supercell, _parameter_order_warn=False
+    )[0]
+    missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+        defect_supercell, bulk_supercell, site_tol=site_tol
     )
     # TODO: Update to use missing_bulk_site_indices and additional_defect_site_indices to handle
     #  defect complexes; for now falling back to the single point defect case (``site_tol=None``) if
@@ -237,8 +241,8 @@ def defect_site_from_structures(
         )
         with warnings.catch_warnings():  # already warned above
             warnings.simplefilter("ignore")
-            defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-                get_defect_type_and_site_indices(defect_supercell, bulk_supercell)
+            missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+                defect_supercell, bulk_supercell
             )
     bulk_site_index = missing_bulk_site_indices[0] if missing_bulk_site_indices else None
     defect_site_index = additional_defect_site_indices[0] if additional_defect_site_indices else None

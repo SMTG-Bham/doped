@@ -459,14 +459,21 @@ def _find_calc_outputs(
     return calc_files_df, candidate_folders, resolved_subfolder
 
 
-def get_defect_type_and_composition_diff(
+def guess_defect_type_from_composition_diff(
     defect: Structure | Composition,
     bulk: Structure | Composition,
     _parameter_order_warn: bool = True,
 ) -> tuple[str, dict]:
     """
-    Get the difference in composition between a bulk structure and a defect
-    structure.
+    Guess the defect type from the difference in composition between a defect
+    structure and a bulk structure.
+
+    Note that the composition difference alone cannot distinguish e.g. a
+    substitution from a separated vacancy + interstitial pair; see
+    ``get_point_defect_types_and_site_indices`` for the point defects
+    identified by site matching. This function assumes a point defect (i.e.
+    substitution rather than vacancy + interstitial pair) where possible,
+    otherwise a defect complex ("complex").
 
     Args:
         defect (|Structure| | |Composition|):
@@ -476,12 +483,12 @@ def get_defect_type_and_composition_diff(
 
     Returns:
         tuple[str, dict[str, int]]:
-            The defect type (``interstitial``, ``vacancy``, ``substitution`` or
-            ``complex``) and the composition difference between the bulk and
-            defect structures as a dictionary.
+            The guessed defect type (``interstitial``, ``vacancy``,
+            ``substitution`` or ``complex``) and the composition difference
+            between the bulk and defect structures as a dictionary.
     """
     if _parameter_order_warn:
-        _warn_parameter_order("get_defect_type_and_composition_diff")  # TODO: Remove in doped v4.1
+        _warn_parameter_order("guess_defect_type_from_composition_diff")  # TODO: Remove in doped v4.1
     bulk_comp = bulk.composition if isinstance(bulk, Structure) else bulk
     defect_comp = defect.composition if isinstance(defect, Structure) else defect
 
@@ -567,7 +574,7 @@ def _get_site_dist_tols(
 ) -> np.ndarray:
     """
     Get the distance tolerance for site matching of each bulk site (or only
-    ``site_indices``), as used in ``get_defect_type_and_site_indices``.
+    ``site_indices``), as used in ``get_defect_site_indices``.
 
     This is ``inf`` if ``site_tol`` is ``None`` (then only unmatched sites are
     considered defect sites), otherwise ``site_tol`` x the shortest bond length
@@ -587,25 +594,26 @@ def _get_site_dist_tols(
     return site_dist_tols
 
 
-def get_defect_type_and_site_indices(
+def get_defect_site_indices(
     defect_supercell: Structure,
     bulk_supercell: Structure,
     site_tol: float | None = None,  # TODO: Change to 0.4 and add complex defect handling
     abs_tol: bool = False,
     use_oxi_states: bool = False,
     rms: bool = False,
-) -> tuple[str, list[int], list[int]]:
+) -> tuple[list[int], list[int]]:
     """
-    Get the defect type, and indices of defect sites in the bulk (vacancies /
-    substitutions) and defect (interstitials / substitutions) supercells.
+    Get the indices of defect sites in the bulk (vacancies / substitutions) and
+    defect (interstitials / substitutions) supercells.
 
     Defect sites are determined by matching sites in the bulk and defect
     structures (by element and distances), according to ``site_tol``. If
     ``site_tol`` is set, split interstitials are also identified (see
     ``_is_split_interstitial``), with the bulk site returned as a missing site
     (even if the split-interstitial atoms are within the distance tolerance)
-    and both atoms as additional defect sites. The defect type is determined
-    only by composition difference between the bulk and defect structures.
+    and both atoms as additional defect sites. See
+    ``get_point_defect_types_and_site_indices`` for the point defects (and
+    their types) which these sites correspond to.
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
@@ -643,9 +651,6 @@ def get_defect_type_and_site_indices(
             sites.
 
     Returns:
-        defect_type (str):
-            The type of defect as a string (``interstitial``, ``vacancy``,
-            ``substitution`` or ``complex``).
         missing_bulk_site_indices (list[int]):
             Indices of sites in the bulk structure that do not match any site
             in the defect structure (according to ``site_tol`` choice).
@@ -656,7 +661,7 @@ def get_defect_type_and_site_indices(
     bulk_composition = bulk_supercell.composition
     defect_composition = defect_supercell.composition
 
-    defect_type, comp_diff = get_defect_type_and_composition_diff(
+    defect_type, comp_diff = guess_defect_type_from_composition_diff(
         defect_composition, bulk_composition, _parameter_order_warn=False
     )  # internal call with correct (defect, bulk) ordering; don't warn
 
@@ -742,7 +747,7 @@ def get_defect_type_and_site_indices(
             f"difference: {comp_diff}) with ``site_tol`` = {site_tol}, suggesting that ``site_tol`` is "
             f"too large, or that the defect and bulk supercells are equivalent."
         )
-        return defect_type, missing_bulk_site_indices, additional_defect_site_indices
+        return missing_bulk_site_indices, additional_defect_site_indices
 
     if n_defect_sites > 0.1 * len(bulk_supercell):  # >10% of sites flagged; likely spurious
         warnings.warn(
@@ -776,7 +781,7 @@ def get_defect_type_and_site_indices(
     # are many possible defect cell translations etc which match the bulk cell... Also difficulties with
     # handling this for finite-size corrections.
 
-    return defect_type, missing_bulk_site_indices, additional_defect_site_indices
+    return missing_bulk_site_indices, additional_defect_site_indices
 
 
 def get_point_defect_types_and_site_indices(
@@ -792,13 +797,13 @@ def get_point_defect_types_and_site_indices(
     and indices of the defect sites in the bulk (vacancies / substitutions) and
     defect (interstitials / substitutions) supercells.
 
-    Defect sites are determined with ``get_defect_type_and_site_indices``
-    (matching sites in the bulk and defect structures by element and distance,
-    according to ``site_tol``, and identifying split interstitials). Missing
-    bulk sites are then paired with additional defect sites of a `different`
-    species within the site's distance tolerance as substitutions, with the
-    remaining missing bulk sites and additional defect sites giving vacancies
-    and interstitials respectively. Multiple point defects thus correspond to a
+    Defect sites are determined with ``get_defect_site_indices`` (matching
+    sites in the bulk and defect structures by element and distance, according
+    to ``site_tol``, and identifying split interstitials). Missing bulk sites
+    are then paired with additional defect sites of a `different` species
+    within the site's distance tolerance as substitutions, with the remaining
+    missing bulk sites and additional defect sites giving vacancies and
+    interstitials respectively. Multiple point defects thus correspond to a
     defect complex (e.g. a split vacancy, as a vacancy + interstitial +
     vacancy).
 
@@ -845,7 +850,7 @@ def get_point_defect_types_and_site_indices(
             ``"interstitial"``, and the bulk / defect site index is ``None``
             for interstitials / vacancies respectively.
     """
-    defect_type, missing_idxs, additional_idxs = get_defect_type_and_site_indices(
+    missing_idxs, additional_idxs = get_defect_site_indices(
         defect_supercell,
         bulk_supercell,
         site_tol=site_tol,
@@ -856,7 +861,9 @@ def get_point_defect_types_and_site_indices(
     if site_tol is None:  # single point defect, typed by the composition difference
         return [
             (
-                defect_type,
+                guess_defect_type_from_composition_diff(
+                    defect_supercell, bulk_supercell, _parameter_order_warn=False
+                )[0],
                 missing_idxs[0] if missing_idxs else None,
                 additional_idxs[0] if additional_idxs else None,
             )

@@ -28,7 +28,7 @@ Each entry holds what the eFNV and FNV corrections need, so no `OUTCAR` or `LOCP
   -3 on each vacant Ga site and +3 on each Ga interstitial (summing to -3), unwrapped to one periodic image.
   The sites are from the dataset's own classification (atoms within 0.6 Å of a bulk site occupy it), with
   the Ga_i sites drift-corrected (shifted by minus the mean displacement of the other atoms, 0.001-0.022 Å),
-  and otherwise match the sites identified by `doped` (`get_defect_type_and_site_indices` with `site_tol`);
+  and otherwise match the sites identified by `doped` (`get_defect_site_indices` with `site_tol`);
 - `calculation_metadata["dielectric"]`: the PBEsol DFPT static dielectric tensor (ionic + electronic; `IBRION = 8`
   + `LEPSILON` with local-field effects, 500 eV, Γ-centred 11×6×6, on the 10-atom primitive cell of the relaxed
   bulk), in the supercells' Cartesian frame: `[[10.89, 0, 0], [0, 10.98, 0.78], [0, 0.78, 13.49]]`. With this

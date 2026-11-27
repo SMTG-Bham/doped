@@ -53,12 +53,12 @@ from doped.utils.parsing import (
     compare_incar_tags,
     compare_kpoints,
     compare_potcar_symbols,
-    get_defect_type_and_composition_diff,
-    get_defect_type_and_site_indices,
+    get_defect_site_indices,
     get_magnetization_from_vasprun,
     get_outcar,
     get_procar,
     get_vasprun,
+    guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
 )
 from doped.utils.symmetry import (
@@ -2295,16 +2295,14 @@ class DefectsParsingTestCase(unittest.TestCase):
         """
         bulk_sc_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Bulk/POSCAR")
         initial_defect_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/Relaxed_CONTCAR")
-        (def_type, comp_diff) = get_defect_type_and_composition_diff(
+        (def_type, comp_diff) = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "interstitial"
         assert comp_diff == {"F": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx is None
@@ -2338,17 +2336,14 @@ class DefectsParsingTestCase(unittest.TestCase):
         (
             def_type,
             comp_diff,
-        ) = get_defect_type_and_composition_diff(
+        ) = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "substitution"
         assert comp_diff == {"Cd": -1, "U": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
-        assert def_type == "substitution"
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx == 0
@@ -2366,9 +2361,9 @@ class DefectsParsingTestCase(unittest.TestCase):
 
     def test_defect_site_indices_warnings(self):
         """
-        Test the warnings thrown by ``get_defect_type_and_site_indices`` when
-        no sites, or an implausibly large number of sites, are identified as
-        defect sites (currently only with an explicitly-set ``site_tol``).
+        Test the warnings thrown by ``get_defect_site_indices`` when no sites,
+        or an implausibly large number of sites, are identified as defect sites
+        (currently only with an explicitly-set ``site_tol``).
         """
         bulk_sc_structure = Structure.from_file(
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
@@ -2388,7 +2383,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             ),
         ]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices,
+                get_defect_site_indices,
                 defect_structure,
                 bulk_sc_structure,
                 site_tol=site_tol,
@@ -2402,16 +2397,16 @@ class DefectsParsingTestCase(unittest.TestCase):
         vacancy_structure.remove_sites([0])
         for site_tol in [None, 0.5]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
+                get_defect_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
             )
             assert not w
 
     def test_defect_site_indices_per_site_tolerance(self):
         """
         Test that the ``site_tol`` distance threshold in
-        ``get_defect_type_and_site_indices`` is set by the shortest bond length
-        of each bulk site, and that bond-centre split vacancies are robustly
-        identified with ``site_tol = 0.4`` (as a validation test).
+        ``get_defect_site_indices`` is set by the shortest bond length of each
+        bulk site, and that bond-centre split vacancies are robustly identified
+        with ``site_tol = 0.4`` (as a validation test).
         """
         # Ag2Se has Ag sites with different shortest bond lengths (2.63 -- 2.85 Å), so the same 1.1 Å
         # displacement (> 0.4 x 2.63, < 0.4 x 2.85 Å) is a defect site only for the shortest-bond Ag site:
@@ -2422,15 +2417,13 @@ class DefectsParsingTestCase(unittest.TestCase):
         short_idx, long_idx = ag_idxs[0], ag_idxs[-1]
         defect_structure = ag2se.copy()
         defect_structure.translate_sites([short_idx, long_idx], [1.1, 0, 0], frac_coords=False)
-        assert get_defect_type_and_site_indices(defect_structure, ag2se, site_tol=0.4)[1:] == (
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4) == ([short_idx], [short_idx])
+        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
+            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4, use_oxi_states=True) == (
             [short_idx],
             [short_idx],
         )
-        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
-            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
-        assert get_defect_type_and_site_indices(
-            defect_structure, ag2se, site_tol=0.4, use_oxi_states=True
-        )[1:] == ([short_idx], [short_idx])
 
         # split vacancy in Si (2 V_Si + Si_i) with the interstitial exactly at the bond centre (0.5 x the
         # bond length from both vacant sites):
@@ -2439,14 +2432,8 @@ class DefectsParsingTestCase(unittest.TestCase):
         split_vac_structure = si.copy()
         split_vac_structure.remove_sites([0, neighbour.index])
         split_vac_structure.append("Si", (si[0].frac_coords + neighbour.frac_coords) / 2)
-        defect_type, missing_idxs, additional_idxs = get_defect_type_and_site_indices(
-            split_vac_structure, si, site_tol=0.4
-        )
-        assert (defect_type, sorted(missing_idxs), additional_idxs) == (
-            "vacancy",
-            sorted([0, neighbour.index]),
-            [len(si) - 2],
-        )
+        missing_idxs, additional_idxs = get_defect_site_indices(split_vac_structure, si, site_tol=0.4)
+        assert (sorted(missing_idxs), additional_idxs) == (sorted([0, neighbour.index]), [len(si) - 2])
 
     def test_site_mapping_collinear_tie_break(self):
         """
@@ -2465,7 +2452,7 @@ class DefectsParsingTestCase(unittest.TestCase):
     def test_defect_site_indices_split_interstitials(self):
         """
         Test identification of split interstitials (two atoms sharing a bulk
-        site; 2 X_i + V_X) by ``get_defect_type_and_site_indices``.
+        site; 2 X_i + V_X) by ``get_defect_site_indices``.
         """
         si = Structure.from_spacegroup("Fd-3m", np.eye(3) * 5.431, ["Si"], [[0, 0, 0]]) * 2
         si_si_bond = np.sort(si.distance_matrix[0])[1]
@@ -2483,10 +2470,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             defect_structure.append(
                 "Si", si[0].coords - extra_dist * si_si_bond * direction, coords_are_cartesian=True
             )
-            defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-                get_defect_type_and_site_indices(defect_structure, si, site_tol=0.4)
+            missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+                defect_structure, si, site_tol=0.4
             )
-            assert defect_type == "interstitial"
             assert missing_bulk_site_indices == ([0] if split else [])
             assert sorted(additional_defect_site_indices) == ([0, len(si)] if split else [len(si)])
 
@@ -2498,10 +2484,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             "Si", si[0].coords - 0.35 * si_si_bond * direction, coords_are_cartesian=True
         )
         frenkel_structure.remove_sites([far_idx])
-        defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-            get_defect_type_and_site_indices(frenkel_structure, si, site_tol=0.4)
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            frenkel_structure, si, site_tol=0.4
         )
-        assert defect_type == "complex"
         assert sorted(missing_bulk_site_indices) == [0, far_idx]
         assert sorted(additional_defect_site_indices) == [0, len(si) - 1]
 
@@ -2533,22 +2518,14 @@ class DefectsParsingTestCase(unittest.TestCase):
             si[0].coords + 0.38 * si_si_bond * np.array([1, -1, 0]) / np.sqrt(2),
             coords_are_cartesian=True,
         )
-        assert get_defect_type_and_site_indices(bent_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bent_structure, si, site_tol=0.4) == ([], [len(si)])
 
         # bond-centre interstitial is not a split interstitial:
         nn_idx = int(np.argsort(si.distance_matrix[0])[1])
         _dist, image = si[0].distance_and_image(si[nn_idx])
         bond_centre_structure = si.copy()
         bond_centre_structure.append("Si", (si[0].frac_coords + si[nn_idx].frac_coords + image) / 2)
-        assert get_defect_type_and_site_indices(bond_centre_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bond_centre_structure, si, site_tol=0.4) == ([], [len(si)])
 
     def test_bond_centre_H_interstitial_initial_site(self):
         """
