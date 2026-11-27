@@ -32,8 +32,8 @@ from doped.utils.parsing import (
     check_atom_mapping_far_from_defect,
     get_coords_and_idx_of_species,
     get_defect_type_and_composition_diff,
-    get_defect_type_and_site_indices,
     get_half_max_face_distance,
+    get_point_defect_types_and_site_indices,
     get_site_mappings,
 )
 from doped.utils.supercells import _largest_cube_length_from_matrix, min_dist
@@ -547,14 +547,13 @@ def get_defect_in_supercell(
         f"stenciled defect composition, indicating fatal issues with stenciling here!"
     )
 
-    # check that the same defect sites are identified in the original and stenciled supercells (sites and
-    # their separations); can differ if e.g. a defect complex does not fit within ``target_supercell``:
-    (orig_sites, orig_dists), (new_sites, new_dists) = (
-        _get_defect_site_labels_and_distances(defect_supercell, bulk_supercell)
-        for defect_supercell, bulk_supercell in [
-            (orig_supercell, orig_bulk_supercell),
-            (oriented_new_defect_supercell, oriented_new_bulk_supercell),
-        ]
+    # check that the same defect sites (and separations) are identified in the original and stenciled
+    # supercells; can differ if e.g. a defect complex does not fit within ``target_supercell``:
+    orig_sites, orig_dists = _get_defect_site_labels_and_distances(  # centre_frac_coords so (original)...
+        orig_supercell, orig_bulk_supercell, centre_frac_coords=orig_defect_frac_coords
+    )  # ...separations are between images closest to the centre (can differ for extended complexes)
+    new_sites, new_dists = _get_defect_site_labels_and_distances(
+        oriented_new_defect_supercell, oriented_new_bulk_supercell
     )
     if orig_sites != new_sites or not np.allclose(orig_dists, new_dists, rtol=0, atol=0.1):
         warnings.warn(
@@ -570,12 +569,15 @@ def get_defect_in_supercell(
 
 
 def _get_defect_site_labels_and_distances(
-    defect_supercell: Structure, bulk_supercell: Structure
+    defect_supercell: Structure,
+    bulk_supercell: Structure,
+    centre_frac_coords: np.ndarray | Sequence[float] | None = None,
 ) -> tuple[list[str], np.ndarray]:
     """
-    Get labels for the defect sites in ``defect_supercell`` (identified by
+    Get labels for the point defects in ``defect_supercell`` (identified by
     site-matching with ``bulk_supercell``; see
-    ``get_defect_type_and_site_indices``), and the distances between them.
+    ``get_point_defect_types_and_site_indices``), and the distances between
+    their sites.
 
     Used to check that the same defect sites are present before and after
     stenciling in ``get_defect_in_supercell``.
@@ -585,25 +587,40 @@ def _get_defect_site_labels_and_distances(
             The defect supercell structure.
         bulk_supercell (|Structure|):
             The corresponding bulk supercell structure.
+        centre_frac_coords (np.ndarray | Sequence[float] | None):
+            Fractional coordinates of the defect (centroid) position. If given,
+            the distances are taken between the periodic images of the sites
+            which are closest to this position, rather than the minimum image
+            distances between the sites (which can be shorter for defect
+            complexes extending over more than half the supercell). Default is
+            ``None``.
 
     Returns:
         tuple[list[str], np.ndarray]:
-            The sorted labels of the defect sites (``v_X`` for bulk sites with
-            no matching site in the defect supercell, ``X_i`` for additional
-            sites in the defect supercell), and the sorted (minimum image)
-            distances between these sites, in Å.
+            The sorted labels of the point defects (``v_X`` for vacancies,
+            ``Y_X`` for substitutions and ``Y_i`` for interstitials), and the
+            sorted distances between their sites, in Å; the (relaxed) atom site
+            for substitutions and interstitials, and the vacated bulk site for
+            vacancies.
     """
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # just the site indices here; no supercell mismatch warnings etc
-        _defect_type, bulk_site_indices, defect_site_indices = get_defect_type_and_site_indices(
-            defect_supercell, bulk_supercell, site_tol=0.4
-        )
-    bulk_sites = [bulk_supercell[i] for i in bulk_site_indices]
-    defect_sites = [defect_supercell[i] for i in defect_site_indices]
-    labels = [f"v_{site.specie.symbol}" for site in bulk_sites]
-    labels += [f"{site.specie.symbol}_i" for site in defect_sites]
-    frac_coords = np.array([site.frac_coords for site in bulk_sites + defect_sites]).reshape(-1, 3)
-    distances = bulk_supercell.lattice.get_all_distances(frac_coords, frac_coords)
+        warnings.simplefilter("ignore")  # just the point defects here; no supercell mismatch warnings etc
+        point_defects = get_point_defect_types_and_site_indices(defect_supercell, bulk_supercell)
+
+    labels, sites = [], []
+    for defect_type, bulk_idx, defect_idx in point_defects:
+        site = bulk_supercell[bulk_idx] if defect_type == "vacancy" else defect_supercell[defect_idx]
+        defect_symbol = "v" if defect_type == "vacancy" else site.specie.symbol
+        host_symbol = "i" if defect_type == "interstitial" else bulk_supercell[bulk_idx].specie.symbol
+        labels.append(f"{defect_symbol}_{host_symbol}")
+        sites.append(site)
+
+    frac_coords = np.array([site.frac_coords for site in sites]).reshape(-1, 3)
+    if centre_frac_coords is None:  # minimum image distances
+        distances = bulk_supercell.lattice.get_all_distances(frac_coords, frac_coords)
+    else:  # distances between the periodic images of the sites which are closest to the given position
+        vectors = pbc_shortest_vectors(bulk_supercell.lattice, centre_frac_coords, frac_coords)[0]
+        distances = np.linalg.norm(vectors[:, None] - vectors, axis=-1)
 
     return sorted(labels), np.sort(distances[np.triu_indices(len(labels), k=1)])
 
