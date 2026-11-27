@@ -910,9 +910,11 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             if "MgO" in defect_thermo.bulk_formula:
                 # only (donor) Mg_O antisites, so only finite p-type doping window/limit
                 assert set(doping_windows.loc["n-type"]).issubset({"N/A", -np.inf, np.inf})
-                assert set(doping_windows.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", 11.839})
+                assert set(doping_windows.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", 11.636})
                 assert set(dopability_limits.loc["n-type"]).issubset({"N/A", -np.inf, np.inf})
-                assert set(dopability_limits.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", -2.96})
+                assert set(dopability_limits.loc["p-type"]).issubset(
+                    {"O-rich (MgO-O2)", "Mg_O_+4", -2.909}
+                )
 
         self.capsys.readouterr()  # clear previous stdout
         print("Checking dist_tol settings...")

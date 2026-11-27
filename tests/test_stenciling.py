@@ -313,7 +313,7 @@ class DefectStencilingTest(unittest.TestCase):
         cls.single_MgO_dp = DefectParser.from_paths(
             defect_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/Mg_O_+2/vasp_std"),
             bulk_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/MgO_bulk/vasp_std"),
-            dielectric=8.8963,
+            dielectric=9.9934,
         )
 
     def _run_stenciling_loop(
