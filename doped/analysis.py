@@ -219,7 +219,7 @@ def defect_site_from_structures(
     # automatic defect site detection -- this gives us the "unrelaxed" defect structure:
     defect_type = guess_defect_type_from_composition_diff(
         defect_supercell, bulk_supercell, _parameter_order_warn=False
-    )[0]
+    )
     missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
         defect_supercell, bulk_supercell, site_tol=site_tol
     )

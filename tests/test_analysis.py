@@ -42,7 +42,7 @@ from doped.analysis import (
     shallow_dopant_binding_energy,
 )
 from doped.generation import DefectsGenerator, get_defect_name_from_entry
-from doped.utils.efficiency import Structure
+from doped.utils.efficiency import Composition, Structure
 from doped.utils.eigenvalues import get_eigenvalue_analysis
 from doped.utils.parsing import (
     Vasprun,
@@ -53,6 +53,7 @@ from doped.utils.parsing import (
     compare_incar_tags,
     compare_kpoints,
     compare_potcar_symbols,
+    get_composition_diff,
     get_defect_site_indices,
     get_magnetization_from_vasprun,
     get_outcar,
@@ -2295,11 +2296,11 @@ class DefectsParsingTestCase(unittest.TestCase):
         """
         bulk_sc_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Bulk/POSCAR")
         initial_defect_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/Relaxed_CONTCAR")
-        (def_type, comp_diff) = guess_defect_type_from_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "interstitial"
-        assert comp_diff == {"F": 1}
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"F": 1}
         missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
             initial_defect_structure, bulk_sc_structure
         )
@@ -2333,14 +2334,19 @@ class DefectsParsingTestCase(unittest.TestCase):
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
         )
         initial_defect_structure = Structure.from_file(f"{self.CdTe_EXAMPLE_DIR}/U_on_Cd_POSCAR")
-        (
-            def_type,
-            comp_diff,
-        ) = guess_defect_type_from_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "substitution"
-        assert comp_diff == {"Cd": -1, "U": 1}
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"Cd": -1, "U": 1}
+        # elements only present in the bulk are included (e.g. a vacancy in a primitive cell):
+        assert get_composition_diff(Composition("Te"), Composition("CdTe")) == {"Cd": -1}
+        assert (
+            guess_defect_type_from_composition_diff(
+                Composition("Te"), Composition("CdTe"), _parameter_order_warn=False
+            )
+            == "vacancy"
+        )
         missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
             initial_defect_structure, bulk_sc_structure
         )

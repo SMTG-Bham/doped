@@ -30,9 +30,9 @@ from doped.utils.efficiency import (
 )
 from doped.utils.parsing import (
     check_atom_mapping_far_from_defect,
+    get_composition_diff,
     get_point_defect_types_and_site_indices,
     get_site_mappings,
-    guess_defect_type_from_composition_diff,
 )
 from doped.utils.stenciling import get_defect_in_supercell
 from doped.utils.supercells import min_dist
@@ -213,13 +213,8 @@ def _validate_stenciled_supercell(
     )
 
     # 2. Composition check: defect type and composition difference are correct
-    defect_type, comp_diff = guess_defect_type_from_composition_diff(
-        stenciled_supercell, target_supercell, _parameter_order_warn=False
-    )
-    orig_defect_type, orig_comp_diff = guess_defect_type_from_composition_diff(
-        orig_supercell, defect_entry.bulk_supercell, _parameter_order_warn=False
-    )
-    assert defect_type == orig_defect_type, f"Defect type mismatch: {defect_type} != {orig_defect_type}"
+    comp_diff = get_composition_diff(stenciled_supercell, target_supercell)
+    orig_comp_diff = get_composition_diff(orig_supercell, defect_entry.bulk_supercell)
     assert comp_diff == orig_comp_diff, f"Composition diff mismatch: {comp_diff} != {orig_comp_diff}"
 
     # 3. Min bond length preservation: stenciled min dist >= original * tolerance
