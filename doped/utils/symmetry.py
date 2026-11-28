@@ -48,6 +48,7 @@ from doped.utils.parsing import (
 )
 from doped.utils.supercells import (
     _get_complex_min_image_distance_from_matrix,
+    _get_complex_span,
     _get_complex_ws_radius,
     _get_unwrapped_complex_frac_coords,
     get_min_image_distance,
@@ -4393,8 +4394,7 @@ def point_symmetry_from_structure(
         with warnings.catch_warnings():  # any unwrapping issues already warned in ``local_point_symmetry``
             warnings.simplefilter("ignore")
             unwrapped_frac_coords = _get_unwrapped_complex_frac_coords(structure, defect_frac_coords)
-        cart_coords = structure.lattice.get_cartesian_coords(unwrapped_frac_coords)
-        complex_span = max(np.linalg.norm(i - j) for i, j in combinations(cart_coords, 2))
+        complex_span = _get_complex_span(structure.lattice.get_cartesian_coords(unwrapped_frac_coords))
         if complex_span + 1 > get_min_image_distance(structure) / 2:
             return symbol
 

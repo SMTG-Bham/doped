@@ -9,6 +9,7 @@ from itertools import combinations, permutations, product
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 from pymatgen.core.lattice import Lattice
 from pymatgen.core.sites import PeriodicSite
 from pymatgen.core.structure import Structure
@@ -299,6 +300,23 @@ def get_complex_min_image_distance(
     return max(dists)
 
 
+def _get_complex_span(cart_coords: ArrayLike) -> float:
+    """
+    Get the span of a defect complex; i.e. the largest separation between its
+    constituent point defect sites.
+
+    Args:
+        cart_coords (ArrayLike):
+            ``(n, 3)`` array of Cartesian coordinates of the constituent
+            point defect sites of the complex, unwrapped.
+
+    Returns:
+        float: Complex span (in Å); zero for a single site.
+    """
+    cart_coords = np.asarray(cart_coords)
+    return float(np.linalg.norm(cart_coords[:, None] - cart_coords, axis=-1).max(initial=0.0))
+
+
 def _get_complex_min_image_distance_from_matrix(matrix: np.ndarray, cart_coords: np.ndarray) -> float:
     """
     Get the minimum image distance for a defect complex given a lattice matrix,
@@ -322,7 +340,7 @@ def _get_complex_min_image_distance_from_matrix(matrix: np.ndarray, cart_coords:
     """
     # all separations r_b - r_a between constituent sites, including a == b (the zero vector)
     intra_vecs = (cart_coords[:, None, :] - cart_coords[None, :, :]).reshape(-1, 3)  # (n^2, 3)
-    complex_span = np.linalg.norm(intra_vecs, axis=1).max()  # largest separation within complex
+    complex_span = _get_complex_span(cart_coords)
 
     # evaluate min image distance here instead for better bound?
     # -> not really faster
@@ -574,8 +592,7 @@ def _get_unwrapped_complex_frac_coords(
             next_image_dists[reduced].min(initial=np.inf),
             min_image_dists[intersite & ~reduced].min(initial=np.inf),
         )
-        cart_coords = lattice.get_cartesian_coords(unwrapped_fc)
-        span = np.linalg.norm(cart_coords[:, None] - cart_coords, axis=-1).max()
+        span = _get_complex_span(lattice.get_cartesian_coords(unwrapped_fc))
         warnings.warn(
             f"A defect complex separation is not a minimum image of the supercell (complex span: "
             f"{span:.2f} Å, complex minimum image distance: {cmid:.2f} Å), so the unwrapping of this "
@@ -1301,8 +1318,7 @@ def _get_min_complex_target_size(
     Returns:
         int: Minimum possible supercell size (in number of unit cells).
     """
-    pair_distances = [np.linalg.norm(j - i) for i, j in combinations(cart_coords, 2)]
-    span = min(max(pair_distances, default=0.0), min_image_distance)
+    span = min(_get_complex_span(cart_coords), min_image_distance)
     # span clamped to D ie up to two disjoint spheres
 
     # close-packed point defect bound
@@ -1841,13 +1857,13 @@ def _get_complex_min_image_distances_from_matrices(
             ``(len(cart_coords), N)`` if a sequence of complexes is given.
     """
     single = np.ndim(cart_coords[0]) < 2
+    coord_sets = [cart_coords] if single else cart_coords
     # intra complex vectors plus self vector - only i<j needed because (-R,r_ji) -> (R,r_ij)
     # (1+n(n-1)/2, 3) for each set of coordinates
     intra_vec_sets = [
-        np.array([np.zeros(3), *(j - i for i, j in combinations(coords, 2))])
-        for coords in ([cart_coords] if single else cart_coords)
+        np.array([np.zeros(3), *(j - i for i, j in combinations(coords, 2))]) for coords in coord_sets
     ]
-    complex_span = max(np.linalg.norm(intra_vecs, axis=1).max() for intra_vecs in intra_vec_sets)
+    complex_span = max(_get_complex_span(coords) for coords in coord_sets)
 
     upper_bounds = (
         2 ** (1 / 6) * np.cbrt(np.abs(_fast_3x3_determinant_vectorized(matrices)))

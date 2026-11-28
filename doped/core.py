@@ -3629,7 +3629,7 @@ class DefectComplex(core.DefectComplex, Defect):
         """
         from pymatgen.util.coord import lattice_points_in_supercell
 
-        from doped.utils.supercells import _get_complex_min_image_distance_from_matrix
+        from doped.utils.supercells import _get_complex_min_image_distance_from_matrix, _get_complex_span
 
         # worth trying to get equivalent_complexes as orientation of complex
         # in cell can make significant difference to min image distance
@@ -3707,9 +3707,7 @@ class DefectComplex(core.DefectComplex, Defect):
         ]
         sites, min_image_dist, cart_coords = orbit[best], min_image_dists[best], all_cart_coords[best]
 
-        span = float(  # largest separation between constituents
-            np.linalg.norm(cart_coords[:, None, :] - cart_coords[None, :, :], axis=-1).max()
-        )
+        span = _get_complex_span(cart_coords)  # largest separation between constituents
         if min_image_dist < span * min_span_factor:
             warnings.warn(
                 f"The complex minimum image distance of {self.name} in this supercell "

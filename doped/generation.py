@@ -1789,7 +1789,7 @@ def get_ideal_complex_supercell_matrix(
     Returns:
         Ideal supercell matrix (``np.ndarray``).
     """
-    span = np.max(np.linalg.norm(cart_coords[:, None] - cart_coords[None, :], axis=-1))
+    span = supercells._get_complex_span(cart_coords)
     if min_image_distance is None:  # scale the target with the size of the complex; span = 0 for a
         # single site, giving the same 10 Å default as for point defects
         min_image_distance = max(10.0, 2 * span)
@@ -3081,7 +3081,7 @@ class DefectsGenerator(MSONable):
             min_image_distance = supercells._get_complex_min_image_distance_from_matrix(
                 self.bulk_supercell.lattice.matrix, cart_coords
             )
-            span = float(np.linalg.norm(cart_coords[:, None] - cart_coords[None, :], axis=-1).max())
+            span = supercells._get_complex_span(cart_coords)
             if min_image_distance < span * min_span_factor:
                 ill_defined[name] = (min_image_distance, span)
 
