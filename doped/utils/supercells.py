@@ -515,7 +515,8 @@ def _get_unwrapped_complex_frac_coords(
     group = np.arange(n_sites)
     reduced = np.zeros((n_sites, n_sites), dtype=bool)
     for i, j in sorted(
-        combinations(range(n_sites), 2), key=lambda ij: (min_image_dists[ij], -next_image_dists[ij], ij)
+        combinations(range(n_sites), 2),
+        key=lambda ij: (np.round(min_image_dists[ij], 6), -np.round(next_image_dists[ij], 6), ij),  # ties
     ):
         shift = w[i, j] - (translations[j] - translations[i])
         if group[i] != group[j]:  # relative image not yet fixed; merge j's group into i's
@@ -561,7 +562,8 @@ def _get_unwrapped_complex_frac_coords(
                 # spread = sum over groups k of (spread(k) + n_k * |c_k - c|^2), with spread(k) fixed:
                 centres = np.average(block_centroids, axis=1, weights=sizes)  # (N, 3)
                 spreads = (sizes * ((block_centroids - centres[:, None]) ** 2).sum(axis=-1)).sum(axis=1)
-                for grp, index in zip(groups[1:], arrangements[spreads.argmin()], strict=True):
+                best = np.flatnonzero(spreads <= spreads.min() + 1e-6)[0]  # first of (near-)equal minima
+                for grp, index in zip(groups[1:], arrangements[best], strict=True):
                     translations[grp] += shifts[index]
                 reduced = np.all(translations - translations[:, None] == w, axis=-1) & intersite
 

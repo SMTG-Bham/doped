@@ -513,11 +513,10 @@ class DefectEntry(thermo.DefectEntry):
         # check accuracy of correction:
         correction_error = np.mean(
             [
-                np.sqrt(
-                    correction.metadata["plot_data"][i]["pot_corr_uncertainty_md"]["stats"]["variance"]
-                )
-                for i in [0, 1, 2]
+                np.sqrt(axis_plot_data["pot_corr_uncertainty_md"]["stats"]["variance"])
+                for axis_plot_data in correction.metadata["plot_data"].values()
             ]
+            or [0.0]  # no potential alignment term (neutral defects without LOCPOTs)
         ) * abs(self.charge_state)
         self.corrections_metadata.update({"freysoldt_charge_correction_error": correction_error})
 
@@ -693,6 +692,8 @@ class DefectEntry(thermo.DefectEntry):
         correction_error = get_efnv_alignment_error(
             correction.metadata["pydefect_ExtendedFnvCorrection"]
         ) * abs(self.charge_state)
+        if correction.metadata.get("point_charge_only") and self.charge_state:
+            correction_error = np.nan  # no site potentials, so no potential alignment (error estimate)
         self.corrections_metadata.update({"kumagai_charge_correction_error": correction_error})
         return self._check_correction_error_and_return_output(
             efnv_correction_output,

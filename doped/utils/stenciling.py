@@ -30,8 +30,8 @@ from doped.utils.parsing import (
     _get_closest_coords,
     _get_defect_supercell,
     check_atom_mapping_far_from_defect,
+    get_composition_diff,
     get_coords_and_idx_of_species,
-    get_defect_type_and_composition_diff,
     get_half_max_face_distance,
     get_site_mappings,
 )
@@ -540,13 +540,8 @@ def get_defect_in_supercell(
                 f"distances."
             )
 
-    assert (
-        get_defect_type_and_composition_diff(
-            orig_supercell, orig_bulk_supercell, _parameter_order_warn=False
-        )[1]
-        == get_defect_type_and_composition_diff(
-            oriented_new_defect_supercell, oriented_new_bulk_supercell, _parameter_order_warn=False
-        )[1]
+    assert get_composition_diff(orig_supercell, orig_bulk_supercell) == get_composition_diff(
+        oriented_new_defect_supercell, oriented_new_bulk_supercell
     ), (
         f"Output composition ({oriented_new_defect_supercell.composition}) does not match expected "
         f"stenciled defect composition, indicating fatal issues with stenciling here!"

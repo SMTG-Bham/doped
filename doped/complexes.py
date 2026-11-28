@@ -25,10 +25,11 @@ from tqdm import tqdm
 from doped.core import Defect, DefectComplex, _get_oxi_state_modes, guess_and_set_oxi_states_with_timeout
 from doped.utils.efficiency import Composition, DopedVacancyGenerator, Molecule, PeriodicSite, Structure
 from doped.utils.parsing import (
+    get_composition_diff,
     get_coords_and_idx_of_species,
-    get_defect_type_and_composition_diff,
-    get_defect_type_and_site_indices,
+    get_defect_site_indices,
     get_matching_site,
+    guess_defect_type_from_composition_diff,
 )
 from doped.utils.supercells import _get_unwrapped_complex_frac_coords
 from doped.utils.symmetry import (
@@ -87,9 +88,9 @@ def classify_vacancy_geometry(
             and bulk structures. If ``abs_tol`` is ``False`` (default), then
             the distance threshold for matching each bulk site is set to the
             product of ``site_tol`` and the shortest bond length of that site
-            in the bulk structure (see ``get_defect_type_and_site_indices``),
-            otherwise the value is used directly (as a length in Å).
-            Default is 0.5 (i.e. half the shortest bond length of each site).
+            in the bulk structure (see ``get_defect_site_indices``), otherwise
+            the value is used directly (as a length in Å). Default is 0.5 (i.e.
+            half the shortest bond length of each site).
         abs_tol (bool):
             Whether to use ``site_tol`` as an absolute distance tolerance (in
             Å) instead of a fractional tolerance (in terms of the shortest bond
@@ -120,7 +121,8 @@ def classify_vacancy_geometry(
         )
         use_oxi_states = False
 
-    defect_type, comp_diff = get_defect_type_and_composition_diff(
+    comp_diff = get_composition_diff(vacancy_supercell, bulk_supercell)
+    defect_type = guess_defect_type_from_composition_diff(
         vacancy_supercell, bulk_supercell, _parameter_order_warn=False
     )
     if defect_type != "vacancy":
@@ -141,13 +143,8 @@ def classify_vacancy_geometry(
         vacancy_supercell, old_species, use_oxi_states=use_oxi_states
     )
 
-    defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-        get_defect_type_and_site_indices(
-            vacancy_supercell,
-            bulk_supercell,
-            site_tol=site_tol,
-            abs_tol=abs_tol,
-        )
+    missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+        vacancy_supercell, bulk_supercell, site_tol=site_tol, abs_tol=abs_tol
     )
     # ignore indices for other species:
     num_missing_bulk_sites = np.isin(missing_bulk_site_indices, bulk_species_indices).sum()
