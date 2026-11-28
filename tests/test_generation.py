@@ -891,13 +891,13 @@ v_Se_Cs_Sb2.57  [+2,+1,0,-1]       [0.628,0.250,0.553]  4c
 v_Se_Cs_Sb2.63  [+2,+1,0,-1]       [0.192,0.250,0.210]  4c
 v_Se_Cs_Sb2.65  [+2,+1,0,-1]       [0.445,0.750,0.128]  4c
 
-Substitutions    Guessed Charges              Conv. Cell Coords    Wyckoff
----------------  ---------------------------  -------------------  ---------
-Sb_Se_Cs_Sb2.57  [+7,+6,+5,+4,+3,+2,+1,0,-1]  [0.628,0.250,0.553]  4c
-Sb_Se_Cs_Sb2.63  [+7,+6,+5,+4,+3,+2,+1,0,-1]  [0.192,0.250,0.210]  4c
-Sb_Se_Cs_Sb2.65  [+7,+6,+5,+4,+3,+2,+1,0,-1]  [0.445,0.750,0.128]  4c
-Se_Sb_Cs_Se2.57  [+1,0,-1,-2,-3,-4,-5]        [0.537,0.250,0.355]  4c
-Se_Sb_Cs_Se2.63  [+1,0,-1,-2,-3,-4,-5]        [0.328,0.250,0.032]  4c
+Substitutions    Guessed Charges        Conv. Cell Coords    Wyckoff
+---------------  ---------------------  -------------------  ---------
+Sb_Se_Cs_Sb2.57  [+5,+4,+3,+2,+1,0,-1]  [0.628,0.250,0.553]  4c
+Sb_Se_Cs_Sb2.63  [+5,+4,+3,+2,+1,0,-1]  [0.192,0.250,0.210]  4c
+Sb_Se_Cs_Sb2.65  [+5,+4,+3,+2,+1,0,-1]  [0.445,0.750,0.128]  4c
+Se_Sb_Cs_Se2.57  [+1,0,-1,-2,-3,-4,-5]  [0.537,0.250,0.355]  4c
+Se_Sb_Cs_Se2.63  [+1,0,-1,-2,-3,-4,-5]  [0.328,0.250,0.032]  4c
 
 Interstitials    Guessed Charges              Conv. Cell Coords    Wyckoff
 ---------------  ---------------------------  -------------------  ---------
@@ -981,9 +981,9 @@ v_Te         [+2,+1,0,-1]       [0.335,0.003,0.073]  18f
 Substitutions    Guessed Charges              Conv. Cell Coords    Wyckoff
 ---------------  ---------------------------  -------------------  ---------
 Si_Sb            [+1,0,-1]                    [0.000,0.000,0.166]  6c
-Si_Te            [+6,+5,+4,+3,+2,+1,0,-1,-2]  [0.335,0.003,0.073]  18f
-Sb_Si            [+2,+1,0,-1,-2,-3,-4,-5,-6]  [0.000,0.000,0.445]  6c
-Sb_Te            [+7,+6,+5,+4,+3,+2,+1,0,-1]  [0.335,0.003,0.073]  18f
+Si_Te            [+5,+4,+3,+2,+1,0,-1,-2]     [0.335,0.003,0.073]  18f
+Sb_Si            [+2,+1,0,-1]                 [0.000,0.000,0.445]  6c
+Sb_Te            [+5,+4,+3,+2,+1,0,-1]        [0.335,0.003,0.073]  18f
 Te_Si            [+3,+2,+1,0,-1,-2,-3,-4,-5]  [0.000,0.000,0.445]  6c
 Te_Sb            [+3,+2,+1,0,-1,-2,-3,-4,-5]  [0.000,0.000,0.166]  6c
 
@@ -1380,7 +1380,8 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
         )
         _split_and_check_orig_CdTe_output(output)
         _test_CdTe_interstitials_and_Te_sub(output, CdTe_se_defect_gen)
-        assert "Se_Cd            [+2,+1,0,-1,-2,-3,-4]  [0.000,0.000,0.000]  4a" in output
+        # (Se2- / Se- disfavoured on the Cd2+ site, with Se having cationic oxidation states too:)
+        assert "Se_Cd            [+2,+1,0]              [0.000,0.000,0.000]  4a" in output
 
         self._general_defect_gen_check(CdTe_se_defect_gen)
         assert CdTe_se_defect_gen.extrinsic == extrinsic_input  # explicitly test extrinsic attribute set
@@ -1394,10 +1395,10 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
         # explicitly test some relevant defect attributes
         _check_Se_Te(CdTe_se_defect_gen)
         # test defect entries
-        assert len(CdTe_se_defect_gen.defect_entries) == 68  # 18 more
+        assert len(CdTe_se_defect_gen.defect_entries) == 64  # 14 more
 
         # explicitly test defect entry charge state log:
-        assert CdTe_se_defect_gen.defect_entries["Se_Cd_-1"].charge_state_guessing_log == [
+        assert CdTe_se_defect_gen.defect_entries["Se_Cd_0"].charge_state_guessing_log == [
             {
                 "input_parameters": {
                     "charge_state": 0,
@@ -1410,22 +1411,6 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
                     "charge_state_magnitude": 1,
                     "charge_state_vs_max_host_charge": 1.0,
                     "oxi_probability": 0.009,
-                    "oxi_state_vs_max_host_charge": 1.0,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {
-                "input_parameters": {
-                    "charge_state": -4,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.767,
-                    "oxi_state": -2,
-                },
-                "probability": 0.12079493065867099,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.3968502629920499,
-                    "charge_state_vs_max_host_charge": 0.3968502629920499,
-                    "oxi_probability": 0.767,
                     "oxi_state_vs_max_host_charge": 1.0,
                 },
                 "probability_threshold": 0.0075,
@@ -1448,22 +1433,6 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
             },
             {
                 "input_parameters": {
-                    "charge_state": -3,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.079,
-                    "oxi_state": -1,
-                },
-                "probability": 0.023925421138956505,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.4807498567691361,
-                    "charge_state_vs_max_host_charge": 0.6299605249474366,
-                    "oxi_probability": 0.079,
-                    "oxi_state_vs_max_host_charge": 1.0,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {
-                "input_parameters": {
                     "charge_state": -1,
                     "max_host_oxi_magnitude": 2,
                     "oxi_probability": 0.007,
@@ -1474,6 +1443,22 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
                     "charge_state_magnitude": 1.0,
                     "charge_state_vs_max_host_charge": 1.0,
                     "oxi_probability": 0.007,
+                    "oxi_state_vs_max_host_charge": 1.0,
+                },
+                "probability_threshold": 0.0075,
+            },
+            {
+                "input_parameters": {
+                    "charge_state": -4,
+                    "max_host_oxi_magnitude": 2,
+                    "oxi_probability": 0.019175,
+                    "oxi_state": -2,
+                },
+                "probability": 0.0030198732664667746,
+                "probability_factors": {
+                    "charge_state_magnitude": 0.3968502629920499,
+                    "charge_state_vs_max_host_charge": 0.3968502629920499,
+                    "oxi_probability": 0.019175,
                     "oxi_state_vs_max_host_charge": 1.0,
                 },
                 "probability_threshold": 0.0075,
@@ -1535,7 +1520,8 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
         # test defect entries
         assert len(CdTe_se_defect_gen.defect_entries) == 61  # 11 more
 
-        # explicitly test defect entry charge state log:
+        # explicitly test defect entry charge state log; entries with probability ≤ 10% of threshold (here
+        # the cationic Se oxidation states, disfavoured on the Te2- site) are pruned from the log:
         assert CdTe_se_defect_gen.defect_entries["Se_Te_0"].charge_state_guessing_log == [
             {
                 "input_parameters": {
@@ -1569,55 +1555,7 @@ Te_i_C3i         [+4,+3,+2,+1,0,-1,-2]        [0.000,0.000,0.000]  3a
                 },
                 "probability_threshold": 0.0075,
             },
-            {
-                "input_parameters": {
-                    "charge_state": 6,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.111,
-                    "oxi_state": 4,
-                },
-                "probability": 0.0033352021313358825,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.3028534321386899,
-                    "charge_state_vs_max_host_charge": 0.25,
-                    "oxi_probability": 0.111,
-                    "oxi_state_vs_max_host_charge": 0.3968502629920499,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {
-                "input_parameters": {
-                    "charge_state": 3,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.007,
-                    "oxi_state": 1,
-                },
-                "probability": 0.0021199740249708294,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.4807498567691361,
-                    "charge_state_vs_max_host_charge": 0.6299605249474366,
-                    "oxi_probability": 0.007,
-                    "oxi_state_vs_max_host_charge": 1.0,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {
-                "input_parameters": {
-                    "charge_state": 4,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.009,
-                    "oxi_state": 2,
-                },
-                "probability": 0.0014174111811317324,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.3968502629920499,
-                    "charge_state_vs_max_host_charge": 0.3968502629920499,
-                    "oxi_probability": 0.009,
-                    "oxi_state_vs_max_host_charge": 1.0,
-                },
-                "probability_threshold": 0.0075,
-            },
-        ]  # entries with probability ≤ 10% of threshold (charges +8, +5 here) are pruned from the log
+        ]
 
         # test extrinsic with a dict, with a list as value:
         extrinsic_input = {"Te": ["Se", "S"]}
@@ -2062,32 +2000,32 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         assert CdTe_defect_gen.defect_entries["v_Cd_-1"].charge_state_guessing_log == [
             {  # sorted by probability; vacant-site effective 'oxidation states' probability scheme
                 "input_parameters": {
-                    "charge_state": -1,
+                    "charge_state": 0,
                     "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 1.0,
-                    "oxi_state": 1,
+                    "oxi_probability": 0.5,  # 100% (fully-ionised) to 50% (neutral) vacant site oxi states
+                    "oxi_state": 2,
                 },
-                "probability": 1.0,
+                "probability": 1,  # neutral charge state always included
                 "probability_factors": {
-                    "charge_state_magnitude": 1.0,
+                    "charge_state_magnitude": 1,
                     "charge_state_vs_max_host_charge": 1.0,
-                    "oxi_probability": 1.0,
+                    "oxi_probability": 0.5,
                     "oxi_state_vs_max_host_charge": 1.0,
                 },
                 "probability_threshold": 0.0075,
             },
             {
                 "input_parameters": {
-                    "charge_state": 0,
+                    "charge_state": -1,
                     "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 1.0,
-                    "oxi_state": 2,
+                    "oxi_probability": 0.75,
+                    "oxi_state": 1,
                 },
-                "probability": 1,
+                "probability": 0.75,
                 "probability_factors": {
-                    "charge_state_magnitude": 1,
+                    "charge_state_magnitude": 1.0,
                     "charge_state_vs_max_host_charge": 1.0,
-                    "oxi_probability": 1.0,
+                    "oxi_probability": 0.75,
                     "oxi_state_vs_max_host_charge": 1.0,
                 },
                 "probability_threshold": 0.0075,
@@ -2108,51 +2046,20 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
                 },
                 "probability_threshold": 0.0075,
             },
-            {
+            {  # one unit beyond neutral; (1/40)^(Δ²) outside the neutral to fully-ionised range, so states
+                # further beyond (or beyond fully-ionised) are negligible (< 10% of threshold; not logged)
                 "input_parameters": {
                     "charge_state": 1,
                     "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.25,
+                    "oxi_probability": 0.025,
                     "oxi_state": 3,
                 },
-                "probability": 0.15749013123685915,
+                "probability": 0.015749013123685915,
                 "probability_factors": {
                     "charge_state_magnitude": 1.0,
                     "charge_state_vs_max_host_charge": 1.0,
-                    "oxi_probability": 0.25,
+                    "oxi_probability": 0.025,
                     "oxi_state_vs_max_host_charge": 0.6299605249474366,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {  # near-miss entries (probability > 10% of threshold) retained in the log:
-                "input_parameters": {
-                    "charge_state": -3,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.00390625,
-                    "oxi_state": -1,
-                },
-                "probability": 0.0011830212192917575,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.4807498567691361,
-                    "charge_state_vs_max_host_charge": 0.6299605249474366,
-                    "oxi_probability": 0.00390625,
-                    "oxi_state_vs_max_host_charge": 1.0,
-                },
-                "probability_threshold": 0.0075,
-            },
-            {
-                "input_parameters": {
-                    "charge_state": 2,
-                    "max_host_oxi_magnitude": 2,
-                    "oxi_probability": 0.00390625,
-                    "oxi_state": 4,
-                },
-                "probability": 0.0009765625,
-                "probability_factors": {
-                    "charge_state_magnitude": 0.6299605249474366,
-                    "charge_state_vs_max_host_charge": 1.0,
-                    "oxi_probability": 0.00390625,
-                    "oxi_state_vs_max_host_charge": 0.3968502629920499,
                 },
                 "probability_threshold": 0.0075,
             },
@@ -3355,7 +3262,9 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         false_positives, false_negatives, hits = self.compare_doped_charges(
             sb2se3_tld_stable_charges, sb2se3_defect_gen
         )
-        assert sum(len(val) for val in false_positives.values()) == 14
+        assert (
+            sum(len(val) for val in false_positives.values()) == 12
+        )  # (14 before the site polarity factor; Sb_Se +6, +7)
         assert sum(len(val) for val in false_negatives.values()) == 1
         assert sum(len(val) for val in hits.values()) == 27
 

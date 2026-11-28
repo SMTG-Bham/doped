@@ -28,11 +28,7 @@ from doped.utils.efficiency import (
     StructureMatcher_scan_stol,
     get_element_min_max_bond_length_dict,
 )
-from doped.utils.parsing import (
-    check_atom_mapping_far_from_defect,
-    get_defect_type_and_composition_diff,
-    get_site_mappings,
-)
+from doped.utils.parsing import check_atom_mapping_far_from_defect, get_composition_diff, get_site_mappings
 from doped.utils.stenciling import get_defect_in_supercell
 from doped.utils.supercells import min_dist
 from doped.utils.symmetry import apply_symm_op_to_struct, get_sga, remove_translation_drift
@@ -214,13 +210,8 @@ def _validate_stenciled_supercell(
     )
 
     # 2. Composition check: defect type and composition difference are correct
-    defect_type, comp_diff = get_defect_type_and_composition_diff(
-        stenciled_supercell, target_supercell, _parameter_order_warn=False
-    )
-    orig_defect_type, orig_comp_diff = get_defect_type_and_composition_diff(
-        orig_supercell, defect_entry.bulk_supercell, _parameter_order_warn=False
-    )
-    assert defect_type == orig_defect_type, f"Defect type mismatch: {defect_type} != {orig_defect_type}"
+    comp_diff = get_composition_diff(stenciled_supercell, target_supercell)
+    orig_comp_diff = get_composition_diff(orig_supercell, defect_entry.bulk_supercell)
     assert comp_diff == orig_comp_diff, f"Composition diff mismatch: {comp_diff} != {orig_comp_diff}"
 
     # 3. Min bond length preservation: stenciled min dist >= original * tolerance
@@ -319,7 +310,7 @@ class DefectStencilingTest(unittest.TestCase):
         cls.single_MgO_dp = DefectParser.from_paths(
             defect_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/Mg_O_+2/vasp_std"),
             bulk_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/MgO_bulk/vasp_std"),
-            dielectric=8.8963,
+            dielectric=9.9934,
         )
 
     def _run_stenciling_loop(
@@ -495,8 +486,8 @@ class DefectStencilingTest(unittest.TestCase):
     def test_edge_tol_min_dist_tol_ranges_and_warning_factor(self):
         """
         Test the usage of ``edge_tol_range`` and ``min_dist_tol_range`` inputs
-        to ``get_defect_in_supercell`` for Se defects stenciled to the same
-        20Å supercell.
+        to ``get_defect_in_supercell`` for Se defects stenciled to the same 20Å
+        supercell.
 
         234-atom supercell was generated from
         ``DefectsGenerator(prim_Se, supercell_gen_kwargs={"min_dist":20})``.
@@ -651,8 +642,8 @@ class DefectStencilingTest(unittest.TestCase):
         with target composition handling).
 
         Example MgO data is from a cubic 12 Å cell (90° angles), while this
-        uses a FCC-like 12 Å cell with ~62.5° angles as the stenciling
-        target, which also has a different volume per atom!
+        uses a FCC-like 12 Å cell with ~62.5° angles as the stenciling target,
+        which also has a different volume per atom!
         """
         from doped.generation import get_ideal_supercell_matrix
 

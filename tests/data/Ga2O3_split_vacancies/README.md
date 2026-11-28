@@ -28,7 +28,7 @@ Each entry holds what the eFNV and FNV corrections need, so no `OUTCAR` or `LOCP
   -3 on each vacant Ga site and +3 on each Ga interstitial (summing to -3), unwrapped to one periodic image.
   The sites are from the dataset's own classification (atoms within 0.6 Å of a bulk site occupy it), with
   the Ga_i sites drift-corrected (shifted by minus the mean displacement of the other atoms, 0.001-0.022 Å),
-  and otherwise match the sites identified by `doped` (`get_defect_type_and_site_indices` with `site_tol`);
+  and otherwise match the sites identified by `doped` (`get_defect_site_indices` with `site_tol`);
 - `calculation_metadata["dielectric"]`: the PBEsol DFPT static dielectric tensor (ionic + electronic; `IBRION = 8`
   + `LEPSILON` with local-field effects, 500 eV, Γ-centred 11×6×6, on the 10-atom primitive cell of the relaxed
   bulk), in the supercells' Cartesian frame: `[[10.89, 0, 0], [0, 10.98, 0.78], [0, 0.78, 13.49]]`. With this
@@ -37,8 +37,10 @@ Each entry holds what the eFNV and FNV corrections need, so no `OUTCAR` or `LOCP
   Technol.* **8**, Q3083 (2019))*.
 
 `corrections` is empty (and `defect_supercell` / `bulk_supercell` are unset, to halve the file size).
-The `defect`, defect site and symmetry attributes of each entry are from `doped`'s (single vacancy) parsing, so
-are not meaningful for the split configurations.
+The `defect`, defect site and symmetry attributes of each entry are from `doped`'s defect complex parsing: the
+point vacancies are `Vacancy` entries, and the split configurations `DefectComplex` entries of their n + 1 `v_Ga`
+and n `Ga_i` constituents (with the centroid of the complex as the 'defect site'). The relaxed point symmetry is
+C2h for `v_Ga_2split_ic`, `v_Ga_2split_ib` and `v_Ga_4split_218`, and Cs for the other configurations.
 
 ## Caveats
 
@@ -46,6 +48,10 @@ are not meaningful for the split configurations.
   smaller cells, and the Γ-folded bulk VBM differs by up to 24 meV between cells.
 - Only the planar averages of the `LOCPOT`s are included, so corrections needing the 3D potential (e.g.
   `sxdefectalign`) cannot be computed from this data. The source dataset's 100-atom cell (`99atom`) is not included.
+- The stored bulk site symmetry (the point group of the unrelaxed complex) and multiplicity of the C2h split
+  configurations are tolerance-limited, as they use the relaxed Ga_i positions with `symprec = 0.01` Å: Cs with
+  multiplicity 2 and orientational degeneracy 0.5 for 26 of these 28 entries, and C2h with 1 and 1.0 for the
+  other two (and for all 28 with `symprec = 0.03` Å). The products of the two factors are the same.
 
 ## DFT settings
 
@@ -54,7 +60,8 @@ references with the same settings.
 
 ## Generation
 
-Each calculation was parsed with `DefectParser.from_paths(defect_path, bulk_path, dielectric=...)`, then
+Each calculation was parsed with `DefectParser.from_paths(defect_path, bulk_path, dielectric=...)` (with
+`doped`'s defect complex parsing, at commit `99ee20b7` of the `complexes` branch), then
 `run_metadata`, the unrelaxed/guessed-initial structures and the parse-time corrections were removed, and
 `point_charges` added from the dataset's `sites.json` (`CONTCAR_relaxed` classification), unwrapped with
 `doped.utils.supercells._get_unwrapped_complex_frac_coords`. The planar averages were added from the dataset's

@@ -44,7 +44,7 @@ from doped.analysis import (
 )
 from doped.core import DefectComplex, template_defect_entry_from_structures
 from doped.generation import DefectsGenerator, get_defect_name_from_entry
-from doped.utils.efficiency import Structure
+from doped.utils.efficiency import Composition, Structure
 from doped.utils.eigenvalues import get_eigenvalue_analysis
 from doped.utils.parsing import (
     Vasprun,
@@ -56,12 +56,13 @@ from doped.utils.parsing import (
     compare_incar_tags,
     compare_kpoints,
     compare_potcar_symbols,
-    get_defect_type_and_composition_diff,
-    get_defect_type_and_site_indices,
+    get_composition_diff,
+    get_defect_site_indices,
     get_magnetization_from_vasprun,
     get_outcar,
     get_procar,
     get_vasprun,
+    guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
 )
 from doped.utils.supercells import get_min_image_distance
@@ -372,9 +373,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         # slightly higher atol here, due to LOCPOT sub-sampling for file compression on repo:
         assert np.isclose(dp.defect_dict["v_Cd_-2"].get_ediff(), 8.398, atol=2e-3)
         # Int_Te_3_2 parsed as a Te_i + v_Cd + Cd_i complex (``site_tol = 0.4``), with the eFNV correction
-        # charge split over the constituents (v_Cd -2, Cd_i +2, Te_i +2; -6.2046 eV with a single point
+        # charge split over the constituents (v_Cd 0, Cd_i +2, Te_i 0; -6.2046 eV with a single point
         # charge at its centroid, and -6.2009 eV as a Te_i point defect, with ``site_tol=None``):
-        assert np.isclose(dp.defect_dict["Int_Te_3_2"].get_ediff(), -6.2160, atol=1e-3)
+        assert np.isclose(dp.defect_dict["Int_Te_3_2"].get_ediff(), -6.2084, atol=1e-3)
 
     def _check_default_CdTe_DefectsParser_outputs(
         self, CdTe_dp, recorded_warnings, multiple_outcars_warning=True, dist_tol=1.5, test_attributes=True
@@ -659,7 +660,7 @@ class DefectsParsingTestCase(unittest.TestCase):
                 for i in [
                     "Estimated error in the Kumagai (eFNV) charge correction for certain defects",
                     "greater than the `error_tolerance` (= 0.010 eV):",
-                    "Int_Te_3_2: 0.026 eV",
+                    "Int_Te_3_2: 0.028 eV",
                     "You may want to check the accuracy",
                 ]
             )
@@ -813,7 +814,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             "Int_Te_3_1: 3.79e-03 eV",
             "Te_Cd_+1: 4.24e-03 eV",
             # "Int_Te_3_Unperturbed_1: 4.91e-03 eV",  # now not printed because not stable charge states
-            "Int_Te_3_2: 2.55e-02 eV",
+            "Int_Te_3_2: 2.75e-02 eV",
             "You may want to check the accuracy of the corrections by",
             "(using `defect_entry.get_freysoldt_correction()` with `plot=True`)",
             "(using `defect_entry.get_kumagai_correction()` with `plot=True`)",
@@ -1857,7 +1858,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             )
             assert (
                 f"Estimated error in the Kumagai (eFNV) charge correction for defect "
-                f"{parsed_int_Te_2_fake_aniso.name} is 0.131 eV (i.e. which is greater than the "
+                f"{parsed_int_Te_2_fake_aniso.name} is 0.246 eV (i.e. which is greater than the "
                 f"`error_tolerance`: 0.025 eV). You may want to check the accuracy of the correction "
                 f"by plotting the site potential differences (using "
                 f"`defect_entry.get_kumagai_correction()` with `plot=True`). Large errors are often due "
@@ -1874,11 +1875,11 @@ class DefectsParsingTestCase(unittest.TestCase):
             atol=3e-3,
         )  # uncorrected energy
         # Int_Te_3_2 is parsed as a Cd_i-Te_i-v_Cd complex with the default ``site_tol``, so the eFNV
-        # model charge is split over the constituents (v_Cd -2, Cd_i +2, Te_i +2) by default (-5.0034 eV
+        # model charge is split over the constituents (v_Cd 0, Cd_i +2, Te_i 0) by default (-5.0034 eV
         # with a single point charge at the complex centroid, and -4.9912 eV with an error of 0.157 eV for
         # the Te_i point defect, with ``site_tol=None``); differences greatly exaggerated by this weak
         # screening (ε):
-        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -4.7063, atol=1e-3)
+        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -4.9079, atol=1e-3)
 
         # test isotropic dielectric but only OUTCAR present:
         with warnings.catch_warnings(record=True) as w:
@@ -1893,8 +1894,8 @@ class DefectsParsingTestCase(unittest.TestCase):
         # charge at the complex centroid):
         assert len(w) == 2
         assert "Multiple `OUTCAR` files found in defect directory" in str(w[0].message)
-        assert "charge correction for defect Int_Te_3_2 is 0.026 eV" in str(w[1].message)
-        assert np.isclose(parsed_int_Te_2.get_ediff(), -6.2160, atol=1e-3)  # complex; see above
+        assert "charge correction for defect Int_Te_3_2 is 0.028 eV" in str(w[1].message)
+        assert np.isclose(parsed_int_Te_2.get_ediff(), -6.2084, atol=1e-3)  # complex; see above
 
         # test warning when only OUTCAR present but no core level info (ICORELEVEL != 0)
         shutil.move(
@@ -1907,14 +1908,17 @@ class DefectsParsingTestCase(unittest.TestCase):
                 fake_aniso_dielectric,
                 w,
                 1,
-                "-> Charge corrections will not be applied for this defect.",
+                "-> Only the point charge term of the charge correction will be applied for this defect.",
             )
         assert np.isclose(
             parsed_int_Te_2_fake_aniso.get_ediff() - sum(parsed_int_Te_2_fake_aniso.corrections.values()),
             -7.105,
             atol=3e-3,
         )  # uncorrected energy
-        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -7.105, atol=1e-3)
+        # with the point charge term of the correction only:
+        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -3.963, atol=1e-3)
+        metadata = parsed_int_Te_2_fake_aniso.corrections_metadata["kumagai_charge_correction"]
+        assert metadata["point_charge_only"]
 
         # test FNV fallback (with no warning about the OUTCAR, as for an isotropic dielectric) when no core
         # level info in OUTCAR (ICORELEVEL != 0), but LOCPOT files present, with anisotropic dielectric:
@@ -1968,16 +1972,17 @@ class DefectsParsingTestCase(unittest.TestCase):
             assert all(issubclass(warning.category, UserWarning) for warning in w)
             assert (
                 "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. These are needed "
-                "to perform the finite-size charge corrections. Charge corrections will not be applied "
-                "for this defect." in str(w[0].message)
+                "to compute the potential alignment term of the finite-size charge corrections, so only "
+                "the point charge term will be applied for this defect" in str(w[0].message)
             )
 
         assert parsed_v_cd_m2.charge_state == -2
         assert np.isclose(
             parsed_v_cd_m2.get_ediff() - sum(parsed_v_cd_m2.corrections.values()), 7.661, atol=3e-3
         )  # uncorrected energy
-        assert np.isclose(parsed_v_cd_m2.get_ediff(), 7.661, atol=1e-3)
-        assert parsed_v_cd_m2.corrections == {}
+        assert np.isclose(parsed_v_cd_m2.get_ediff(), 8.345, atol=1e-3)  # with point charge term only:
+        assert np.isclose(parsed_v_cd_m2.corrections["kumagai_charge_correction"], 0.684, atol=1e-3)
+        assert parsed_v_cd_m2.corrections_metadata["kumagai_charge_correction"]["point_charge_only"]
 
         # move LOCPOT back to original:
         shutil.move(f"{defect_path}/hidden_lcpt.gz", f"{defect_path}/LOCPOT.gz")
@@ -2357,16 +2362,14 @@ class DefectsParsingTestCase(unittest.TestCase):
         """
         bulk_sc_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Bulk/POSCAR")
         initial_defect_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/Relaxed_CONTCAR")
-        (def_type, comp_diff) = get_defect_type_and_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "interstitial"
-        assert comp_diff == {"F": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"F": 1}
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx is None
@@ -2397,20 +2400,22 @@ class DefectsParsingTestCase(unittest.TestCase):
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
         )
         initial_defect_structure = Structure.from_file(f"{self.CdTe_EXAMPLE_DIR}/U_on_Cd_POSCAR")
-        (
-            def_type,
-            comp_diff,
-        ) = get_defect_type_and_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "substitution"
-        assert comp_diff == {"Cd": -1, "U": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
-        assert def_type == "substitution"
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"Cd": -1, "U": 1}
+        # elements only present in the bulk are included (e.g. a vacancy in a primitive cell):
+        assert get_composition_diff(Composition("Te"), Composition("CdTe")) == {"Cd": -1}
+        assert (
+            guess_defect_type_from_composition_diff(
+                Composition("Te"), Composition("CdTe"), _parameter_order_warn=False
+            )
+            == "vacancy"
+        )
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx == 0
@@ -2428,9 +2433,9 @@ class DefectsParsingTestCase(unittest.TestCase):
 
     def test_defect_site_indices_warnings(self):
         """
-        Test the warnings thrown by ``get_defect_type_and_site_indices`` when
-        no sites, or an implausibly large number of sites, are identified as
-        defect sites (currently only with an explicitly-set ``site_tol``).
+        Test the warnings thrown by ``get_defect_site_indices`` when no sites,
+        or an implausibly large number of sites, are identified as defect sites
+        (currently only with an explicitly-set ``site_tol``).
         """
         bulk_sc_structure = Structure.from_file(
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
@@ -2450,7 +2455,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             ),
         ]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices,
+                get_defect_site_indices,
                 defect_structure,
                 bulk_sc_structure,
                 site_tol=site_tol,
@@ -2464,16 +2469,16 @@ class DefectsParsingTestCase(unittest.TestCase):
         vacancy_structure.remove_sites([0])
         for site_tol in [None, 0.5]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
+                get_defect_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
             )
             assert not w
 
     def test_defect_site_indices_per_site_tolerance(self):
         """
         Test that the ``site_tol`` distance threshold in
-        ``get_defect_type_and_site_indices`` is set by the shortest bond length
-        of each bulk site, and that bond-centre split vacancies are robustly
-        identified with ``site_tol = 0.4`` (as a validation test).
+        ``get_defect_site_indices`` is set by the shortest bond length of each
+        bulk site, and that bond-centre split vacancies are robustly identified
+        with ``site_tol = 0.4`` (as a validation test).
         """
         # Ag2Se has Ag sites with different shortest bond lengths (2.63 -- 2.85 Å), so the same 1.1 Å
         # displacement (> 0.4 x 2.63, < 0.4 x 2.85 Å) is a defect site only for the shortest-bond Ag site:
@@ -2484,15 +2489,13 @@ class DefectsParsingTestCase(unittest.TestCase):
         short_idx, long_idx = ag_idxs[0], ag_idxs[-1]
         defect_structure = ag2se.copy()
         defect_structure.translate_sites([short_idx, long_idx], [1.1, 0, 0], frac_coords=False)
-        assert get_defect_type_and_site_indices(defect_structure, ag2se, site_tol=0.4)[1:] == (
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4) == ([short_idx], [short_idx])
+        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
+            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4, use_oxi_states=True) == (
             [short_idx],
             [short_idx],
         )
-        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
-            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
-        assert get_defect_type_and_site_indices(
-            defect_structure, ag2se, site_tol=0.4, use_oxi_states=True
-        )[1:] == ([short_idx], [short_idx])
 
         # split vacancy in Si (2 V_Si + Si_i) with the interstitial exactly at the bond centre (0.5 x the
         # bond length from both vacant sites):
@@ -2501,14 +2504,8 @@ class DefectsParsingTestCase(unittest.TestCase):
         split_vac_structure = si.copy()
         split_vac_structure.remove_sites([0, neighbour.index])
         split_vac_structure.append("Si", (si[0].frac_coords + neighbour.frac_coords) / 2)
-        defect_type, missing_idxs, additional_idxs = get_defect_type_and_site_indices(
-            split_vac_structure, si, site_tol=0.4
-        )
-        assert (defect_type, sorted(missing_idxs), additional_idxs) == (
-            "vacancy",
-            sorted([0, neighbour.index]),
-            [len(si) - 2],
-        )
+        missing_idxs, additional_idxs = get_defect_site_indices(split_vac_structure, si, site_tol=0.4)
+        assert (sorted(missing_idxs), additional_idxs) == (sorted([0, neighbour.index]), [len(si) - 2])
 
     def test_site_mapping_collinear_tie_break(self):
         """
@@ -2527,7 +2524,7 @@ class DefectsParsingTestCase(unittest.TestCase):
     def test_defect_site_indices_split_interstitials(self):
         """
         Test identification of split interstitials (two atoms sharing a bulk
-        site; 2 X_i + V_X) by ``get_defect_type_and_site_indices``.
+        site; 2 X_i + V_X) by ``get_defect_site_indices``.
         """
         si = Structure.from_spacegroup("Fd-3m", np.eye(3) * 5.431, ["Si"], [[0, 0, 0]]) * 2
         si_si_bond = np.sort(si.distance_matrix[0])[1]
@@ -2545,10 +2542,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             defect_structure.append(
                 "Si", si[0].coords - extra_dist * si_si_bond * direction, coords_are_cartesian=True
             )
-            defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-                get_defect_type_and_site_indices(defect_structure, si, site_tol=0.4)
+            missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+                defect_structure, si, site_tol=0.4
             )
-            assert defect_type == "interstitial"
             assert missing_bulk_site_indices == ([0] if split else [])
             assert sorted(additional_defect_site_indices) == ([0, len(si)] if split else [len(si)])
 
@@ -2560,10 +2556,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             "Si", si[0].coords - 0.35 * si_si_bond * direction, coords_are_cartesian=True
         )
         frenkel_structure.remove_sites([far_idx])
-        defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-            get_defect_type_and_site_indices(frenkel_structure, si, site_tol=0.4)
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            frenkel_structure, si, site_tol=0.4
         )
-        assert defect_type == "complex"
         assert sorted(missing_bulk_site_indices) == [0, far_idx]
         assert sorted(additional_defect_site_indices) == [0, len(si) - 1]
 
@@ -2604,22 +2599,14 @@ class DefectsParsingTestCase(unittest.TestCase):
             si[0].coords + 0.38 * si_si_bond * np.array([1, -1, 0]) / np.sqrt(2),
             coords_are_cartesian=True,
         )
-        assert get_defect_type_and_site_indices(bent_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bent_structure, si, site_tol=0.4) == ([], [len(si)])
 
         # bond-centre interstitial is not a split interstitial:
         nn_idx = int(np.argsort(si.distance_matrix[0])[1])
         _dist, image = si[0].distance_and_image(si[nn_idx])
         bond_centre_structure = si.copy()
         bond_centre_structure.append("Si", (si[0].frac_coords + si[nn_idx].frac_coords + image) / 2)
-        assert get_defect_type_and_site_indices(bond_centre_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bond_centre_structure, si, site_tol=0.4) == ([], [len(si)])
 
         # no defect sites identified (e.g. bulk supercell given as defect supercell) gives a clear error:
         with warnings.catch_warnings():
@@ -3594,6 +3581,73 @@ class DefectsParsingTestCase(unittest.TestCase):
                 assert len(ops) < 24, f"{offset_magnitude} Å: expected lowered symmetry, got {symbol}"
                 assert symbol == "C3v"
                 assert len(ops) == 6
+
+    def test_point_symmetry_from_structure_complex_positions(self):
+        """
+        Test bulk-reference-free point symmetry analysis of defect complexes,
+        with the positions of each constituent point defect given as
+        ``defect_position`` (and so analysed together).
+
+        Uses (unrelaxed) ``v_Cd`` + ``Zn_Te`` / ``v_Te`` pairs in a 64-atom
+        CdTe supercell, with known complex point groups: C3v for pairs along
+        <111>, Cs otherwise.
+        """
+        from doped.utils.symmetry import schoenflies_from_structure
+
+        bulk = self.prim_cdte * [[-2, 2, 2], [2, -2, 2], [2, 2, -2]]  # 64-atom cubic supercell
+        cd_idx = next(i for i, site in enumerate(bulk) if site.specie.symbol == "Cd")
+        offsets = np.array([[0.3, -0.3, 0.2], [-0.2, 0.3, 0.3]])  # ~0.5 Å each
+        for distance, expected in [(2.83, "C3v"), (5.42, "Cs"), (7.13, "Cs"), (8.50, "C3v")]:
+            te_idx = next(
+                i
+                for i, site in enumerate(bulk)
+                if site.specie.symbol == "Te" and abs(bulk.get_distance(cd_idx, i) - distance) < 0.05
+            )
+            positions = bulk.frac_coords[[cd_idx, te_idx]]
+            rough_positions = bulk.cart_coords[[cd_idx, te_idx]] + offsets  # approximate, and Cartesian
+            for partner in ["Zn_Te", "v_Te"]:
+                structure = bulk.copy()
+                if partner == "Zn_Te":
+                    structure.replace(te_idx, "Zn")
+                structure.remove_sites([cd_idx] if partner == "Zn_Te" else [cd_idx, te_idx])
+
+                assert point_symmetry_from_structure(structure, bulk) == expected  # with bulk reference
+                assert point_symmetry_from_structure(structure, defect_position=positions) == expected
+                assert (
+                    point_symmetry_from_structure(
+                        structure, defect_position=rough_positions, coords_are_cartesian=True
+                    )
+                    == expected
+                )
+
+        # for complexes spanning half the supercell or more, periodic images can add symmetry which the
+        # complex itself lacks (here D2d for the periodic array vs C2v), so no global cross-check is
+        # applied:
+        zn_idx = next(
+            i
+            for i, site in enumerate(bulk)
+            if site.specie.symbol == "Cd" and abs(bulk.get_distance(cd_idx, i) - 6.54) < 0.05
+        )
+        structure = bulk.copy()
+        structure.replace(zn_idx, "Zn")
+        structure.remove_sites([cd_idx])
+        assert schoenflies_from_structure(structure) == "D2d"
+        assert (
+            point_symmetry_from_structure(structure, defect_position=bulk.frac_coords[[cd_idx, zn_idx]])
+            == "C2v"
+        )
+
+        # with a bulk reference, a pair with several equidistant periodic images (here two vacancies half a
+        # face diagonal apart) needs the cluster centre and constituent sites to be taken from the same
+        # image:
+        cd2_idx = next(
+            i
+            for i, site in enumerate(bulk)
+            if site.specie.symbol == "Cd" and abs(bulk.get_distance(cd_idx, i) - 9.25) < 0.05
+        )
+        structure = bulk.copy()
+        structure.remove_sites([cd_idx, cd2_idx])
+        assert point_symmetry_from_structure(structure, bulk) == "C2v"
 
     def test_local_point_symmetry_rigidly_offset_vacancy(self):
         """
