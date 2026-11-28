@@ -377,8 +377,8 @@ def get_freysoldt_correction(
             charge correction.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
-            same xyz Cartesian basis as the supercell calculations (likely but
-            not necessarily the same as the raw output of a VASP dielectric
+            same xyz Cartesian basis as the bulk supercell calculation (likely
+            but not necessarily the same as the raw output of a VASP dielectric
             calculation, if an oddly-defined primitive cell is used). If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available. See the
@@ -462,16 +462,14 @@ def get_freysoldt_correction(
     defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
     bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
 
-    metadata = getattr(defect_entry, "calculation_metadata", {})
-    transformation = metadata.get("defect_supercell_transformation")
+    transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
     if transformation and isinstance(defect_locpot, Locpot):  # defect supercell re-oriented to match bulk
         defect_locpot = get_transformed_planar_averages(
             defect_locpot.data["total"],
-            transformation["matrix"],
-            transformation["translation"],
+            **transformation,
             lengths=bulk_locpot.dim
             if isinstance(bulk_locpot, Locpot)
-            else [len(v) for _k, v in sorted((int(k), v) for k, v in bulk_locpot.items())],
+            else [len(bulk_locpot[k]) for k in sorted(bulk_locpot, key=int)],
         )
 
     lattice = (
@@ -764,8 +762,8 @@ def get_kumagai_correction(
             charge correction.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
-            same xyz Cartesian basis as the supercell calculations (likely but
-            not necessarily the same as the raw output of a VASP dielectric
+            same xyz Cartesian basis as the bulk supercell calculation (likely
+            but not necessarily the same as the raw output of a VASP dielectric
             calculation, if an oddly-defined primitive cell is used). If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available. See the

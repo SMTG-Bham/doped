@@ -392,7 +392,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken
@@ -572,7 +572,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken

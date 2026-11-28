@@ -163,7 +163,8 @@ def defect_site_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -311,7 +312,8 @@ def defect_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     If ``return_all_info`` is set to true, then also returns:
 
@@ -483,7 +485,8 @@ def defect_and_info_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -848,7 +851,7 @@ class DefectsParser:
                 Default is current directory.
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constant (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If not provided, charge corrections cannot be
@@ -2305,7 +2308,7 @@ class DefectParser:
                 expedite parsing). Default is ``None``.
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constant (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If not provided, charge corrections cannot be
@@ -2671,9 +2674,8 @@ class DefectParser:
         if transformation:  # defect supercell was re-oriented to match the bulk, so transform LOCPOT too:
             defect_locpot_dict = get_transformed_planar_averages(
                 defect_locpot.data["total"],
-                transformation["matrix"],
-                transformation["translation"],
-                lengths=[len(v) for _k, v in sorted((int(k), v) for k, v in bulk_locpot_dict.items())],
+                **transformation,
+                lengths=[len(bulk_locpot_dict[k]) for k in sorted(bulk_locpot_dict, key=int)],
             )
         else:
             defect_locpot_dict = {str(k): defect_locpot.get_average_along_axis(k) for k in [0, 1, 2]}

@@ -24,6 +24,7 @@ from matplotlib.figure import Figure
 from monty.json import MSONable
 from monty.serialization import dumpfn, loadfn
 from pymatgen.core.composition import Composition, Element
+from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.dos import Dos, FermiDos, Spin
 from pymatgen.io.vasp import Vasprun
 from pymatgen.util.typing import PathLike
@@ -526,24 +527,16 @@ def _group_defects_by_distance(
             # to match the ``bulk_structure`` used for all defect entries here
             trans = get_transformation_from_s2_to_s1(bulk_structure, entry_bulk_structure)
             if trans is not None:
-                supercell_matrix, trans_vector, mapping = trans
-                extended = entry_bulk_structure.copy()
-                # extend bulk structure to include defect site:
-                extended.append(entry_bulk_site.species, entry_bulk_site.frac_coords)
-                if entry_equiv_sites:
-                    extended.extend(entry_equiv_sites)
-                reoriented_extended = apply_s2_to_s1_transformation(
+                entry_bulk_site, *reoriented_equiv_sites = apply_s2_to_s1_transformation(
                     bulk_structure,
-                    extended,
-                    supercell_matrix,
-                    trans_vector,
-                    mapping,
-                    new_lattice="struct1",  # ``bulk_structure`` lattice
+                    Structure.from_sites([entry_bulk_site, *(entry_equiv_sites or [])]),  # defect sites
+                    *trans[:2],
+                    [],  # no site mapping needed here
+                    new_lattice=bulk_structure.lattice,
                 )
-                entry_bulk_site = reoriented_extended[len(bulk_structure)]  # get reoriented defect site
                 entry_bulk_structure = bulk_structure
                 if entry_equiv_sites:
-                    entry_equiv_sites = reoriented_extended[len(bulk_structure) + 1 :]
+                    entry_equiv_sites = reoriented_equiv_sites
 
             else:
                 warnings.warn(

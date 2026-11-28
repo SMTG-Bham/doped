@@ -46,8 +46,8 @@ match, you will see the following warning:
 
     Detected atoms far from the defect site (>X Å) with major displacements (>0.5 Å) in the defect
     supercell. This likely indicates a mismatch between the bulk and defect supercell definitions or an
-    unconverged supercell size, both of which could cause errors in parsing. The mean displacement of the
-    following species, at sites far from the determined defect position, is >0.5 Å: ...
+    unconverged supercell size, both of which could cause errors in parsing. The mean (or at least 20%) of
+    displacements of the following species, at sites far from the determined defect position, is >0.5 Å: ...
 
 This can sometimes happen due to the use of a bulk supercell which does not match the atomic positions of
 the defect supercell, but is symmetry-equivalent by a translation and/or rotation. This causes issues for
@@ -62,11 +62,13 @@ automatically re-orients the defect supercell to match the bulk supercell when p
 potential data used for the charge corrections, and notes this with a warning. The defect supercell and
 site coordinates in the parsed |DefectEntry| are then those of the re-oriented supercell (rather than of
 the defect calculation outputs), with the transformation saved in
-``DefectEntry.calculation_metadata["defect_supercell_transformation"]``.
+``DefectEntry.calculation_metadata["defect_supercell_transformation"]``. Note that an anisotropic
+``dielectric`` tensor should thus be given in the Cartesian basis of the bulk supercell calculation.
 
 If the above warning is still shown, then the supercells could not be matched in this way (e.g. due to
-differing lattice parameters, or different tilings of the primitive cell within the supercell). The easiest
-solution is then to generate the bulk supercell which corresponds to the defect supercell definitions:
+lattice vectors differing by more than 0.01 Å, or different tilings of the primitive cell within the
+supercell). The easiest solution is then to generate the bulk supercell which corresponds to the defect
+supercell definitions:
 
 .. code:: python
 

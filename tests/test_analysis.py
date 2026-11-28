@@ -3744,9 +3744,15 @@ class DefectsParsingTestCase(unittest.TestCase):
                 skip_corrections=True,
                 parse_projected_eigen=False,  # just for fast testing, not recommended in general!
             )
-        assert any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
-        # different lattice parameters here (13.081 vs 13.087 Å), so no re-orientation is attempted:
-        assert "defect_supercell_transformation" not in dp.defect_entry.calculation_metadata
+        # (real) defect supercell which is rotated by 90° relative to the bulk supercell here (and with
+        # slightly different lattice parameters; 13.081 vs 13.087 Å), so is re-oriented to match:
+        assert any("re-oriented to match the bulk supercell" in str(warning.message) for warning in w)
+        assert not any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
+        transformation = dp.defect_entry.calculation_metadata["defect_supercell_transformation"]
+        assert transformation["matrix"] == [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+        assert np.allclose(transformation["translation"], 0, atol=0.01)
+        assert dp.defect_entry.name == "K_Te_Td_Cd2.83_+1"
+        assert dp.defect_entry.defect_supercell.lattice == dp.defect_entry.bulk_supercell.lattice
 
     @custom_mpl_image_compare(filename="Cu2SiSe3_v_Cu_0_eigenvalue_plot.png")
     def test_eigenvalues_parsing_and_warnings(self):
@@ -4427,10 +4433,11 @@ def _write_transformed_bulk_calc(
     bulk_path: str, new_path: str, matrix: np.ndarray, grid_shift: tuple, cart_rotation=None
 ) -> Structure:
     """
-    Write the outputs (``vasprun.xml.gz``, ``OUTCAR.gz``, ``LOCPOT.gz``) of the
-    bulk calculation in ``bulk_path`` to ``new_path``, for an equivalent but.
+    Write the bulk calculation outputs in ``bulk_path`` to ``new_path``, for an
+    equivalent but differently-defined supercell.
 
-    differently-defined supercell; with fractional coordinates of
+    The outputs (``vasprun.xml.gz``, ``OUTCAR.gz``, ``LOCPOT.gz``) are written
+    with fractional coordinates of
     ``frac_coords @ matrix + grid_shift / LOCPOT_grid_shape`` (i.e. an origin
     shift and/or rotation of the crystal within the cell), and optionally a
     rotation of the Cartesian frame (``cart_rotation``).
@@ -4666,18 +4673,9 @@ class ReorderedParsingTestCase(unittest.TestCase):
                             entry.calculation_metadata["defect_site_potentials"],
                             ref_entry.calculation_metadata["defect_site_potentials"],
                         )
-                        # 3 sites are exactly at the default sampling region radius here (half the cubic
-                        # supercell length), so which of these are sampled is sensitive to numerical noise
-                        # (~2 meV difference for each); so compare with a slightly smaller radius:
-                        assert np.isclose(  # (copies, as this updates ``DefectEntry.corrections``)
-                            deepcopy(entry)
-                            .get_kumagai_correction(defect_region_radius=6)
-                            .correction_energy,
-                            deepcopy(ref_entry)
-                            .get_kumagai_correction(defect_region_radius=6)
-                            .correction_energy,
-                            atol=1e-6,
-                        )
+                        # 3 sites are exactly at the default eFNV sampling radius here, so are each sampled
+                        # or not depending on numerical noise (~2 meV difference for each), hence ``atol``:
+                        assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=0.01)
                     else:  # FNV
                         assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=1e-4)
                         assert np.isclose(  # from LOCPOT file, with planar averages again re-oriented
@@ -4691,31 +4689,27 @@ class ReorderedParsingTestCase(unittest.TestCase):
 
 def test_get_transformed_planar_averages():
     """
-    Test ``get_transformed_planar_averages`` against direct transformations of
-    the (randomly-generated) grid data.
-    """
-    data = np.random.default_rng(0).random((8, 10, 12))
-    identity_matrix = np.eye(3, dtype=int)
+    Test ``get_transformed_planar_averages`` for a transformation which is not
+    just a permutation of the lattice vectors (a 120° rotation in a hexagonal
+    cell, with an origin shift), against direct re-indexing of the (randomly-
+    generated) grid data.
 
-    planar_averages = get_transformed_planar_averages(data, identity_matrix, np.zeros(3), data.shape)
+    Axis permutations are tested (with ``LOCPOT`` data) in
+    ``test_reoriented_supercells``.
+    """
+    data = np.random.default_rng(0).random((8, 8, 10))  # even grids, with Nyquist frequency terms
+    shape = np.array(data.shape)
+    matrix = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]])  # (x, y, z) -> (y, -x - y, z)
+    grid_shift = np.array([2, 5, 3])
+    new_grid_idxs = (np.indices(data.shape).reshape(3, -1).T @ matrix + grid_shift) % shape
+    new_data = np.empty_like(data)
+    new_data[tuple(new_grid_idxs.T)] = data.ravel()
+
+    planar_averages = get_transformed_planar_averages(data, matrix, grid_shift / shape, shape)
     for axis in range(3):
         assert np.allclose(
-            planar_averages[str(axis)], data.mean(axis=tuple(i for i in range(3) if i != axis))
+            planar_averages[str(axis)], new_data.mean(axis=tuple(i for i in range(3) if i != axis))
         )
-
-    for matrix, grid_shift in [
-        (identity_matrix, (3, 0, 7)),  # origin shift
-        (np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]), (0, 0, 0)),  # 90° rotation about c
-        (np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]]), (2, 5, 1)),  # axis permutation, flips and shift
-    ]:
-        new_data = _transform_grid_data(data, matrix, grid_shift)
-        planar_averages = get_transformed_planar_averages(
-            data, matrix, np.array(grid_shift) / new_data.shape, new_data.shape
-        )
-        for axis in range(3):
-            assert np.allclose(
-                planar_averages[str(axis)], new_data.mean(axis=tuple(i for i in range(3) if i != axis))
-            )
 
 
 def test_shallow_dopant_binding_energy():

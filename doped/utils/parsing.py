@@ -120,12 +120,16 @@ def get_transformed_planar_averages(
     The transformation is that for which the fractional coordinates in the new
     cell are ``frac_coords @ matrix + translation`` (as returned by
     ``orient_defect_supercell_like_bulk``). The planar average along axis ``i``
-    of the new cell only involves the Fourier coefficients of ``data`` along
-    the line ``h * matrix[:, i]`` (for integer ``h``), from which it is
-    computed here. This is thus exact (band-limited interpolation) for any such
-    transformation, including those where the new lattice vectors are not just
-    permutations of the original ones (e.g. 120° rotations in hexagonal cells),
-    or where the translation is not commensurate with the grid.
+    of the new cell is a periodic 1D function, whose Fourier component of
+    frequency ``h`` (an integer; the number of oscillations along that axis) is
+    the Fourier coefficient of ``data`` at the reciprocal grid point
+    ``h * matrix[:, i]``, with a phase factor from ``translation``. The planar
+    averages are thus computed here from the FFT of ``data`` along these lines
+    of reciprocal grid points, which is exact (band-limited interpolation) for
+    any such transformation, including those where the new lattice vectors are
+    not just permutations of the original ones (e.g. 120° rotations in
+    hexagonal cells), or where the translation is not commensurate with the
+    grid.
 
     Args:
         data (np.ndarray):
@@ -151,10 +155,10 @@ def get_transformed_planar_averages(
     planar_averages = {}
     for i, length in enumerate(lengths):
         h_max = min(shape[j] // (2 * abs(matrix[j, i])) for j in range(3) if matrix[j, i])  # band limit
-        h = np.arange(-h_max, h_max + 1)
+        h = np.arange(-h_max, h_max + 1)  # frequencies of the planar average along this axis
         grid_idxs = h[:, None] * matrix[:, i][None, :]  # (H, 3); line in reciprocal grid of original cell
         # terms at the Nyquist frequency are split equally between the +/- indices:
-        weights = np.prod(np.where(2 * np.abs(grid_idxs) == shape, 0.5, 1.0), axis=1)
+        weights = np.where((2 * np.abs(grid_idxs) == shape).any(axis=1), 0.5, 1.0)
         phases = np.exp(-2j * np.pi * h * translation[i])
         line = weights * phases * coefficients[tuple((grid_idxs % shape).T)]
         frac_grid = np.arange(length) / length
@@ -692,7 +696,8 @@ def get_defect_site_indices(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
