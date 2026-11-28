@@ -2275,7 +2275,7 @@ class DefectParser:
         ``DefectParser`` object. By default, the
         ``DefectParser.defect_entry.name`` attribute (later used to label
         defects in plots) is set to the defect_path folder name (if it is a
-        recognised defect name), else it is set to the default `doped`` name
+        recognised defect name), else it is set to the default ``doped`` name
         for that defect (using the estimated `unrelaxed` defect structure, for
         the point group and neighbour distances).
 
@@ -2548,9 +2548,7 @@ class DefectParser:
 
         if not skip_corrections and defect_entry.charge_state != 0:
             # no finite-size charge corrections by default for neutral defects
-            skip_corrections = dp._check_and_load_appropriate_charge_correction_data()
-
-        if not skip_corrections and defect_entry.charge_state != 0:
+            dp._check_and_load_appropriate_charge_correction_data()
             dp.apply_corrections()
 
         return dp
@@ -2583,25 +2581,28 @@ class DefectParser:
         if efnv_data_available:
             try:
                 self.load_eFNV_data()
-                return False
+                return
             except Exception as exc:
                 kumagai_exc = exc
 
-        if not fnv_data_available:
+        if not fnv_data_available:  # only the point charge term of the correction is then applied
             if kumagai_exc is None:
                 warnings.warn(
-                    "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. "
-                    "These are needed to perform the finite-size charge corrections. "
-                    "Charge corrections will not be applied for this defect."
+                    "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. These are "
+                    "needed to compute the potential alignment term of the finite-size charge "
+                    "corrections, so only the point charge term will be applied for this defect (usually "
+                    "the larger term, but the correction may still be inaccurate, depending on the "
+                    "supercell size and shape, and the dielectric screening)."
                 )
             else:
                 warnings.warn(
                     f"`OUTCAR` files (needed to compute the Kumagai (eFNV) charge correction) in the "
                     f"defect or bulk folder were unable to be parsed, giving the following error message:"
                     f"\n{kumagai_exc}\n"
-                    f"-> Charge corrections will not be applied for this defect."
+                    f"-> Only the point charge term of the charge correction will be applied for this "
+                    f"defect."
                 )
-            return True
+            return
 
         try:
             self.load_FNV_data()
@@ -2615,11 +2616,9 @@ class DefectParser:
             warnings.warn(
                 f"{kumagai_exc_message} this error message when attempting to parse defect & bulk "
                 f"`LOCPOT` files to compute the Freysoldt (FNV) charge correction:"
-                f"\n{freysoldt_exc}\n-> Charge corrections will not be applied for this defect."
+                f"\n{freysoldt_exc}\n"
+                f"-> Only the point charge term of the charge correction will be applied for this defect."
             )
-            return True
-
-        return False
 
     def load_FNV_data(self, bulk_locpot_dict: dict | None = None):
         """
@@ -3023,25 +3022,12 @@ class DefectParser:
         ) and self.defect_entry.calculation_metadata.get("defect_locpot_dict"):
             self.defect_entry.get_freysoldt_correction(verbose=False, error_tolerance=self.error_tolerance)
 
-        else:
-            raise ValueError(
-                "No charge correction performed! Missing required metadata in "
-                "defect_entry.calculation_metadata ('bulk/defect_site_potentials' for Kumagai ("
-                "eFNV) correction, or 'bulk/defect_locpot_dict' for Freysoldt (FNV) correction) -- these "
-                "are loaded with either the load_eFNV_data() or load_FNV_data() methods for "
-                "DefectParser."
-            )
-
-        if (
-            self.defect_entry.charge_state != 0
-            and (not self.defect_entry.corrections or sum(self.defect_entry.corrections.values())) == 0
-        ):
-            warnings.warn(
-                f"No charge correction computed for {self.defect_entry.name} with charge"
-                f" {self.defect_entry.charge_state:+}, indicating problems with the required data for "
-                f"the charge correction (i.e. dielectric constant, LOCPOT files for Freysoldt "
-                f"correction, OUTCAR (with ICORELEVEL = 0) for Kumagai correction etc)."
-            )
+        else:  # no potentials; point charge term only (which is the full correction for neutral complexes)
+            with warnings.catch_warnings():  # (already warned when attempting to parse the potentials)
+                warnings.filterwarnings("ignore", message="The site potentials")
+                self.defect_entry.get_kumagai_correction(
+                    verbose=False, error_tolerance=self.error_tolerance
+                )
 
     def __repr__(self):
         """

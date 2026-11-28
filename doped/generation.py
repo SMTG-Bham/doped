@@ -470,6 +470,15 @@ def get_defect_name_from_entry(
     )
 
 
+def _name_wout_charge_state(name: str) -> str:
+    """
+    Strip the charge state from a ``doped`` defect name, if present: this is
+    the last _ split if the final substring is +int or -int.
+    """
+    charge = name.rsplit("_", 1)[-1]
+    return name.rsplit("_", 1)[0] if "_" in name and charge.lstrip("+-").isdigit() else name
+
+
 def _get_neutral_defect_entry(
     defect,
     supercell_matrix,
@@ -1174,11 +1183,10 @@ def get_ideal_supercell_matrix(
             Threshold for increasing supercell size (beyond that which
             satisfies ``min_image_distance`` and ``min_atoms``) to achieve an
             ideal supercell matrix (i.e. a diagonal expansion of the primitive
-            or conventional cell). Supercells up to
-            ``1 + perfect_cell_threshold`` times larger (rounded up) are
-            trialled, and will instead be returned if they yield an ideal
-            transformation matrix. (Default = 0.1; i.e. 10% larger than the
-            minimum size)
+            or conventional cell). Supercells up to ``1 + ideal_threshold``
+            times larger (rounded up) are trialled, and will instead be
+            returned if they yield an ideal transformation matrix. (Default =
+            0.1; i.e. 10% larger than the minimum size)
         verbose (bool):
             Whether to print out extra information about the supercell search.
             (Default = False)
@@ -1447,7 +1455,10 @@ class DefectsGenerator(MSONable):
                   skip defect generation for that defect type entirely.
                 - ``{defect}_charge_states`` to specify the charge states to
                   use for all defects of that type (as a list of integers).
-                - ``neutral_only`` to only generate neutral charge states.
+                - ``neutral_only`` to only generate neutral charge states;
+                  recommended for metallic systems, where charged defect
+                  supercells are not meaningful (any added charge just being
+                  delocalised over the host states at the Fermi level).
                 - ``symprec`` for ``get_sga_and_symprec()``,
                   ``get_primitive_structure``, defect object initialisation
                   etc. Default is ``0.01``.
@@ -2167,8 +2178,7 @@ class DefectsGenerator(MSONable):
         charge_states: list | int,
         match_charge_states: bool = True,
     ) -> tuple[list, list]:
-        if defect_entry_name[-1].isdigit():  # if defect entry name ends with number:
-            defect_entry_name = defect_entry_name.rsplit("_", 1)[0]  # name without charge
+        defect_entry_name = _name_wout_charge_state(defect_entry_name)
 
         charge_states = [round(charge) for charge in np.atleast_1d(charge_states).tolist()]  # int list
 

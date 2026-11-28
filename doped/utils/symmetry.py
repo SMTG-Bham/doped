@@ -1488,6 +1488,52 @@ def _schoenflies_point_symmetry(
     )
 
 
+def _get_supercell_to_prim_fold_map(
+    supercell: Structure,
+    primitive: Structure,
+    symprec: float = 0.01,
+    dist_tol_factor: float = 1.0,
+    strict: bool = True,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    Get the affine map ``f -> (f @ M + t) % 1`` taking fractional coordinates
+    in ``supercell`` to fractional coordinates in ``primitive``, as an ``(M,
+    t)`` tuple (``M`` being the integer supercell matrix relating the
+    lattices), or ``None`` if no ``StructureMatcher`` match is found.
+
+    If ``strict`` is ``True`` (default), strict ``StructureMatcher``
+    tolerances are used (see comments below), otherwise the default
+    (``doped``) ``StructureMatcher`` tolerances.
+    """
+    from doped.utils.configurations import get_transformation_from_s2_to_s1  # avoid circular import
+
+    if not strict:
+        transformation = get_transformation_from_s2_to_s1(supercell, primitive, attempt_supercell=True)
+    else:
+        # strict ``StructureMatcher`` tolerances, so that a successful match certifies a rigid isometry
+        # mapping every supercell atom onto a same-element primitive atom within ``symprec *
+        # dist_tol_factor`` Å (``stol`` is this distance tolerance in SM's normalised units: ``dist *
+        # (n/V)^(1/3)``). Any two such maps differ only by a symmetry operation of ``primitive``, so
+        # generated equivalent sites are independent of the choice made here. Cached (in
+        # ``get_transformation_from_s2_to_s1``), as the map depends only on the host pair and tolerances:
+        stol = symprec * dist_tol_factor * (len(supercell) / supercell.volume) ** (1 / 3)
+        transformation = get_transformation_from_s2_to_s1(
+            supercell,
+            primitive,
+            min_stol=stol,
+            max_stol=stol,  # min = max -> single strict trial, no upward stol scanning
+            ltol=1e-4,
+            angle_tol=0.01,
+            scale=False,  # don't rescale volumes; hydrostatic strain must fail the match
+            attempt_supercell=True,
+        )
+
+    if transformation is None:
+        return None
+    M, t, _mapping = transformation  # M: integer supercell matrix relating the lattices
+    return M, (-t @ M) % 1  # SM convention: prim_supercell_frac + t = supercell_frac
+
+
 def get_equiv_frac_coords_in_primitive(
     frac_coords: ArrayLike,
     primitive: Structure,
@@ -1536,35 +1582,16 @@ def get_equiv_frac_coords_in_primitive(
             ``equiv_coords``. ``None`` if no mapping between the primitive and
             supercell structures could be found.
     """
-    from doped.utils.configurations import get_transformation_from_s2_to_s1  # avoid circular import
-
-    # get the affine map ``f -> (f @ M + t) % 1`` taking supercell frac coords to primitive frac coords,
-    # using strict ``StructureMatcher`` tolerances so that a successful match certifies a rigid isometry
-    # mapping every supercell atom onto a same-element primitive atom within ``symprec * dist_tol_factor``
-    # Å (``stol`` is this distance tolerance in SM's normalised units: ``dist * (n/V)^(1/3)``). Any two
-    # such maps differ only by a symmetry operation of ``primitive``, so the generated equivalent sites are
-    # independent of the choice made here. Cached (in ``get_transformation_from_s2_to_s1``), as the map
-    # depends only on the host pair and tolerances:
-    stol = symprec * dist_tol_factor * (len(supercell) / supercell.volume) ** (1 / 3)
-    transformation = get_transformation_from_s2_to_s1(
-        supercell,
-        primitive,
-        min_stol=stol,
-        max_stol=stol,  # min = max -> single strict trial, no upward stol scanning
-        ltol=1e-4,
-        angle_tol=0.01,
-        scale=False,  # don't rescale volumes; hydrostatic strain must fail the match
-        attempt_supercell=True,
-    )
-    if transformation is None:
+    fold_map = _get_supercell_to_prim_fold_map(supercell, primitive, symprec, dist_tol_factor)
+    if fold_map is None:
         # no strict-tolerance match (e.g. distorted/noisy or independently-relaxed cells); retry with
         # default ``StructureMatcher`` tolerances (``ltol=0.2``, ``angle_tol=5``, ``scale=True``, scanning
         # ``stol`` upward to 0.3) -- the standard structure-equivalence criterion in ``doped`` -- so
         # approximately-equivalent hosts can still be folded, with the folded coordinates then symmetrised
         # and re-expanded below (handling small distortions of the input cells):
-        transformation = get_transformation_from_s2_to_s1(supercell, primitive, attempt_supercell=True)
+        fold_map = _get_supercell_to_prim_fold_map(supercell, primitive, strict=False)
 
-    if transformation is None:  # no mapping found even with default tolerances
+    if fold_map is None:  # no mapping found even with default tolerances
         warnings.warn(
             "Could not find a mapping between the primitive and supercell structures! You may need to "
             "tune the symprec/dist_tol parameters for this system."
@@ -1573,8 +1600,7 @@ def get_equiv_frac_coords_in_primitive(
 
     # affine fold map found, so fold the input site directly (any one orbit member suffices, as the
     # complete orbit is regenerated in the primitive cell below):
-    M, t, _mapping = transformation  # M: integer supercell matrix relating the lattices
-    translation = (-t @ M) % 1  # SM convention: prim_supercell_frac + t = supercell_frac
+    M, translation = fold_map
     dist_tol = symprec * dist_tol_factor
     # symmetrise the folded coords by averaging over their site-symmetry images, so a slightly-off-symmetry
     # input site folds to its ideal (symmetrized) primitive cell position:

@@ -2412,6 +2412,24 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         info_line = "Cd_i_C3v         [+2]                   [0.625,0.625,0.625]  16e"
         assert info_line in repr(CdTe_defect_gen)
 
+    def test_add_remove_charge_states_full_names(self):
+        """
+        Test that a full defect name without a charge state only matches that
+        defect in ``add_charge_states`` / ``remove_charge_states``, and not
+        other sites sharing a name prefix (``Cd_i_Td_Cd2.83`` vs
+        ``Cd_i_Td_Te2.83``; previously the final digits were taken as a charge
+        state).
+        """
+        CdTe_defect_gen, _output = self._generate_and_test_no_warnings(self.prim_cdte)
+        CdTe_defect_gen.add_charge_states("Cd_i_Td_Cd2.83", 5)
+        assert "Cd_i_Td_Cd2.83_+5" in CdTe_defect_gen.defect_entries
+        assert "Cd_i_Td_Te2.83_+5" not in CdTe_defect_gen.defect_entries
+
+        CdTe_defect_gen.remove_charge_states("Cd_i_Td_Te2.83", 0)
+        assert "Cd_i_Td_Te2.83_0" not in CdTe_defect_gen.defect_entries
+        assert "Cd_i_Td_Cd2.83_0" in CdTe_defect_gen.defect_entries
+        self._general_defect_gen_check(CdTe_defect_gen, charge_states_removed=True)
+
     def test_CdTe_no_generate_supercell_supercell_input(self):
         CdTe_defect_gen, _output = self._generate_and_test_no_warnings(
             self.CdTe_bulk_supercell, generate_supercell=False

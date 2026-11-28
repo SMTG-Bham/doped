@@ -804,7 +804,11 @@ def get_kumagai_correction(
             Path to the output ``VASP`` ``OUTCAR`` file from the bulk supercell
             calculation, or the corresponding ``pymatgen`` |Outcar| object.
             If ``None``, will try to use the ``bulk_site_potentials``
-            from the ``defect_entry`` ``calculation_metadata`` if available.
+            from the ``defect_entry`` ``calculation_metadata`` if available. If
+            the defect or bulk site potentials are not available, only the
+            point charge term of the correction is computed (with a warning
+            for charged defects, for which the potential alignment term is
+            then missing; ``"point_charge_only"`` is set in the ``metadata``).
         plot (bool):
             Whether to plot the Kumagai site potential plots (for
             manually checking the behaviour of the charge correction here).
@@ -990,6 +994,7 @@ def get_kumagai_correction(
         dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
 
     core_potentials_dict = {}
+    point_charge_only = False  # if the site potentials are not available
     for key, outcar in zip(["defect", "bulk"], [defect_outcar, bulk_outcar], strict=False):
         total_energy = []
         with contextlib.suppress(Exception):
@@ -1006,12 +1011,13 @@ def get_kumagai_correction(
             core_potentials_dict[key] = _check_if_pathlike_and_get_locpot_or_core_pots(
                 outcar, obj_type="outcar", dir_type=key, total_energy=total_energy
             )
-        else:
-            core_potentials_dict[key] = _get_and_check_metadata(
-                defect_entry,
-                f"{key}_site_potentials",
-                f"{key.capitalize()} OUTCAR (for atomic site potentials)",
-            )
+        elif (potentials := defect_entry.calculation_metadata.get(f"{key}_site_potentials")) is not None:
+            core_potentials_dict[key] = potentials
+        else:  # only the point charge term can then be computed (the full correction for neutral defects,
+            # for which there is no potential alignment term), using placeholder potentials:
+            supercell = (_get_defect_supercell if key == "defect" else _get_bulk_supercell)(defect_entry)
+            core_potentials_dict[key] = np.zeros(len(supercell))
+            point_charge_only = True
 
     defect_supercell = _get_defect_supercell(defect_entry).copy()
     defect_supercell.remove_oxidation_states()  # pydefect needs structure without oxidation states
@@ -1059,6 +1065,16 @@ def get_kumagai_correction(
         correction_energy=efnv_correction.correction_energy,
         metadata={"pydefect_ExtendedFnvCorrection": efnv_correction},
     )
+    if point_charge_only:
+        kumagai_correction_result.correction_energy = efnv_correction.point_charge_correction
+        kumagai_correction_result.metadata["point_charge_only"] = True
+        if defect_entry.charge_state:  # not neutral, should have alignment term
+            warnings.warn(
+                "The site potentials (from the defect and bulk `OUTCAR` files) are not available, so only "
+                "the point charge term of the finite-size charge correction is applied, without the "
+                "potential alignment term. This is usually the larger term, but the correction may still "
+                "be inaccurate (depending on the supercell size and shape, and the dielectric screening)."
+            )
     if point_charges:  # store multiple point charge model, for reproducibility
         kumagai_correction_result.metadata["point_charges"] = [
             (float(q), np.asarray(fc, dtype=float).tolist()) for q, fc in point_charges

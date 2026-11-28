@@ -1858,14 +1858,17 @@ class DefectsParsingTestCase(unittest.TestCase):
                 fake_aniso_dielectric,
                 w,
                 1,
-                "-> Charge corrections will not be applied for this defect.",
+                "-> Only the point charge term of the charge correction will be applied for this defect.",
             )
         assert np.isclose(
             parsed_int_Te_2_fake_aniso.get_ediff() - sum(parsed_int_Te_2_fake_aniso.corrections.values()),
             -7.105,
             atol=3e-3,
         )  # uncorrected energy
-        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -7.105, atol=1e-3)
+        # with the point charge term of the correction only:
+        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -3.963, atol=1e-3)
+        metadata = parsed_int_Te_2_fake_aniso.corrections_metadata["kumagai_charge_correction"]
+        assert metadata["point_charge_only"]
 
         # test FNV fallback (with no warning about the OUTCAR, as for an isotropic dielectric) when no core
         # level info in OUTCAR (ICORELEVEL != 0), but LOCPOT files present, with anisotropic dielectric:
@@ -1917,16 +1920,17 @@ class DefectsParsingTestCase(unittest.TestCase):
             assert all(issubclass(warning.category, UserWarning) for warning in w)
             assert (
                 "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. These are needed "
-                "to perform the finite-size charge corrections. Charge corrections will not be applied "
-                "for this defect." in str(w[0].message)
+                "to compute the potential alignment term of the finite-size charge corrections, so only "
+                "the point charge term will be applied for this defect" in str(w[0].message)
             )
 
         assert parsed_v_cd_m2.charge_state == -2
         assert np.isclose(
             parsed_v_cd_m2.get_ediff() - sum(parsed_v_cd_m2.corrections.values()), 7.661, atol=3e-3
         )  # uncorrected energy
-        assert np.isclose(parsed_v_cd_m2.get_ediff(), 7.661, atol=1e-3)
-        assert parsed_v_cd_m2.corrections == {}
+        assert np.isclose(parsed_v_cd_m2.get_ediff(), 8.345, atol=1e-3)  # with point charge term only:
+        assert np.isclose(parsed_v_cd_m2.corrections["kumagai_charge_correction"], 0.684, atol=1e-3)
+        assert parsed_v_cd_m2.corrections_metadata["kumagai_charge_correction"]["point_charge_only"]
 
         # move LOCPOT back to original:
         shutil.move(f"{defect_path}/hidden_lcpt.gz", f"{defect_path}/LOCPOT.gz")

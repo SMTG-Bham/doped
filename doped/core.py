@@ -669,6 +669,8 @@ class DefectEntry(thermo.DefectEntry):
         correction_error = get_efnv_alignment_error(
             correction.metadata["pydefect_ExtendedFnvCorrection"]
         ) * abs(self.charge_state)
+        if correction.metadata.get("point_charge_only") and self.charge_state:
+            correction_error = np.nan  # no site potentials, so no potential alignment (error estimate)
         self.corrections_metadata.update({"kumagai_charge_correction_error": correction_error})
         return self._check_correction_error_and_return_output(
             efnv_correction_output,
@@ -2492,8 +2494,8 @@ class Defect(core.Defect):
                 satisfies ``min_image_distance`` and ``min_atoms``) to achieve
                 an ideal supercell matrix (i.e. a diagonal expansion of the
                 primitive or conventional cell). Supercells up to
-                ``1 + perfect_cell_threshold`` times larger (rounded up) are
-                trialled, and will instead be returned if they yield an ideal
+                ``1 + ideal_threshold`` times larger (rounded up) are trialled,
+                and will instead be returned if they yield an ideal
                 transformation matrix (if ``sc_mat`` is ``None``). (Default =
                 0.1; i.e. 10% larger than the minimum size)
             min_length (float):

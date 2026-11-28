@@ -26,7 +26,7 @@ from pymatgen.electronic_structure.core import Spin
 from pymatgen.io.vasp.inputs import POTCAR_STATS_PATH, Incar, Kpoints, UnknownPotcarWarning
 from pymatgen.io.vasp.outputs import Locpot, Outcar, Procar, Vasprun
 from pymatgen.optimization.neighbors import find_points_in_spheres
-from pymatgen.util.coord import all_distances
+from pymatgen.util.coord import all_distances, lattice_points_in_supercell
 from pymatgen.util.typing import PathLike, SpeciesLike
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import KDTree
@@ -886,7 +886,8 @@ def get_point_defect_types_and_site_indices(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -1142,6 +1143,54 @@ def _create_unrelaxed_defect_structure(
     return unrelaxed_defect_structure
 
 
+def _get_interstitial_frac_coords_via_primitive(
+    bulk_supercell: Structure, symprec: float = 0.01, **interstitial_gen_kwargs
+) -> np.ndarray:
+    """
+    Get the fractional coordinates of all candidate interstitial sites in
+    ``bulk_supercell`` (from ``get_interstitial_sites``).
+
+    The candidate sites are generated in the primitive cell of
+    ``bulk_supercell`` and then unfolded to the supercell, which is faster.
+
+    Args:
+        bulk_supercell (|Structure|):
+            Bulk supercell structure.
+        symprec (float):
+            Symmetry precision (in Å) for determining the primitive cell, also
+            used as the distance tolerance for mapping ``bulk_supercell`` onto
+            it. (Default: 0.01)
+        **interstitial_gen_kwargs:
+            Keyword arguments for ``get_interstitial_sites``.
+
+    Returns:
+        np.ndarray:
+            ``(N, 3)`` array of candidate interstitial fractional coordinates
+            in ``bulk_supercell``.
+    """
+    from doped.generation import get_interstitial_sites
+    from doped.utils.symmetry import _get_supercell_to_prim_fold_map, get_primitive_structure
+
+    primitive = get_primitive_structure(bulk_supercell, symprec=symprec)
+    fold_map = (  # ``None`` if already primitive, or if no strict supercell -> primitive map is found
+        _get_supercell_to_prim_fold_map(bulk_supercell, primitive, symprec=symprec)
+        if len(primitive) < len(bulk_supercell)
+        else None
+    )
+    host = bulk_supercell if fold_map is None else primitive
+    equiv_fpos = np.array(
+        [fpos for *_, equiv in get_interstitial_sites(host, **interstitial_gen_kwargs) for fpos in equiv]
+    )
+    if fold_map is None:
+        return equiv_fpos
+
+    # invert the fold map (supercell -> primitive frac coords: ``f @ M + t``), and add the primitive
+    # lattice points within the supercell to get all images of each site in the supercell:
+    M, translation = fold_map
+    cosets = lattice_points_in_supercell(M)
+    return ((equiv_fpos - translation) @ np.linalg.inv(M) + cosets[:, None]).reshape(-1, 3) % 1
+
+
 def _guess_initial_defect_structure(
     unrelaxed_defect_structure: Structure,
     bulk_supercell: Structure,
@@ -1171,17 +1220,15 @@ def _guess_initial_defect_structure(
     if defect_type != "interstitial":
         return guessed_initial_defect_structure, defect_site_in_bulk
 
-    from doped.generation import _H_INTERSTITIAL_GEN_KWARGS, get_interstitial_sites
+    # (if defect_site_index was out of range interstitial will have been added at end)
+    defect_site_index = min(cast("int", defect_site_index), len(guessed_initial_defect_structure) - 1)
+    from doped.generation import _H_INTERSTITIAL_GEN_KWARGS
 
     # get closest candidate interstitial site in bulk supercell (based on default interstitial gen
     # settings) to the relaxed interstitial site, as this is likely the _initial_ interstitial site
     int_site = guessed_initial_defect_structure.pop(defect_site_index)
     int_gen_kwargs: dict[str, Any] = _H_INTERSTITIAL_GEN_KWARGS if int_site.species_string == "H" else {}
-    all_equiv_fpos = [  # all candidate interstitial frac coords in the bulk supercell
-        fpos
-        for *_, equiv_fpos in get_interstitial_sites(bulk_supercell, **int_gen_kwargs)
-        for fpos in equiv_fpos
-    ]
+    all_equiv_fpos = _get_interstitial_frac_coords_via_primitive(bulk_supercell, **int_gen_kwargs)
     closest_cand_int_fcoords = all_equiv_fpos[  # closest candidate interstitial frac coords
         np.argmin(bulk_supercell.lattice.get_all_distances(defect_site.frac_coords, all_equiv_fpos))
     ]
@@ -2068,12 +2115,12 @@ def _prefix_matchable_incar_values(tag: str) -> tuple[str, ...]:
 def _resolve_incar_str_value(tag: str, val: str | float) -> str:
     """
     Normalise an ``INCAR`` value to a lowercase string, dropping any trailing
-    ``INCAR`` comment (``VASP`` writes these into the ``vasprun.xml`` value,
-    e.g. ``"Accurate  !
-
-    precision level"``) and expanding ``VASP`` leading-character abbreviations
+    ``INCAR`` comment and expanding ``VASP`` leading-character abbreviations
     (e.g. ``PREC = A`` -> ``"accurate"``) where the allowed values for ``tag``
     make this unambiguous.
+
+    ``VASP`` writes trailing ``INCAR`` comments into the ``vasprun.xml`` value;
+    e.g. ``"Accurate  ! precision level"``.
     """
     val_str = next(iter(str(val).split()), "").lower()  # first token; drops any ``INCAR`` comment
     allowed_values = _prefix_matchable_incar_values(tag) if val_str else ()  # "" prefixes everything
