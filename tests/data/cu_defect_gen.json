@@ -1,7 +1,7 @@
 {
     "@class": "DefectsGenerator",
     "@module": "doped.generation",
-    "@version": "3.2.1",
+    "@version": "3.2.0",
     "_BilbaoCS_conv_cell_vector_mapping": [
         0,
         1,
@@ -1645,7 +1645,7 @@
         "Cu_i_Oh_+1": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -3108,14 +3108,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -3127,12 +3127,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -3143,12 +3143,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -3159,12 +3159,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -3308,7 +3308,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -3530,6 +3529,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 2,
                 "site": {
@@ -5026,6 +5026,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -5070,6 +5071,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -9187,7 +9189,7 @@
         "Cu_i_Oh_+2": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -10650,14 +10652,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -10669,12 +10671,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -10685,12 +10687,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -10701,12 +10703,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -10850,7 +10852,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -11072,6 +11073,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 2,
                 "site": {
@@ -12568,6 +12570,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -12612,6 +12615,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -16729,7 +16733,7 @@
         "Cu_i_Oh_0": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -18213,14 +18217,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -18232,12 +18236,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -18248,12 +18252,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -18264,12 +18268,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -18413,7 +18417,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -18635,6 +18638,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 2,
                 "site": {
@@ -20131,6 +20135,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -20175,6 +20180,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -24292,7 +24298,7 @@
         "Cu_i_Td_+1": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -25755,14 +25761,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -25774,12 +25780,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -25790,12 +25796,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -25806,12 +25812,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -25955,7 +25961,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -26263,6 +26268,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 2,
                 "oxi_state": 2,
                 "site": {
@@ -27759,6 +27765,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -27843,6 +27850,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -34712,7 +34720,7 @@
         "Cu_i_Td_+2": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -36175,14 +36183,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -36194,12 +36202,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -36210,12 +36218,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -36226,12 +36234,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -36375,7 +36383,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -36683,6 +36690,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 2,
                 "oxi_state": 2,
                 "site": {
@@ -38179,6 +38187,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -38263,6 +38272,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -45132,7 +45142,7 @@
         "Cu_i_Td_0": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -46616,14 +46626,14 @@
                     "input_parameters": {
                         "charge_state": 0,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state": 0
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
-                        "oxi_probability": 1,
+                        "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
                     },
                     "probability_threshold": 0.0075
@@ -46635,12 +46645,12 @@
                         "oxi_probability": 0.505,
                         "oxi_state": 1
                     },
-                    "probability": 0.2004093828109852,
+                    "probability": 0.37941397445529673,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
                         "oxi_probability": 0.505,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -46651,12 +46661,12 @@
                         "oxi_probability": 0.476,
                         "oxi_state": 2
                     },
-                    "probability": 0.04722518129605394,
+                    "probability": 0.15166826923012974,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.6299605249474366,
-                        "charge_state_vs_max_host_charge": 0.3968502629920499,
+                        "charge_state_magnitude": 0.6830134553650705,
+                        "charge_state_vs_max_host_charge": 0.6830134553650705,
                         "oxi_probability": 0.476,
-                        "oxi_state_vs_max_host_charge": 0.3968502629920499
+                        "oxi_state_vs_max_host_charge": 0.6830134553650705
                     },
                     "probability_threshold": 0.0075
                 },
@@ -46667,12 +46677,12 @@
                         "oxi_probability": 0.019,
                         "oxi_state": 3
                     },
-                    "probability": 0.0008377949996498828,
+                    "probability": 0.0014492760044332365,
                     "probability_factors": {
-                        "charge_state_magnitude": 0.4807498567691361,
-                        "charge_state_vs_max_host_charge": 0.3028534321386899,
+                        "charge_state_magnitude": 0.4240976183724846,
+                        "charge_state_vs_max_host_charge": 0.4240976183724846,
                         "oxi_probability": 0.019,
-                        "oxi_state_vs_max_host_charge": 0.3028534321386899
+                        "oxi_state_vs_max_host_charge": 0.4240976183724846
                     },
                     "probability_threshold": 0.0075
                 }
@@ -46816,7 +46826,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -47124,6 +47133,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 2,
                 "oxi_state": 2,
                 "site": {
@@ -48620,6 +48630,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -48704,6 +48715,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -55573,7 +55585,7 @@
         "v_Cu_+1": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -57041,7 +57053,7 @@
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
                         "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
@@ -57052,15 +57064,15 @@
                     "input_parameters": {
                         "charge_state": -1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": -1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -57068,15 +57080,15 @@
                     "input_parameters": {
                         "charge_state": 1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": 1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 }
@@ -57220,7 +57232,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -57493,6 +57504,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 0,
                 "site": {
@@ -58947,6 +58959,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -58991,6 +59004,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -63068,7 +63082,7 @@
         "v_Cu_-1": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -64536,7 +64550,7 @@
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
                         "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
@@ -64547,15 +64561,15 @@
                     "input_parameters": {
                         "charge_state": -1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": -1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -64563,15 +64577,15 @@
                     "input_parameters": {
                         "charge_state": 1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": 1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 }
@@ -64715,7 +64729,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -64988,6 +65001,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 0,
                 "site": {
@@ -66442,6 +66456,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -66486,6 +66501,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -70563,7 +70579,7 @@
         "v_Cu_0": {
             "@class": "DefectEntry",
             "@module": "doped.core",
-            "@version": "3.2.1",
+            "@version": "3.2.0",
             "_BilbaoCS_conv_cell_vector_mapping": [
                 0,
                 1,
@@ -72052,7 +72068,7 @@
                     },
                     "probability": 1,
                     "probability_factors": {
-                        "charge_state_magnitude": 1,
+                        "charge_state_magnitude": 1.0,
                         "charge_state_vs_max_host_charge": 1.0,
                         "oxi_probability": 1.0,
                         "oxi_state_vs_max_host_charge": 1.0
@@ -72063,15 +72079,15 @@
                     "input_parameters": {
                         "charge_state": -1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": -1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 },
@@ -72079,15 +72095,15 @@
                     "input_parameters": {
                         "charge_state": 1,
                         "max_host_oxi_magnitude": 0,
-                        "oxi_probability": 0.25,
+                        "oxi_probability": 0.025,
                         "oxi_state": 1
                     },
-                    "probability": 0.09921256574801247,
+                    "probability": 0.018782870022539443,
                     "probability_factors": {
-                        "charge_state_magnitude": 1.0,
-                        "charge_state_vs_max_host_charge": 0.6299605249474366,
-                        "oxi_probability": 0.25,
-                        "oxi_state_vs_max_host_charge": 0.6299605249474366
+                        "charge_state_magnitude": 0.9090909090909091,
+                        "charge_state_vs_max_host_charge": 0.9090909090909091,
+                        "oxi_probability": 0.025,
+                        "oxi_state_vs_max_host_charge": 0.9090909090909091
                     },
                     "probability_threshold": 0.0075
                 }
@@ -72231,7 +72247,6 @@
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -72504,6 +72519,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 0,
                 "site": {
@@ -73958,6 +73974,7 @@
                     }
                 ]
             },
+            "defect_supercell_sites": null,
             "degeneracy_factors": {},
             "entry_id": null,
             "equiv_conv_cell_frac_coords": [
@@ -74002,6 +74019,7 @@
                     "dtype": "float64"
                 }
             ],
+            "equivalent_supercell_complexes": null,
             "equivalent_supercell_sites": [
                 {
                     "@class": "PeriodicSite",
@@ -78082,13 +78100,12 @@
             {
                 "@class": "Interstitial",
                 "@module": "doped.core",
-                "@version": "3.2.1",
+                "@version": "3.2.0",
                 "_BilbaoCS_conv_cell_vector_mapping": [
                     0,
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -78396,6 +78413,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 2,
                 "oxi_state": 2,
                 "site": {
@@ -78513,13 +78531,12 @@
             {
                 "@class": "Interstitial",
                 "@module": "doped.core",
-                "@version": "3.2.1",
+                "@version": "3.2.0",
                 "_BilbaoCS_conv_cell_vector_mapping": [
                     0,
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -78741,6 +78758,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 2,
                 "site": {
@@ -78860,13 +78878,12 @@
             {
                 "@class": "Vacancy",
                 "@module": "doped.core",
-                "@version": "3.2.1",
+                "@version": "3.2.0",
                 "_BilbaoCS_conv_cell_vector_mapping": [
                     0,
                     1,
                     2
                 ],
-                "_volume": 11.44599856910879,
                 "angle_tolerance": 5,
                 "conv_cell_frac_coords": {
                     "@class": "array",
@@ -79139,6 +79156,7 @@
                         ]
                     }
                 ],
+                "map_to_unit_cell": true,
                 "multiplicity": 1,
                 "oxi_state": 0,
                 "site": {
