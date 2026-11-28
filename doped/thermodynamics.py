@@ -25,6 +25,7 @@ from monty.json import MSONable
 from monty.serialization import dumpfn, loadfn
 from pymatgen.core.composition import Composition, Element
 from pymatgen.core.sites import PeriodicSite
+from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.dos import Dos, FermiDos, Spin
 from pymatgen.io.vasp import Vasprun
 from pymatgen.util.typing import PathLike
@@ -392,8 +393,8 @@ def group_defects_by_type_and_distance(
 
     Returns:
         dict:
-            Dictionary of
-            ``{simple defect name: {cluster index: {DefectEntry, ...}}}``.
+            Dictionary of ``{simple defect name: {cluster index:
+            {DefectEntry, ...}}}``.
     """
     # Note: This algorithm works well for the vast majority of cases, however because it involves
     # clustering, the results can be a little sensitive to which / how many defects are parsed together
@@ -554,19 +555,15 @@ def _group_defects_by_distance(
             # to match the ``bulk_structure`` used for all defect entries here
             trans = get_transformation_from_s2_to_s1(bulk_structure, entry_bulk_structure)
             if trans is not None:
-                supercell_matrix, trans_vector, mapping = trans
-                extended = entry_bulk_structure.copy()
-                # extend bulk structure to include defect sites:
-                for site in [*entry_sites, *chain.from_iterable(entry_equiv_sites)]:
-                    extended.append(site.species, site.frac_coords)
-                reoriented_sites = apply_s2_to_s1_transformation(
-                    bulk_structure,
-                    extended,
-                    supercell_matrix,
-                    trans_vector,
-                    mapping,
-                    new_lattice="struct1",  # ``bulk_structure`` lattice
-                )[len(bulk_structure) :]  # get reoriented defect sites
+                reoriented_sites = list(
+                    apply_s2_to_s1_transformation(
+                        bulk_structure,
+                        Structure.from_sites([*entry_sites, *chain.from_iterable(entry_equiv_sites)]),
+                        *trans[:2],
+                        [],  # no site mapping needed here
+                        new_lattice=bulk_structure.lattice,
+                    )
+                )
                 entry_sites, reoriented_sites = (
                     reoriented_sites[: len(entry_sites)],
                     reoriented_sites[len(entry_sites) :],
@@ -678,8 +675,8 @@ def group_defects_by_name(entry_list: list[DefectEntry]) -> dict[str, set[Defect
     site in the bulk cell).
 
     For example, ``v_Cd_C3v_+1``, ``v_Cd_Td_+1`` and ``v_Cd_C3v_+2`` will be
-    grouped as
-    ``{"v_Cd_C3v": [v_Cd_C3v_+1, v_Cd_C3v_+2], "v_Cd_Td": [v_Cd_Td_+1]}``.
+    grouped as ``{"v_Cd_C3v": [v_Cd_C3v_+1, v_Cd_C3v_+2], "v_Cd_Td":
+    [v_Cd_Td_+1]}``.
 
     Args:
         entry_list ([|DefectEntry|]):
@@ -936,15 +933,15 @@ class DefectThermodynamics(MSONable):
                 ``limits`` argument.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the (QM/DFT) reference energies
-                of the elemental phases in order to show the formal (relative)
-                chemical potentials above the formation energy plot, in which
-                case it is the formal chemical potentials (i.e. relative to
-                the elemental references) that should be given here, otherwise
-                the absolute (QM/DFT) chemical potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the (QM/DFT)
+                reference energies of the elemental phases in order to show the
+                formal (relative) chemical potentials above the formation
+                energy plot, in which case it is the formal chemical potentials
+                (i.e. relative to the elemental references) that should be
+                given here, otherwise the absolute (QM/DFT) chemical potentials
+                should be given.
 
                 If ``None`` (default), sets all chemical potentials to zero.
                 Chemical potentials can also be supplied later in each analysis
@@ -952,12 +949,11 @@ class DefectThermodynamics(MSONable):
                 (with the same input options).
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided in format generated by
-                ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is provided
+                in format generated by ``doped`` (see tutorials).
 
                 If ``None`` (default), sets all elemental reference energies to
                 zero. Reference energies can also be supplied later in each
@@ -1802,12 +1798,12 @@ class DefectThermodynamics(MSONable):
         format.
 
         ``chempots`` is a dictionary of chemical potentials to use for
-        calculating the defect formation energies, in the form of:
-        ``{"limits": [{'limit': [chempot_dict]}]}`` (the format generated by
-        ``doped``\'s chemical potential parsing functions (see tutorials))
-        which allows easy analysis over a range of chemical potentials -- where
-        limit(s) (chemical potential limit(s)) to analyse/plot can later be
-        chosen using the ``limits`` argument.
+        calculating the defect formation energies, in the form of: ``{"limits":
+        [{'limit': [chempot_dict]}]}`` (the format generated by ``doped``\'s
+        chemical potential parsing functions (see tutorials)) which allows easy
+        analysis over a range of chemical potentials -- where limit(s)
+        (chemical potential limit(s)) to analyse/plot can later be chosen using
+        the ``limits`` argument.
         """
         return self._chempots
 
@@ -1818,12 +1814,12 @@ class DefectThermodynamics(MSONable):
         have the required ``doped`` format.
 
         ``chempots`` is a dictionary of chemical potentials to use for
-        calculating the defect formation energies, in the form of:
-        ``{"limits": [{'limit': [chempot_dict]}]}`` (the format generated by
-        ``doped``\'s chemical potential parsing functions (see tutorials))
-        which allows easy analysis over a range of chemical potentials -- where
-        limit(s) (chemical potential limit(s)) to analyse/plot can later be
-        chosen using the ``limits`` argument.
+        calculating the defect formation energies, in the form of: ``{"limits":
+        [{'limit': [chempot_dict]}]}`` (the format generated by ``doped``\'s
+        chemical potential parsing functions (see tutorials)) which allows easy
+        analysis over a range of chemical potentials -- where limit(s)
+        (chemical potential limit(s)) to analyse/plot can later be chosen using
+        the ``limits`` argument.
 
         Alternatively this can be a dictionary of chemical potentials for a
         single limit, in the format: ``{element symbol: chemical potential}``.
@@ -1870,12 +1866,11 @@ class DefectThermodynamics(MSONable):
         (``el_refs``), and reparse to have the required ``doped`` format.
 
         This is in the form of a dictionary of elemental reference energies for
-        the chemical potentials, in the format:
-        ``{element symbol: reference energy}``, and is used to determine the
-        formal chemical potentials, when ``chempots`` has been manually
-        specified as ``{element symbol: chemical potential}``. Unnecessary if
-        ``chempots`` is provided in format generated by ``doped`` (see
-        tutorials).
+        the chemical potentials, in the format: ``{element symbol: reference
+        energy}``, and is used to determine the formal chemical potentials,
+        when ``chempots`` has been manually specified as ``{element symbol:
+        chemical potential}``. Unnecessary if ``chempots`` is provided in
+        format generated by ``doped`` (see tutorials).
         """
         self._chempots, self._el_refs = _parse_chempots(self._chempots, input_el_refs, update_el_refs=True)
 
@@ -2049,21 +2044,20 @@ class DefectThermodynamics(MSONable):
             chempots (dict):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies. If ``None`` (default), will use
-                ``self.chempots``. This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                ``self.chempots``. This can have the form of ``{"limits":
+                [{'limit': [chempot_dict]}]}`` (the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials)) and specific limits (chemical potential limits) can
+                then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -2084,12 +2078,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is present/provided in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                present/provided in format generated by ``doped`` (see
+                tutorials).
 
                 If ``None`` (default), sets all elemental reference energies to
                 zero. Note that you can also set
@@ -2172,9 +2166,8 @@ class DefectThermodynamics(MSONable):
                 ``{element symbol: energy}``.
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``.
-                (Default: None)
+                potentials in the format: ``{element symbol: reference
+                energy}``. (Default: None)
             fermi_level (float):
                 Value corresponding to the electron chemical potential,
                 referenced to the VBM eigenvalue, which is taken from the
@@ -2254,21 +2247,20 @@ class DefectThermodynamics(MSONable):
             chempots (dict):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energy. If ``None`` (default), will use
-                ``self.chempots``. This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                ``self.chempots``. This can have the form of ``{"limits":
+                [{'limit': [chempot_dict]}]}`` (the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials)) and specific limits (chemical potential limits) can
+                then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -2290,12 +2282,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -2471,14 +2463,13 @@ class DefectThermodynamics(MSONable):
                 potential limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -2500,12 +2491,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -2608,14 +2599,13 @@ class DefectThermodynamics(MSONable):
                 potential limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -2637,12 +2627,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -2868,22 +2858,22 @@ class DefectThermodynamics(MSONable):
             chempots (dict):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies. If ``None`` (default), will use
-                ``self.chempots``. This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                ``self.chempots``. This can have the form of ``{"limits":
+                [{'limit': [chempot_dict]}]}`` (the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials)) and specific limits (chemical potential limits) can
+                then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases in order to show the formal (relative)
-                chemical potentials above the formation energy plot, in which
-                case it is the formal chemical potentials (i.e. relative to the
-                elemental references) that should be given here, otherwise the
-                absolute (DFT) chemical potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases in order to show the formal
+                (relative) chemical potentials above the formation energy plot,
+                in which case it is the formal chemical potentials (i.e.
+                relative to the elemental references) that should be given
+                here, otherwise the absolute (DFT) chemical potentials should
+                be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -2907,12 +2897,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -3037,12 +3027,12 @@ class DefectThermodynamics(MSONable):
                 https://matplotlib.org/stable/users/explain/colors/colormaps or
                 from https://www.fabiocrameri.ch/colourmaps -- append 'S' if
                 using a sequential colormap from the latter), a ``Colormap`` /
-                ``ListedColormap`` object, or a dict of
-                ``{defect type, extrinsic element or group name: colour}``
-                user overrides (e.g. ``{"Te_i": "tab:pink"}`` or
-                ``{"F": "tab:green"}``; non-specified defects filled from the
-                default palette). If ``None`` (default), uses the ``doped``
-                default palette (``PETROFF10_EXTENDED_40``; ``petroff10``; see
+                ``ListedColormap`` object, or a dict of ``{defect type,
+                extrinsic element or group name: colour}`` user overrides (e.g.
+                ``{"Te_i": "tab:pink"}`` or ``{"F": "tab:green"}``;
+                non-specified defects filled from the default palette). If
+                ``None`` (default), uses the ``doped`` default palette
+                (``PETROFF10_EXTENDED_40``; ``petroff10``; see
                 https://matplotlib.org/stable/gallery/style_sheets/petroff10
                 and https://arxiv.org/abs/2107.02270 -- extended to 40
                 maximally-distinct colours with the ``glasbey`` algorithm;
@@ -3639,12 +3629,14 @@ class DefectThermodynamics(MSONable):
 
         - 'Defect': Defect name (without charge)
         - 'q': Defect charge state.
-        - 'Site_Symm': Point group symmetry of the defect site in the bulk cell.
+        - 'Site_Symm': Point group symmetry of the defect site in the bulk
+          cell.
         - 'Defect_Symm': Point group symmetry of the relaxed defect.
         - 'g_Orient': Orientational degeneracy of the defect.
         - 'g_Spin': Spin degeneracy of the defect.
         - 'g_Total': Total degeneracy of the defect.
-        - 'Mult': Multiplicity of the defect site in the bulk cell, per primitive unit cell.
+        - 'Mult': Multiplicity of the defect site in the bulk cell, per
+          primitive unit cell.
 
         For interstitials, the bulk site symmetry corresponds to the point
         symmetry of the interstitial site with `no relaxation of the host
@@ -3670,9 +3662,8 @@ class DefectThermodynamics(MSONable):
         in the ``'relaxed point symmetry'`` / ``'bulk site symmetry'`` entries
         in ``DefectEntry.calculation_metadata`` and/or
         ``DefectEntry.degeneracy_factors['orientational degeneracy']``
-        attributes.
-        Note that the bulk site point symmetry corresponds to that of
-        ``DefectEntry.defect``, or equivalently
+        attributes. Note that the bulk site point symmetry corresponds to that
+        of ``DefectEntry.defect``, or equivalently
         ``calculation_metadata["bulk_site"]/["unrelaxed_defect_structure"]``,
         which for vacancies/substitutions is the symmetry of the corresponding
         bulk site, while for interstitials it is the point symmetry of the
@@ -3680,7 +3671,8 @@ class DefectThermodynamics(MSONable):
         structure. The degeneracy factor is used in the calculation of
         defect/carrier concentrations and Fermi level behaviour (e.g.
         https://doi.org/10.1038/s41578-025-00879-y,
-        https://doi.org/10.1039/D2FD00043A, https://doi.org/10.1039/D3CS00432E).
+        https://doi.org/10.1039/D2FD00043A,
+        https://doi.org/10.1039/D3CS00432E).
 
         Args:
             skip_formatting (bool):
@@ -3840,8 +3832,8 @@ class DefectThermodynamics(MSONable):
 
         Args:
             temperature (float):
-                Temperature in Kelvin at which to calculate the equilibrium concentrations.
-                Default is 300 K.
+                Temperature in Kelvin at which to calculate the equilibrium
+                concentrations. Default is 300 K.
             chempots (dict):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies (and thus concentrations). If
@@ -3853,14 +3845,13 @@ class DefectThermodynamics(MSONable):
                 limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -3882,12 +3873,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -3920,9 +3911,9 @@ class DefectThermodynamics(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                If ``False``, uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. If ``False``, uses the
+                standard dilute limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -4035,9 +4026,9 @@ class DefectThermodynamics(MSONable):
         site_competition: bool = True,
     ) -> _VectorisedConcData:
         """
-        Build the vectorised defect concentration computation engine:
-        per-entry arrays and a ``conc_fn(fermi_level, temperature)`` function,
-        backing both ``get_equilibrium_concentrations`` and charge-neutrality
+        Build the vectorised defect concentration computation engine: per-entry
+        arrays and a ``conc_fn(fermi_level, temperature)`` function, backing
+        both ``get_equilibrium_concentrations`` and charge-neutrality
         root-finding (``brentq``) objectives of the Fermi-solving methods.
 
         Exploits the fact that defect formation energies are exactly linear in
@@ -4275,14 +4266,13 @@ class DefectThermodynamics(MSONable):
                 limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -4304,12 +4294,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -4343,9 +4333,9 @@ class DefectThermodynamics(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                If ``False``, uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. If ``False``, uses the
+                standard dilute limit approximation.
 
         Returns:
             Self consistent Fermi level (in eV from the VBM (``self.vbm``)),
@@ -4511,21 +4501,20 @@ class DefectThermodynamics(MSONable):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies (and thus concentrations and Fermi
                 level). If ``None`` (default), will use ``self.chempots``. This
-                can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                can have the form of ``{"limits": [{'limit':
+                [chempot_dict]}]}`` (the format generated by ``doped``\'s
+                chemical potential parsing functions (see tutorials)) and
+                specific limits (chemical potential limits) can then be chosen
+                using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` (with
                 the same input options) to set the default chemical potentials
@@ -4547,12 +4536,12 @@ class DefectThermodynamics(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` (with
                 the same input options) to set the default elemental reference
@@ -4623,9 +4612,9 @@ class DefectThermodynamics(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                If ``False``, uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. If ``False``, uses the
+                standard dilute limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -4643,12 +4632,12 @@ class DefectThermodynamics(MSONable):
             Predicted quenched Fermi level (in eV from the VBM (``self.vbm``)),
             the corresponding electron and hole concentrations (in cm^-3) and a
             dataframe of the quenched defect concentrations (in cm^-3);
-            ``(fermi_level, e_conc, h_conc, conc_df)``.
-            If ``return_annealing_values=True``, `also` returns the annealing
+            ``(fermi_level, e_conc, h_conc, conc_df)``. If
+            ``return_annealing_values=True``, `also` returns the annealing
             Fermi level, electron and hole concentrations and a dataframe of
-            the annealing defect concentrations (in cm^-3);
-            ``(...conc_df, A_fermi_level, A_e_conc, A_h_conc, A_conc_df)``
-            where ``A_...`` is the property at the annealing temperature.
+            the annealing defect concentrations (in cm^-3); ``(...conc_df,
+            A_fermi_level, A_e_conc, A_h_conc, A_conc_df)`` where ``A_...`` is
+            the property at the annealing temperature.
         """
         if kwargs and any(i not in ["verbose", "tol", "skip_dos_check"] for i in kwargs):
             raise ValueError(f"Invalid keyword arguments: {', '.join(kwargs.keys())}")
@@ -4749,7 +4738,8 @@ class DefectThermodynamics(MSONable):
         Deprecated alias for :meth:`get_fermi_level_and_concentrations`.
 
         .. deprecated:: 4.0
-            Use :meth:`get_fermi_level_and_concentrations` instead; this name will be removed in v4.1.
+            Use :meth:`get_fermi_level_and_concentrations` instead; this name
+            will be removed in v4.1.
         """
         warnings.warn(
             "`DefectThermodynamics.get_quenched_fermi_level_and_concentrations` is deprecated "
@@ -4940,10 +4930,10 @@ class DefectThermodynamics(MSONable):
             fixed_elements (dict):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{element: value}``; e.g. ``{"Li": -2}``) if the chemical
-                system is >3-D. Constraining chemical potentials is required for
-                multinary systems, in order to reduce the dimensionality to 3-D
-                for plotting a 2-D heatmap. For a system with N elements, N-3
-                fixed chemical potentials should be specified. If ``None``
+                system is >3-D. Constraining chemical potentials is required
+                for multinary systems, in order to reduce the dimensionality to
+                3-D for plotting a 2-D heatmap. For a system with N elements,
+                N-3 fixed chemical potentials should be specified. If ``None``
                 (default), the chemical potentials of the first N-3 elements in
                 the bulk composition are fixed to their mean values in the
                 stability region (i.e. the centroid of the stability region).
@@ -5313,8 +5303,8 @@ def _get_doping_scan_points(
     Returns:
         list:
             List of ``(label, chempot_dict)`` tuples, with
-            ``chempot_dict=None`` for vertex points and a
-            ``{element: formal_chempot, ...}`` dict for interior points.
+            ``chempot_dict=None`` for vertex points and a ``{element:
+            formal_chempot, ...}`` dict for interior points.
     """
     limits = list(chempots["limits"].keys())
     points: list[tuple[str, dict | None]] = [(lim, None) for lim in limits]  # ``None`` w/vertex limits
@@ -5528,24 +5518,24 @@ class FermiSolver(MSONable):
                 defect formation energies (and thus concentrations and Fermi
                 level), under different chemical environments.
 
-                If ``None`` (default), will use ``DefectThermodynamics.chempots``
-                (= 0 for all chemical potentials by default, if not set).
+                If ``None`` (default), will use
+                ``DefectThermodynamics.chempots`` (= 0 for all chemical
+                potentials by default, if not set).
 
-                This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                This can have the form of ``{"limits": [{'limit':
+                [chempot_dict]}]}`` (the format generated by ``doped``\'s
+                chemical potential parsing functions (see tutorials)) and
+                specific limits (chemical potential limits) can then be chosen
+                using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 Chemical potentials can also be supplied later in each analysis
                 function, or set using ``DefectThermodynamics.chempots = ...``
@@ -5557,14 +5547,13 @@ class FermiSolver(MSONable):
                 set to this input.
             el_refs (dict | None):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in
-                |DefectThermodynamics| in the format generated by ``doped``
-                (see tutorials), or if ``DefectThermodynamics.el_refs`` has
-                been set.
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in |DefectThermodynamics| in the format
+                generated by ``doped`` (see tutorials), or if
+                ``DefectThermodynamics.el_refs`` has been set.
 
                 If provided here, then ``defect_thermodynamics.el_refs`` is set
                 to this input.
@@ -5747,17 +5736,16 @@ class FermiSolver(MSONable):
                 Dictionary of chemical potentials to use for calculating the
                 equilibrium Fermi level position. Here, this should be a
                 dictionary of chemical potentials for a single limit
-                (``limit``), in the format:
-                ``{element symbol: chemical potential}``.
-                If ``el_refs`` is provided or set in
+                (``limit``), in the format: ``{element symbol: chemical
+                potential}``. If ``el_refs`` is provided or set in
                 ``self.defect_thermodynamics.el_refs`` then it is the formal
                 chemical potentials (i.e. relative to the elemental reference
                 energies) that should be given here, otherwise the absolute
                 (DFT) chemical potentials should be given.
             el_refs (dict[str, float]):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``. Unnecessary if
+                potentials in the format: ``{element symbol: reference
+                energy}``. Unnecessary if
                 ``self.defect_thermodynamics.el_refs`` is set (i.e. if
                 ``chempots`` was provided to ``self.defect_thermodynamics`` in
                 the format generated by ``doped``). (Default: None)
@@ -5784,8 +5772,8 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site. If ``False``, uses the
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. If ``False``, uses the
                 standard dilute limit approximation.
 
         Returns:
@@ -5864,11 +5852,10 @@ class FermiSolver(MSONable):
         The ``per_charge`` setting is auto-detected from the structure of
         ``conc_dict``: ``defect_system.concentration_dict(decomposed=True)``
         gives dict values (``{charge: concentration}``) per defect ->
-        per-charge output (one row per (defect, charge), with a
-        ``Total Concentration (cm^-3)`` column), while
-        ``decomposed=False`` gives scalar values per defect -> per-defect
-        output (one row per defect with the total concentration in
-        ``Concentration (cm^-3)``).
+        per-charge output (one row per (defect, charge), with a ``Total
+        Concentration (cm^-3)`` column), while ``decomposed=False`` gives
+        scalar values per defect -> per-defect output (one row per defect with
+        the total concentration in ``Concentration (cm^-3)``).
         """
         special_keys = {"Fermi Energy", "n0", "p0", "Dopant"}
         # auto-detect per_charge from the structure of conc_dict (decomposed=True -> dict values):
@@ -5976,8 +5963,8 @@ class FermiSolver(MSONable):
                 (DFT) chemical potentials should be given.
             el_refs (dict[str, float]):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``. Unnecessary if
+                potentials in the format: ``{element symbol: reference
+                energy}``. Unnecessary if
                 ``self.defect_thermodynamics.el_refs`` is set (i.e. if
                 ``chempots`` was provided to ``self.defect_thermodynamics`` in
                 the format generated by ``doped``). (Default: None)
@@ -6028,9 +6015,9 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                If ``False``, uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. If ``False``, uses the
+                standard dilute limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -6253,8 +6240,8 @@ class FermiSolver(MSONable):
                 (DFT) chemical potentials should be given.
             el_refs (dict[str, float]):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``. Unnecessary if
+                potentials in the format: ``{element symbol: reference
+                energy}``. Unnecessary if
                 ``self.defect_thermodynamics.el_refs`` is set (i.e. if
                 ``chempots`` was provided to ``self.defect_thermodynamics`` in
                 the format generated by ``doped``). (Default: None)
@@ -6364,11 +6351,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -6681,23 +6668,21 @@ class FermiSolver(MSONable):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies (and thus concentrations and Fermi
                 level). If ``None`` (default), will use
-                ``self.defect_thermodynamics.chempots`` (= 0 for all
-                chemical potentials by default).
-                This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                ``self.defect_thermodynamics.chempots`` (= 0 for all chemical
+                potentials by default). This can have the form of ``{"limits":
+                [{'limit': [chempot_dict]}]}`` (the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials)) and specific limits (chemical potential limits) can
+                then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` or
                 ``FermiSolver.defect_thermodynamics.chempots = ...`` (with the
@@ -6720,12 +6705,12 @@ class FermiSolver(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` or
                 ``FermiSolver.defect_thermodynamics.el_refs = ...`` (with the
@@ -6821,11 +6806,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -6948,23 +6933,21 @@ class FermiSolver(MSONable):
                 Dictionary of chemical potentials to use for calculating the
                 defect formation energies (and thus concentrations and Fermi
                 level). If ``None`` (default), will use
-                ``self.defect_thermodynamics.chempots`` (= 0 for all
-                chemical potentials by default).
-                This can have the form of
-                ``{"limits": [{'limit': [chempot_dict]}]}`` (the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials)) and specific limits (chemical potential
-                limits) can then be chosen using ``limit``.
+                ``self.defect_thermodynamics.chempots`` (= 0 for all chemical
+                potentials by default). This can have the form of ``{"limits":
+                [{'limit': [chempot_dict]}]}`` (the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials)) and specific limits (chemical potential limits) can
+                then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 One can also set ``DefectThermodynamics.chempots = ...`` or
                 ``FermiSolver.defect_thermodynamics.chempots = ...`` (with the
@@ -6987,12 +6970,12 @@ class FermiSolver(MSONable):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` or
                 ``FermiSolver.defect_thermodynamics.el_refs = ...`` (with the
@@ -7078,11 +7061,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -7180,18 +7163,18 @@ class FermiSolver(MSONable):
             chempots (list[dict] | dict | None):
                 The chemical potentials to scan over. This can be either a list
                 containing dictionaries of a set of chemical potentials for a
-                `single` limit (in the format:
-                ``{element symbol: chemical potential}``), or can be a single
-                chemical potentials dictionary in the ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``) -- in which
-                case ``limits`` can be specified to pick the chemical potential
+                `single` limit (in the format: ``{element symbol: chemical
+                potential}``), or can be a single chemical potentials
+                dictionary in the ``doped`` format (i.e. ``{"limits":
+                [{'limit': [chempot_dict]}], ...}``) -- in which case
+                ``limits`` can be specified to pick the chemical potential
                 limits to scan over (otherwise scans over all limits in the
                 ``chempots`` dictionary).
 
                 By default, will use ``self.defect_thermodynamics.chempots``
                 (if ``None``). Note that you can also set
-                ``FermiSolver.defect_thermodynamics.chempots = ...``
-                or ``DefectThermodynamics.chempots = ...`` (with the same input
+                ``FermiSolver.defect_thermodynamics.chempots = ...`` or
+                ``DefectThermodynamics.chempots = ...`` (with the same input
                 options) to set the default chemical potentials for all
                 calculations.
 
@@ -7215,12 +7198,11 @@ class FermiSolver(MSONable):
                 limits), scans over all limits in the ``chempots`` dictionary.
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``[{element symbol: chemical potential}, ...]``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (i.e.
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``[{element symbol:
+                chemical potential}, ...]``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (i.e.
                 ``{"limits": [{'limit': [chempot_dict]}], ...}``).
 
                 One can also set ``DefectThermodynamics.el_refs = ...`` or
@@ -7333,11 +7315,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -7449,15 +7431,15 @@ class FermiSolver(MSONable):
         Args:
             chempots (dict | None):
                 Dictionary of chemical potentials to scan over, in the
-                ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``) -- the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials).
+                ``doped`` format (i.e. ``{"limits": [{'limit':
+                [chempot_dict]}], ...}``) -- the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials).
 
                 By default, will use ``self.defect_thermodynamics.chempots``
                 (if ``None``). Note that you can also set
-                ``FermiSolver.defect_thermodynamics.chempots = ...``
-                or ``DefectThermodynamics.chempots = ...`` (with the same input
+                ``FermiSolver.defect_thermodynamics.chempots = ...`` or
+                ``DefectThermodynamics.chempots = ...`` (with the same input
                 options) to set the default chemical potentials for all
                 calculations, and you can set
                 ``FermiSolver.defect_thermodynamics.el_refs = ...`` or
@@ -7582,11 +7564,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -7658,10 +7640,10 @@ class FermiSolver(MSONable):
         Args:
             chempots (dict | None):
                 Dictionary of chemical potentials to scan over, in the
-                ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``) -- the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials).
+                ``doped`` format (i.e. ``{"limits": [{'limit':
+                [chempot_dict]}], ...}``) -- the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials).
 
                 By default, will use ``self.defect_thermodynamics.chempots``
                 (if ``None``).
@@ -7760,27 +7742,27 @@ class FermiSolver(MSONable):
         The global optimum over all evaluations is returned. Note that features
         narrower than the achieved first-pass grid spacing can in principle be
         missed -- which is why the audit layer exists -- though in practice
-        this is expected to be exceedingly rare.
-        Frozen-species totals remain smooth on their freeze-in kT scale
-        regardless of protocol, so stoichiometry-type targets are the
-        well-behaved/guaranteed case, while targets whose optimum sits `at` a
-        compensation singularity (e.g. minimising net carriers or summed defect
-        concentrations) are challenging and mostly out-of-scope for grid-based
-        methods (dedicated root-find preferred). Charge-state-resolved targets
-        (e.g. ``"v_O_+1"``) under anneal+quench sit in-between: an intermediate
-        charge state is populated (significantly) only while the quenched Fermi
-        level sits in its stability window, which can give a sharp peak at the
-        quench compensation crossover, which the sub-kT_anneal first-pass
-        refinement seeds deterministically (and the random audit
-        probabilistically). For higher confidence in challenging cases, a
-        paranoid grid spacing of ``~kT/(n_max * (1 + |q|_max))`` can be set via
+        this is expected to be exceedingly rare. Frozen-species totals remain
+        smooth on their freeze-in kT scale regardless of protocol, so
+        stoichiometry-type targets are the well-behaved/guaranteed case, while
+        targets whose optimum sits `at` a compensation singularity (e.g.
+        minimising net carriers or summed defect concentrations) are
+        challenging and mostly out-of-scope for grid-based methods (dedicated
+        root-find preferred). Charge-state-resolved targets (e.g. ``"v_O_+1"``)
+        under anneal+quench sit in-between: an intermediate charge state is
+        populated (significantly) only while the quenched Fermi level sits in
+        its stability window, which can give a sharp peak at the quench
+        compensation crossover, which the sub-kT_anneal first-pass refinement
+        seeds deterministically (and the random audit probabilistically). For
+        higher confidence in challenging cases, a paranoid grid spacing of
+        ``~kT/(n_max * (1 + |q|_max))`` can be set via
         ``initial_grid_resolution``, where ``n_max`` is the maximum number of
         atoms added/removed per element to create a given defect (1 for point
         defects, >=1 for complexes) and ``q_max`` is the largest absolute
         defect charge state. This originates from: ``c ~ exp(-E_f/kT)`` with
         ``E_f ~ -Σn_i μ_i + q*E_F``, which differentiated gives the log-slope
-        with respect to a chemical potential as:
-        ``∂ln c/∂μ_i = (n_i - q ∂E_F/∂μ_i) / kT``.
+        with respect to a chemical potential as: ``∂ln c/∂μ_i = (n_i - q
+        ∂E_F/∂μ_i) / kT``.
 
         The legacy (pre-v4) single-branch greedy algorithm (sufficient in most
         cases) can be recovered with ``mode="fast"`` (equivalent to
@@ -7819,15 +7801,15 @@ class FermiSolver(MSONable):
                 preset values.
             chempots (dict | None):
                 Dictionary of chemical potentials to scan over, in the
-                ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``) -- the format
-                generated by ``doped``\'s chemical potential parsing functions
-                (see tutorials).
+                ``doped`` format (i.e. ``{"limits": [{'limit':
+                [chempot_dict]}], ...}``) -- the format generated by
+                ``doped``\'s chemical potential parsing functions (see
+                tutorials).
 
                 By default, will use ``self.defect_thermodynamics.chempots``
                 (if ``None``). Note that you can also set
-                ``FermiSolver.defect_thermodynamics.chempots = ...``
-                or ``DefectThermodynamics.chempots = ...`` (with the same input
+                ``FermiSolver.defect_thermodynamics.chempots = ...`` or
+                ``DefectThermodynamics.chempots = ...`` (with the same input
                 options) to set the default chemical potentials for all
                 calculations, and you can set
                 ``FermiSolver.defect_thermodynamics.el_refs = ...`` or
@@ -7957,11 +7939,11 @@ class FermiSolver(MSONable):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site.
-                Note that this option is only supported for the ``doped``
-                backend. If ``False`` (or using the ``py-sc-fermi`` backend),
-                uses the standard dilute limit approximation.
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site. Note that this option is
+                only supported for the ``doped`` backend. If ``False`` (or
+                using the ``py-sc-fermi`` backend), uses the standard dilute
+                limit approximation.
 
                 Alternatively ``site_competition`` can be set to a string
                 (``"verbose"``), which will give the same behaviour as ``True``
@@ -7995,12 +7977,12 @@ class FermiSolver(MSONable):
                 Target grid spacing (in eV of chemical potential) of the
                 first-pass scan. In the default ``"robust"`` mode, ``None``
                 uses the landscape smoothness scale ``kB * T_search`` described
-                above, opportunistically refined toward the
-                ``kB * min(protocol temperatures)`` floor (i.e. only for
-                frozen-totals anneal+quench, where the two differ) while the
-                grid size is within 25% of ``max_initial_points``; in
-                ``"fast"`` mode, ``None`` gives ``np.inf``, skipping the dense
-                first pass (which is then just an ``n_points`` grid).
+                above, opportunistically refined toward the ``kB * min(protocol
+                temperatures)`` floor (i.e. only for frozen-totals
+                anneal+quench, where the two differ) while the grid size is
+                within 25% of ``max_initial_points``; in ``"fast"`` mode,
+                ``None`` gives ``np.inf``, skipping the dense first pass (which
+                is then just an ``n_points`` grid).
             max_initial_points (int):
                 Hard cap on the number of first-pass grid points; if the grid
                 implied by the (requested or default) resolution exceeds this,
@@ -8008,9 +7990,9 @@ class FermiSolver(MSONable):
                 passes -- see ``cartesian`` -- the barycentric lattice is
                 capped at half this budget, leaving the rest for the Cartesian
                 overlay). Mostly only relevant for high-dimensional chemical
-                spaces. For 1D (binary system) line searches, the first pass
-                is capped at ``min(1000, max_initial_points)`` points. Default
-                is 100,000.
+                spaces. For 1D (binary system) line searches, the first pass is
+                capped at ``min(1000, max_initial_points)`` points. Default is
+                100,000.
             n_audit_points (int | None):
                 Number of uniform random points over the full stability region
                 evaluated after all search branches converge, to audit for
@@ -8319,12 +8301,11 @@ class FermiSolver(MSONable):
                 (DFT) chemical potentials should be given.
             el_refs (dict[str, float]):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``. Unnecessary if
+                potentials in the format: ``{element symbol: reference
+                energy}``. Unnecessary if
                 ``self.defect_thermodynamics.el_refs`` is set (i.e. if
                 ``chempots`` was provided to ``self.defect_thermodynamics`` in
-                the format generated by ``doped``).
-                (Default: None)
+                the format generated by ``doped``). (Default: None)
             temperature (float):
                 The temperature in Kelvin at which to perform the calculations.
                 Defaults to 300 K.
@@ -8544,12 +8525,11 @@ class FermiSolver(MSONable):
                 (DFT) chemical potentials should be given.
             el_refs (dict[str, float]):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}``. Unnecessary if
+                potentials in the format: ``{element symbol: reference
+                energy}``. Unnecessary if
                 ``self.defect_thermodynamics.el_refs`` is set (i.e. if
                 ``chempots`` was provided to ``self.defect_thermodynamics`` in
-                the format generated by ``doped``).
-                (Default: None)
+                the format generated by ``doped``). (Default: None)
             quenched_temperature (float):
                 The lower temperature (in Kelvin) to which the system is
                 quenched. Defaults to 300 K.
@@ -8635,10 +8615,9 @@ class FermiSolver(MSONable):
                 annealing_per_charge_conc_dict)
 
             where the annealing values are taken from the high-temperature
-            ``DefectSystem`` solution. ``total_conc_dict`` is a
-            ``{defect_name: total_concentration}`` dict and
-            ``annealing_per_charge_conc_dict`` is a
-            ``{defect_name: {charge: concentration}}`` dict.
+            ``DefectSystem`` solution. ``total_conc_dict`` is a ``{defect_name:
+            total_concentration}`` dict and ``annealing_per_charge_conc_dict``
+            is a ``{defect_name: {charge: concentration}}`` dict.
         """
         free_defects = free_defects or []
 

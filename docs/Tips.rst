@@ -246,8 +246,9 @@ when parsing the intrinsic defects, the -3 charge antimony vacancy (``v_Sb-3``) 
         correction by plotting the site potential differences (using 
         ``defect_entry.get_kumagai_correction()`` with ``plot=True``). Large errors are often due to 
         unstable or shallow defect charge states (which can't be accurately modelled with the supercell 
-        approach). If this error is not acceptable, you may need to use a larger supercell for more 
-        accurate energies.
+        approach). Note that this estimated error is a lower bound, from the sampling noise in the
+        potential alignment. If this error is not acceptable, you may need to use a larger supercell for
+        more accurate energies.
 
 .. note::
 

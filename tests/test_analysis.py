@@ -7,10 +7,13 @@ functions.
 import gzip
 import os
 import shutil
+import tempfile
 import unittest
 import warnings
+from copy import deepcopy
 from functools import partial
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 import matplotlib as mpl
 import numpy as np
@@ -18,7 +21,8 @@ import pytest
 from monty.serialization import dumpfn, loadfn
 from pymatgen.analysis.defects.core import DefectType
 from pymatgen.electronic_structure.dos import FermiDos
-from pymatgen.io.vasp.inputs import Kpoints
+from pymatgen.io.vasp.inputs import Kpoints, Poscar
+from pymatgen.io.vasp.outputs import Locpot
 from test_utils import (
     EXAMPLE_DIR,
     _print_warning_info,
@@ -61,6 +65,7 @@ from doped.utils.parsing import (
     get_magnetization_from_vasprun,
     get_outcar,
     get_procar,
+    get_transformed_planar_averages,
     get_vasprun,
     guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
@@ -1767,28 +1772,30 @@ class DefectsParsingTestCase(unittest.TestCase):
         Note that we have manually edited the LOCPOTs in the examples
         folders to reduce space, using the following code:
 
-        from pymatgen.io.vasp.outputs import Locpot
-        import numpy as np
+        .. code-block:: python
 
-        filename = "..."
-        locpot = Locpot.from_file(filename)
-        locpot.is_spin_polarized = False
+            from pymatgen.io.vasp.outputs import Locpot
+            import numpy as np
 
-        def blockwise_average_ND(a, factors):
-           # from https://stackoverflow.com/questions/37532184/
-           # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
-            # `a` is the N-dim input array
-            # `factors` is the blocksize on which averaging is to be performed
+            filename = "..."
+            locpot = Locpot.from_file(filename)
+            locpot.is_spin_polarized = False
 
-            factors = np.asanyarray(factors)
-            sh = np.column_stack([a.shape//factors, factors]).ravel()
-            b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
+            def blockwise_average_ND(a, factors):
+                # from https://stackoverflow.com/questions/37532184/
+                # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
+                # `a` is the N-dim input array
+                # `factors` is the blocksize on which averaging is to be performed
 
-            return b
+                factors = np.asanyarray(factors)
+                sh = np.column_stack([a.shape//factors, factors]).ravel()
+                b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
 
-        locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
-        locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
-        locpot.write_file(filename)
+                return b
+
+            locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
+            locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
+            locpot.write_file(filename)
         """
         defect_path = f"{self.CdTe_EXAMPLE_DIR}/v_Cd_-2/vasp_ncl"
         fake_aniso_dielectric = [1, 2, 3]
@@ -1865,8 +1872,9 @@ class DefectsParsingTestCase(unittest.TestCase):
                 f"to unstable or shallow defect charge states (which can't be accurately modelled with "
                 f"the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies." in str(w[1].message)
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies." in str(w[1].message)
             )
 
         assert np.isclose(
@@ -2688,9 +2696,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         Test parsing of extrinsic F in YTOS interstitial and Kumagai-Oba (eFNV)
         correction.
 
-        Also tests output of eigenvalue analysis for a defect & bulk
-        calculated with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2``
-        or with SOC).
+        Also tests output of eigenvalue analysis for a defect & bulk calculated
+        with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2`` or with
+        SOC).
         """
         defect_path = f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/"
 
@@ -2741,9 +2749,10 @@ class DefectsParsingTestCase(unittest.TestCase):
             f"potential differences (using `defect_entry.get_kumagai_correction()` with "
             f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
             f"which can't be accurately modelled with the supercell approach; see "
-            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). If "
-            f"this error is not acceptable, you may need to use a larger supercell for more accurate "
-            f"energies." in str(w[0].message)
+            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). "
+            f"Note that this estimated error is a lower bound, from the sampling noise in the potential "
+            f"alignment. If this error is not acceptable, you may need to use a larger supercell for more "
+            f"accurate energies." in str(w[0].message)
         )
 
         with warnings.catch_warnings(record=True) as w:
@@ -3929,13 +3938,22 @@ class DefectsParsingTestCase(unittest.TestCase):
 
     def test_checking_defect_bulk_cell_definitions(self):
         with warnings.catch_warnings(record=True) as w:
-            DefectParser.from_paths(
+            dp = DefectParser.from_paths(
                 defect_path=f"{data_dir}/Doped_CdTe",
                 bulk_path=self.CdTe_BULK_DATA_DIR,
                 skip_corrections=True,
                 parse_projected_eigen=False,  # just for fast testing, not recommended in general!
+                site_tol=None,  # K_Te; K and two Cd displaced by > 0.4 x bond length, so complex otherwise
             )
-        assert any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
+        # (real) defect supercell which is rotated by 90° relative to the bulk supercell here (and with
+        # slightly different lattice parameters; 13.081 vs 13.087 Å), so is re-oriented to match:
+        assert any("re-oriented to match the bulk supercell" in str(warning.message) for warning in w)
+        assert not any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
+        transformation = dp.defect_entry.calculation_metadata["defect_supercell_transformation"]
+        assert transformation["matrix"] == [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+        assert np.allclose(transformation["translation"], 0, atol=0.01)
+        assert dp.defect_entry.name == "K_Te_Td_Cd2.83_+1"
+        assert dp.defect_entry.defect_supercell.lattice == dp.defect_entry.bulk_supercell.lattice
 
     @custom_mpl_image_compare(filename="Cu2SiSe3_v_Cu_0_eigenvalue_plot.png")
     def test_eigenvalues_parsing_and_warnings(self):
@@ -4618,6 +4636,74 @@ class DefectsParsingTestCase(unittest.TestCase):
                 ]
 
 
+def _transform_grid_data(data: np.ndarray, matrix: np.ndarray, grid_shift: tuple) -> np.ndarray:
+    """
+    Transform volumetric ``data`` to the grid of a cell with fractional
+    coordinates ``frac_coords @ matrix + grid_shift / new_grid_shape``, for a
+    signed permutation ``matrix`` and integer ``grid_shift``.
+    """
+    shape = np.array(data.shape)
+    old_axes = [int(np.nonzero(matrix[:, i])[0][0]) for i in range(3)]  # old axis for each new axis
+    new_data = np.empty(tuple(shape[old_axes]), dtype=data.dtype)
+    old_idxs = np.indices(data.shape)
+    new_data[
+        tuple(
+            (matrix[old_axes[i], i] * old_idxs[old_axes[i]] + grid_shift[i]) % shape[old_axes[i]]
+            for i in range(3)
+        )
+    ] = data
+    return new_data
+
+
+def _write_transformed_bulk_calc(
+    bulk_path: str, new_path: str, matrix: np.ndarray, grid_shift: tuple, cart_rotation=None
+) -> Structure:
+    """
+    Write the bulk calculation outputs in ``bulk_path`` to ``new_path``, for an
+    equivalent but differently-defined supercell.
+
+    The outputs (``vasprun.xml.gz``, ``OUTCAR.gz``, ``LOCPOT.gz``) are written
+    with fractional coordinates of
+    ``frac_coords @ matrix + grid_shift / LOCPOT_grid_shape`` (i.e. an origin
+    shift and/or rotation of the crystal within the cell), and optionally a
+    rotation of the Cartesian frame (``cart_rotation``).
+
+    Returns the transformed bulk supercell.
+    """
+    os.makedirs(new_path)
+    shutil.copyfile(f"{bulk_path}/OUTCAR.gz", f"{new_path}/OUTCAR.gz")  # per-atom potentials; unchanged
+
+    locpot = Locpot.from_file(f"{bulk_path}/LOCPOT.gz")
+    new_data = {k: _transform_grid_data(v, matrix, grid_shift) for k, v in locpot.data.items()}
+    frac_shift = np.array(grid_shift) / np.array(new_data["total"].shape)
+    structure = locpot.structure
+    new_structure = Structure(
+        structure.lattice.matrix if cart_rotation is None else structure.lattice.matrix @ cart_rotation.T,
+        structure.species,
+        (structure.frac_coords @ matrix + frac_shift) % 1,
+    )
+    Locpot(Poscar(new_structure), new_data).write_file(f"{new_path}/LOCPOT")
+    with open(f"{new_path}/LOCPOT", "rb") as f_in, gzip.open(f"{new_path}/LOCPOT.gz", "wb") as f_out:
+        shutil.copyfileobj(f_in, f_out)
+    os.remove(f"{new_path}/LOCPOT")
+
+    with gzip.open(f"{bulk_path}/vasprun.xml.gz", "rb") as f:
+        vasprun_xml = ET.parse(f)
+    for varray in vasprun_xml.iter("varray"):
+        for v in varray:
+            if varray.get("name") == "positions":
+                new_vector = (np.array((v.text or "").split(), dtype=float) @ matrix + frac_shift) % 1
+            elif varray.get("name") == "basis" and cart_rotation is not None:
+                new_vector = np.array((v.text or "").split(), dtype=float) @ cart_rotation.T
+            else:
+                continue
+            v.text = " " + " ".join(f"{x:.8f}" for x in new_vector) + " "
+    with gzip.open(f"{new_path}/vasprun.xml.gz", "wb") as f:
+        vasprun_xml.write(f, encoding="ISO-8859-1", xml_declaration=True)
+
+    return new_structure
+
+
 class ReorderedParsingTestCase(unittest.TestCase):
     """
     Test cases where the atoms bulk and defect supercells have been reordered
@@ -4745,6 +4831,110 @@ class ReorderedParsingTestCase(unittest.TestCase):
         assert np.isclose(parsed_v_cd_m2_orig.get_ediff(), parsed_v_cd_m2_alt2.get_ediff())
         assert np.isclose(
             sum(parsed_v_cd_m2_orig.corrections.values()), sum(parsed_v_cd_m2_alt2.corrections.values())
+        )
+
+    def test_reoriented_supercells(self):
+        """
+        Test that defect supercells are re-oriented to match the bulk supercell
+        when it has an equivalent but different cell definition (different
+        origin and/or orientation), with the charge corrections (eFNV and FNV)
+        then matching those from parsing with the matching bulk supercell.
+        """
+        bulk_path = f"{self.CdTe_corrections_dir}/bulk_vasp_gam"
+        kwargs = {"dielectric": self.CdTe_dielectric, "charge_state": -2, "parse_projected_eigen": False}
+        rot_matrix = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])  # 90° rotation; not a CdTe symmetry op
+        cart_rotation = np.array([[0.6, -0.8, 0], [0.8, 0.6, 0], [0, 0, 1]])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fnv_defect_path = f"{tmp_dir}/v_Cd_-2_no_OUTCAR"  # FNV is used when no OUTCARs are available
+            shutil.copytree(self.v_Cd_m2_path, fnv_defect_path, ignore=shutil.ignore_patterns("OUTCAR*"))
+            ref_efnv_entry = DefectParser.from_paths(self.v_Cd_m2_path, bulk_path, **kwargs).defect_entry
+            ref_fnv_entry = DefectParser.from_paths(fnv_defect_path, bulk_path, **kwargs).defect_entry
+            for ref_entry in [ref_efnv_entry, ref_fnv_entry]:
+                assert "defect_supercell_transformation" not in ref_entry.calculation_metadata
+
+            for label, matrix, grid_shift, rotation in [
+                ("shifted", np.eye(3, dtype=int), (5, 3, 7), None),
+                ("rotated_and_shifted", rot_matrix, (4, 9, 2), cart_rotation),
+            ]:
+                print(f"Testing parsing with {label} bulk supercell")
+                new_bulk_path = f"{tmp_dir}/bulk_{label}"
+                new_bulk_supercell = _write_transformed_bulk_calc(
+                    bulk_path, new_bulk_path, matrix, grid_shift, rotation
+                )
+                for defect_path, ref_entry in [
+                    (self.v_Cd_m2_path, ref_efnv_entry),
+                    (fnv_defect_path, ref_fnv_entry),
+                ]:
+                    dp, _output, w = _run_func_and_capture_stdout_warnings(
+                        DefectParser.from_paths, defect_path, new_bulk_path, **kwargs
+                    )
+                    entry = dp.defect_entry
+                    assert any("re-oriented to match the bulk supercell" in str(x.message) for x in w)
+                    assert not any("Detected atoms far from the defect site" in str(x.message) for x in w)
+
+                    transformation = entry.calculation_metadata["defect_supercell_transformation"]
+                    assert np.isclose(abs(np.linalg.det(transformation["matrix"])), 1)
+                    assert entry.defect_supercell.lattice == new_bulk_supercell.lattice
+                    assert entry.sc_entry.structure == entry.defect_supercell
+                    # same site order, and same structure (just re-oriented):
+                    assert entry.defect_supercell.species == ref_entry.defect_supercell.species
+                    assert np.allclose(
+                        entry.defect_supercell.distance_matrix,
+                        ref_entry.defect_supercell.distance_matrix,
+                        atol=1e-5,
+                    )
+                    assert entry.name == ref_entry.name
+                    assert entry.defect.multiplicity == ref_entry.defect.multiplicity
+                    for key in ["relaxed point symmetry", "bulk site symmetry"]:
+                        assert entry.calculation_metadata[key] == ref_entry.calculation_metadata[key]
+
+                    assert entry.corrections.keys() == ref_entry.corrections.keys()
+                    assert np.isclose(  # same uncorrected energy
+                        entry.get_ediff() - sum(entry.corrections.values()),
+                        ref_entry.get_ediff() - sum(ref_entry.corrections.values()),
+                    )
+                    if "kumagai_charge_correction" in entry.corrections:  # eFNV
+                        assert np.allclose(
+                            entry.calculation_metadata["defect_site_potentials"],
+                            ref_entry.calculation_metadata["defect_site_potentials"],
+                        )
+                        # 3 sites are exactly at the default eFNV sampling radius here, so are each sampled
+                        # or not depending on numerical noise (~2 meV difference for each), hence ``atol``:
+                        assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=0.01)
+                    else:  # FNV
+                        assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=1e-4)
+                        assert np.isclose(  # from LOCPOT file, with planar averages again re-oriented
+                            deepcopy(entry)
+                            .get_freysoldt_correction(defect_locpot=f"{defect_path}/LOCPOT.gz")
+                            .correction_energy,
+                            ref_entry.corrections["freysoldt_charge_correction"],
+                            atol=1e-4,
+                        )
+
+
+def test_get_transformed_planar_averages():
+    """
+    Test ``get_transformed_planar_averages`` for a transformation which is not
+    just a permutation of the lattice vectors (a 120° rotation in a hexagonal
+    cell, with an origin shift), against direct re-indexing of the (randomly-
+    generated) grid data.
+
+    Axis permutations are tested (with ``LOCPOT`` data) in
+    ``test_reoriented_supercells``.
+    """
+    data = np.random.default_rng(0).random((8, 8, 10))  # even grids, with Nyquist frequency terms
+    shape = np.array(data.shape)
+    matrix = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]])  # (x, y, z) -> (y, -x - y, z)
+    grid_shift = np.array([2, 5, 3])
+    new_grid_idxs = (np.indices(data.shape).reshape(3, -1).T @ matrix + grid_shift) % shape
+    new_data = np.empty_like(data)
+    new_data[tuple(new_grid_idxs.T)] = data.ravel()
+
+    planar_averages = get_transformed_planar_averages(data, matrix, grid_shift / shape, shape)
+    for axis in range(3):
+        assert np.allclose(
+            planar_averages[str(axis)], new_data.mean(axis=tuple(i for i in range(3) if i != axis))
         )
 
 

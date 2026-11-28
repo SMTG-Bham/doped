@@ -67,6 +67,7 @@ from doped.utils.parsing import (
     get_half_max_face_distance,
     get_locpot,
     get_site_mappings,
+    get_transformed_planar_averages,
 )
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
@@ -420,8 +421,8 @@ def get_freysoldt_correction(
             charge correction.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
-            same xyz Cartesian basis as the supercell calculations (likely but
-            not necessarily the same as the raw output of a VASP dielectric
+            same xyz Cartesian basis as the bulk supercell calculation (likely
+            but not necessarily the same as the raw output of a VASP dielectric
             calculation, if an oddly-defined primitive cell is used). If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available. See the
@@ -430,20 +431,19 @@ def get_freysoldt_correction(
         defect_locpot:
             Path to the output VASP LOCPOT file from the defect supercell
             calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form:
-            ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
-            If ``None``, will try to use ``defect_locpot_dict`` from the
-            ``defect_entry`` ``calculation_metadata`` if available.
+            or a dictionary of the planar-averaged potential in the form: ``{i:
+            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
+            will try to use ``defect_locpot_dict`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
         bulk_locpot:
             Path to the output ``VASP`` ``LOCPOT`` file from the bulk supercell
             calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form:
-            ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
-            If ``None``, will try to use ``bulk_locpot_dict`` from the
-            ``defect_entry`` ``calculation_metadata`` if available. The
-            ``LOCPOT`` files are not required for neutral defects (e.g. neutral
-            complexes with charged constituents), for which there is no
-            potential alignment term.
+            or a dictionary of the planar-averaged potential in the form: ``{i:
+            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
+            will try to use ``bulk_locpot_dict`` from the ``defect_entry``
+            ``calculation_metadata`` if available. The ``LOCPOT`` files are not
+            required for neutral defects (e.g. neutral complexes with charged
+            constituents), for which there is no potential alignment term.
         plot (bool):
             Whether to plot the FNV electrostatic potential plots (for
             manually checking the behaviour of the charge correction here).
@@ -517,6 +517,15 @@ def get_freysoldt_correction(
         _check_if_None_and_raise_error_if_so(bulk_locpot, "Bulk LOCPOT", "bulk_locpot_dict")
         defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
         bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
+        transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
+        if transformation and isinstance(defect_locpot, Locpot):  # defect re-oriented to match bulk
+            defect_locpot = get_transformed_planar_averages(
+                defect_locpot.data["total"],
+                **transformation,
+                lengths=bulk_locpot.dim
+                if isinstance(bulk_locpot, Locpot)
+                else [len(bulk_locpot[k]) for k in sorted(bulk_locpot, key=int)],
+            )
     else:  # neutral; no potential alignment term, so only the electrostatic term (LOCPOTs not required)
         defect_locpot = bulk_locpot = None
 
@@ -821,8 +830,8 @@ def get_kumagai_correction(
             charge correction.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
-            same xyz Cartesian basis as the supercell calculations (likely but
-            not necessarily the same as the raw output of a VASP dielectric
+            same xyz Cartesian basis as the bulk supercell calculation (likely
+            but not necessarily the same as the raw output of a VASP dielectric
             calculation, if an oddly-defined primitive cell is used). If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available. See the

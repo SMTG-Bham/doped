@@ -24,6 +24,8 @@ import pandas as pd
 import pytest
 from monty.serialization import dumpfn, loadfn
 from pymatgen.core.composition import Composition
+from pymatgen.core.sites import PeriodicSite
+from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.core import Spin
 from pymatgen.electronic_structure.dos import Dos, FermiDos
 from test_utils import (
@@ -52,8 +54,10 @@ from doped.thermodynamics import (
     DefectThermodynamics,
     _add_effective_dopant_concentration,
     _format_per_site_concentration,
+    _group_defects_by_distance,
     get_fermi_dos,
     get_interpolated_chempots,
+    group_defects_by_distance,
     scissor_dos,
 )
 from doped.utils.parsing import (
@@ -914,9 +918,11 @@ class DefectThermodynamicsTestCase(DefectThermodynamicsSetupMixin):
             if "MgO" in defect_thermo.bulk_formula:
                 # only (donor) Mg_O antisites, so only finite p-type doping window/limit
                 assert set(doping_windows.loc["n-type"]).issubset({"N/A", -np.inf, np.inf})
-                assert set(doping_windows.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", 11.839})
+                assert set(doping_windows.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", 11.636})
                 assert set(dopability_limits.loc["n-type"]).issubset({"N/A", -np.inf, np.inf})
-                assert set(dopability_limits.loc["p-type"]).issubset({"O-rich (MgO-O2)", "Mg_O_+4", -2.96})
+                assert set(dopability_limits.loc["p-type"]).issubset(
+                    {"O-rich (MgO-O2)", "Mg_O_+4", -2.909}
+                )
 
         self.capsys.readouterr()  # clear previous stdout
         print("Checking dist_tol settings...")
@@ -3562,6 +3568,44 @@ def _check_doping_windows_dopability_limits_df(doping_df):
     )
     assert set(doping_df.index) == {"n-type", "p-type"}
     assert doping_df.shape == (2, 3)
+
+
+def test_group_defects_by_distance_mismatching_bulk_structures():
+    """
+    Test ``group_defects_by_distance`` with defect entries which have
+    equivalent but differently-defined (rotated and shifted) bulk structures,
+    which should be clustered as for matching definitions.
+    """
+    defect_entries = [
+        entry
+        for name, entry in loadfn(os.path.join(EXAMPLE_DIR, "CdTe/CdTe_example_defect_dict.json")).items()
+        if name.startswith(("v_Cd", "Te_Cd", "Int_Te"))
+    ]
+
+    def get_clustered_names(entries):
+        clusters = group_defects_by_distance(entries, dist_tol=1.5).values()
+        return sorted(sorted(entry.name for entry in cluster) for cluster in clusters)
+
+    expected_clustered_names = get_clustered_names(defect_entries)
+    assert len(expected_clustered_names) == 3  # (v_Cd, Te_Cd), and two sets of Te_i
+
+    matrix, shift = np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0]]), np.array([0.1, 0.05, 0.2])
+
+    def transform(site):
+        new_frac_coords = site.frac_coords @ matrix + shift
+        return PeriodicSite(site.species, new_frac_coords, site.lattice, to_unit_cell=True)
+
+    defect_entries = deepcopy(defect_entries)
+    for entry in defect_entries[::2]:  # (and constituent point defects, for complexes):
+        for defect in [entry.defect, *getattr(entry.defect, "defects", [])]:
+            defect.structure = Structure.from_sites([transform(site) for site in defect.structure])
+            defect.site = transform(defect.site)
+            defect.equivalent_sites = [transform(site) for site in defect.equivalent_sites or []]
+
+    _group_defects_by_distance.cache_clear()  # cached, with (equivalent) entries comparing as equal
+    with warnings.catch_warnings(record=True) as w:
+        assert get_clustered_names(defect_entries) == expected_clustered_names
+    assert not w
 
 
 def test_Sb2S3_doping_interior_grid_scan():

@@ -9,6 +9,7 @@ import unittest
 
 import numpy as np
 import pytest
+from monty.serialization import loadfn
 from pymatgen.core.operations import SymmOp
 from pymatgen.core.structure import Lattice, Structure
 from pymatgen.core.structure_matcher import get_linear_assignment_solution, pbc_shortest_vectors
@@ -22,6 +23,7 @@ from doped.utils.configurations import (
     get_dQ,
     get_path_structures,
     get_transformation_from_s2_to_s1,
+    orient_defect_supercell_like_bulk,
     orient_s2_like_s1,
     write_path_structures,
 )
@@ -32,6 +34,7 @@ from doped.utils.parsing import (
     _nearest_neighbour_site_mapping,
     check_atom_mapping_far_from_defect,
     find_missing_idx,
+    get_defect_site_indices,
     get_half_max_face_distance,
     get_site_mappings,
 )
@@ -60,6 +63,121 @@ class ConfigurationsTestCase(unittest.TestCase):
         # remember v_Cd_0 has vacancy at [0.5, 0.5, 0.5], v_Cd_m1 has it at [0, 0, 0]
         cls.v_Cd_0 = DefectEntry.from_json(f"{data_dir}/v_Cd_defect_entry.json.gz")
         cls.v_Cd_m1 = DefectEntry.from_json(f"{data_dir}/v_Cd_m1_defect_entry.json.gz")
+
+
+class TestOrientDefectSupercellLikeBulk(ConfigurationsTestCase):
+    """
+    Tests for ``orient_defect_supercell_like_bulk``.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.CdTe_defect_dict = loadfn(os.path.join(EXAMPLE_DIR, "CdTe/CdTe_example_defect_dict.json"))
+
+    @staticmethod
+    def _get_mismatching_bulk_supercells(bulk_supercell: Structure) -> dict[str, Structure]:
+        """
+        Equivalent definitions of the (cubic) bulk supercell, which mismatch
+        the input one; with a different origin, a 90° rotation of the crystal
+        within the cell (not a symmetry operation of zinc blende) and/or a
+        rotation of the Cartesian frame.
+        """
+        shifted = bulk_supercell.copy()
+        shifted.translate_sites(range(len(shifted)), [0.1, 0.05, 0.2])
+        rotation = SymmOp.from_origin_axis_angle(
+            bulk_supercell.lattice.get_cartesian_coords([0.5, 0.5, 0.5]), [0, 0, 1], 90
+        )
+        rotated = Structure(
+            bulk_supercell.lattice,
+            bulk_supercell.species,
+            rotation.operate_multi(bulk_supercell.cart_coords),
+            coords_are_cartesian=True,
+        )
+        rotated_shifted = rotated.copy()
+        rotated_shifted.translate_sites(range(len(rotated)), [0.03, 0.21, 0.4])
+        cartesian_rotated = bulk_supercell.copy()
+        cartesian_rotated.apply_operation(SymmOp.from_axis_angle_and_translation([1, 1, 0], 37))
+        all_three = rotated_shifted.copy()
+        all_three.apply_operation(SymmOp.from_axis_angle_and_translation([1, 2, 3], 71))
+        return {
+            "shifted": shifted,
+            "rotated": rotated,
+            "rotated + shifted": rotated_shifted,
+            "Cartesian-rotated": cartesian_rotated,
+            "rotated + shifted + Cartesian-rotated": all_three,
+        }
+
+    def test_matching_supercells_unchanged(self):
+        """
+        Nothing should be done for defect and bulk supercells which already
+        match (as output by ``doped``).
+        """
+        for entry in [self.v_Cd_0, self.v_Cd_m1, *self.CdTe_defect_dict.values()]:
+            assert orient_defect_supercell_like_bulk(entry.defect_supercell, entry.bulk_supercell) is None
+
+    def test_mismatching_supercells_reoriented(self):
+        """
+        Defect supercells should be re-oriented to match equivalent (but
+        differently-defined) bulk supercells, for vacancies, antisites and
+        (split-)interstitials.
+        """
+        for name, (n_missing, n_additional) in {
+            "v_Cd_-2": (1, 0),
+            "Te_Cd_+1": (1, 1),
+            "Int_Te_3_1": (1, 2),  # split-interstitial
+        }.items():
+            defect_entry = self.CdTe_defect_dict[name]
+            defect_supercell = defect_entry.defect_supercell
+            for label, bulk_supercell in self._get_mismatching_bulk_supercells(
+                defect_entry.bulk_supercell
+            ).items():
+                print(f"Testing {name} with {label} bulk supercell")
+                oriented, _output, w = _run_func_and_capture_stdout_warnings(
+                    orient_defect_supercell_like_bulk, defect_supercell, bulk_supercell
+                )
+                assert not w
+                oriented_defect_supercell, matrix, translation = oriented
+                assert oriented_defect_supercell.lattice == bulk_supercell.lattice
+                assert oriented_defect_supercell.species == defect_supercell.species  # same site order
+                assert np.isclose(abs(np.linalg.det(matrix)), 1)
+                frac_diffs = oriented_defect_supercell.frac_coords - (
+                    defect_supercell.frac_coords @ matrix + translation
+                )
+                assert np.allclose(frac_diffs, np.round(frac_diffs), atol=1e-8)  # (up to lattice vectors)
+                assert np.allclose(  # same structure (isometry)
+                    oriented_defect_supercell.distance_matrix, defect_supercell.distance_matrix, atol=1e-5
+                )
+                if label == "Cartesian-rotated":  # just a relabelling of the lattice vectors:
+                    assert np.array_equal(matrix, np.eye(3))
+                    assert not np.any(translation)
+
+                (missing_bulk_idxs, additional_defect_idxs), _output, w = (
+                    _run_func_and_capture_stdout_warnings(
+                        get_defect_site_indices, oriented_defect_supercell, bulk_supercell, site_tol=0.4
+                    )
+                )
+                assert not w  # no supercell mismatch warnings
+                assert (len(missing_bulk_idxs), len(additional_defect_idxs)) == (n_missing, n_additional)
+
+    def test_inequivalent_supercells_unchanged(self):
+        """
+        No re-orientation should be attempted for supercells with inequivalent
+        lattices (e.g. different lattice parameters), or returned when no
+        orientation matches (different crystal structures).
+        """
+        defect_entry = self.CdTe_defect_dict["v_Cd_-2"]
+        bulk_supercell = self._get_mismatching_bulk_supercells(defect_entry.bulk_supercell)["shifted"]
+        strained_bulk_supercell = bulk_supercell.copy()
+        strained_bulk_supercell.scale_lattice(bulk_supercell.volume * 1.01)
+        defect_supercell = defect_entry.defect_supercell
+        assert orient_defect_supercell_like_bulk(defect_supercell, strained_bulk_supercell) is None
+
+        rocksalt_like_bulk_supercell = defect_entry.bulk_supercell.copy()
+        rocksalt_like_bulk_supercell.translate_sites(
+            rocksalt_like_bulk_supercell.indices_from_symbol("Te"), [0.125, 0.125, 0.125]
+        )
+        assert orient_defect_supercell_like_bulk(defect_supercell, rocksalt_like_bulk_supercell) is None
 
 
 class TestGetDQ(ConfigurationsTestCase):
@@ -607,9 +725,8 @@ class TestGetPathStructures(ConfigurationsTestCase):
         of interpolated structures.
 
         In ``disp_dict_1``, ``ΔQ(struct1, disp_dict_1[delQ_d])`` should equal
-        ``|d| * ΔQ(struct1, struct2)``, and in ``disp_dict_2``,
-        ``ΔQ(struct2, disp_dict_2[delQ_d])`` should equal
-        ``|d| * ΔQ(struct1, struct2)``.
+        ``|d| * ΔQ(struct1, struct2)``, and in ``disp_dict_2``, ``ΔQ(struct2,
+        disp_dict_2[delQ_d])`` should equal ``|d| * ΔQ(struct1, struct2)``.
         """
         displacements = [-0.5, 0.0, 0.5, 1.0]
         result = get_path_structures(

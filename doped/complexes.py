@@ -328,7 +328,8 @@ def are_equivalent_molecules(molecule_1: Molecule, molecule_2: Molecule, tol: fl
 
     Returns:
         bool:
-            ``True`` if the two |Molecule| objects are equivalent, ``False`` otherwise.
+            ``True`` if the two |Molecule| objects are equivalent, ``False``
+            otherwise.
     """
     return _cached_equivalent_molecules(molecule_1, molecule_2, tol)
 
@@ -1089,12 +1090,12 @@ def _get_min_dist_between_equiv_complexes(
             Separate host |Structure| for ``complex_2``, if the two sites are
             potentially defined in different (but equivalent) host frames --
             e.g. differently-oriented/-defined cells, primitive vs supercell
-            definitions, or differently oxi-state-decorated hosts. Each site
-            is then folded via its own host into a shared canonical primitive
-            cell (from ``get_primitive_structure``) for comparison, returning
+            definitions, or differently oxi-state-decorated hosts. Each site is
+            then folded via its own host into a shared canonical primitive cell
+            (from ``get_primitive_structure``) for comparison, returning
             ``np.inf`` if the two hosts do not correspond to matching primitive
-            structures. If ``None`` (default), taken from ``complex_2`` if it is a
-            |Defect|/|DefectEntry| object, otherwise assumed to match
+            structures. If ``None`` (default), taken from ``complex_2`` if it
+            is a |Defect|/|DefectEntry| object, otherwise assumed to match
             ``structure``.
         strip_oxi_states (bool | None):
             Whether to strip oxidation states from the host structure(s)
@@ -1387,8 +1388,8 @@ def _unwrap_and_transform_to_prim(
             Symmetry precision for computing the primitive structure, if not
             provided. (Default: 0.01)
         image_cells (list[np.ndarray] | np.ndarray | None):
-            Provide a list of cells (np.ndarray[int]) for a specified unwrapping,
-            to skip automatic unwrapping.
+            Provide a list of cells (np.ndarray[int]) for a specified
+            unwrapping, to skip automatic unwrapping.
         **sm_kwargs:
             Additional keyword arguments for the supercell-to-primitive
             transformation (``get_transformation_from_s2_to_s1``, i.e.
@@ -1437,14 +1438,15 @@ def _get_complex_orbit_in_prim(
     ``_get_complex_orbit_fcs_in_prim`` to match by arbitrary labels instead.
 
     The orbit is deterministically sorted (independent of the input
-    configuration and constituent ordering), such that ``orbit[0]`` is a consistent
-    representative of the orbit, returned if any element of the orbit were input.
-    The point group (Schoenflies symbol) is that of the complex (i.e. of its
-    stabiliser).
+    configuration and constituent ordering), such that ``orbit[0]`` is a
+    consistent representative of the orbit, returned if any element of the
+    orbit were input. The point group (Schoenflies symbol) is that of the
+    complex (i.e. of its stabiliser).
 
     Args:
         point_defects (list[PeriodicSite]):
-            Constituent point defects of the complex, defined in primitive frame.
+            Constituent point defects of the complex, defined in primitive
+            frame.
         primitive (|Structure|):
             Primitive host structure.
         quotient_ops (list[SymmOp] | None):
@@ -1506,8 +1508,8 @@ def _get_complex_orbit_fcs_in_prim(
     Get the orbit and point group of a defect complex, given its constituent
     fractional coordinates and a primitive structure; the coordinate-only core
     of ``_get_complex_orbit_in_prim`` (see there for details). Note output is
-    not sorted as labels may be arbitrary: use ``_get_complex_orbit_in_prim`` if a
-    deterministic order is required.
+    not sorted as labels may be arbitrary: use ``_get_complex_orbit_in_prim``
+    if a deterministic order is required.
 
     Args:
         point_fcs (np.ndarray):
@@ -1695,9 +1697,9 @@ def _sort_complex_orbit(
     complex on input is maintained, and the complex sort order is independent
     of the order of these point defects.
 
-    The sorting order is based on the point defects, but is not the same order as
-    _sort_defects, and is intended only to give a deterministic output order of
-    symmetry-equivalent complexes.
+    The sorting order is based on the point defects, but is not the same order
+    as _sort_defects, and is intended only to give a deterministic output order
+    of symmetry-equivalent complexes.
 
     Args:
         orbit (list[list[PeriodicSite]]):
@@ -1706,8 +1708,7 @@ def _sort_complex_orbit(
             unit cell, and given relative to primitive cell).
         prec (int):
             Number of decimal places to which fractional coordinates are
-            rounded for sort keys.
-            (Default: 5)
+            rounded for sort keys. Default: 5.
         labels (Sequence[Hashable] | None):
             Labels of the constituent point defects, used in the sort keys.
             If ``None`` (default), the constituent species are used.
@@ -1751,8 +1752,7 @@ def _complex_config_sort_key(
             constituent point defects.
         prec (int):
             Number of decimal places to which the centroid-relative
-            fractional coordinates are rounded.
-            (Default: 5)
+            fractional coordinates are rounded. Default: 5.
 
     Returns:
         tuple: Sort key for the defect complex configuration.
@@ -1790,7 +1790,8 @@ def _complex_config_key(
         prec (int):
             Number of decimal places to which the centroid and
             centroid-relative fractional coordinates are rounded (should be
-            finer than the fractional equivalent of the matching distance tolerance). (Default: 5)
+            finer than the fractional equivalent of the matching distance
+            tolerance). Default: 5.
 
     Returns:
         tuple: Hashable key for the defect complex configuration.
@@ -1919,9 +1920,9 @@ def get_defect_complex_name(
 
     This name is not necessarily unique, and may be shared by distinct
     inequivalent complexes. The name is invariant under permutation of the
-    constituents, the choice of symmetry-equivalent configuration of the complex,
-    and lattice translation. Tie-breaking for ordering the constituent point defects
-    is by ``_defect_sort_key`` then by fractional coordinates.
+    constituents, the choice of symmetry-equivalent configuration of the
+    complex, and lattice translation. Tie-breaking for ordering the constituent
+    point defects is by ``_defect_sort_key`` then by fractional coordinates.
 
     All orderings of the constituents are enumerated, which is factorial in
     the number of constituents, but negligible at realistic complex sizes
@@ -2181,10 +2182,10 @@ def get_complex_clusters(
 
     Constituents are drawn from ``defects`` in any combination, so e.g.
     ``[v_Cd, v_Te]`` with ``size = 2`` gives all divacancies, and with
-    ``size = (2, 3)`` all di- and tri-vacancies. With ``allow_repeats = False``,
-    complexes with an exact composition can be specified, e.g.
-    ``[v_Cd, v_Cd, Cd_i, Cd_Te]`` with ``size = 4`` will only give clusters
-    with this exact composition of point defects.
+    ``size = (2, 3)`` all di- and tri-vacancies. With
+    ``allow_repeats = False``, complexes with an exact composition can be
+    specified, e.g. ``[v_Cd, v_Cd, Cd_i, Cd_Te]`` with ``size = 4`` will only
+    give clusters with this exact composition of point defects.
 
     For an alternative method of defect complex generation, see
     ``get_complex_chains``.
@@ -2198,12 +2199,12 @@ def get_complex_clusters(
             constituents. A name may be listed more than once, giving the
             number of times that point defect can appear in a cluster when
             ``allow_repeats`` is ``False`` (e.g. ``["v_Cd", "v_Cd", "Cd_i"]``
-            with ``size=3, allow_repeats=False`` gives only
-            ``v_Cd+v_Cd+Cd_i`` type complexes). An entry may itself be a
-            group of names, which then count as one constituent between
-            them; e.g. ``["v_Cd", ["Cd_i", "Te_i"]]`` to permit a single Cd interstitial of any
-            type in the cluster. Note groups are assumed disjoint or identical,
-            partially overlapping groups are not supported.
+            with ``size=3, allow_repeats=False`` gives only ``v_Cd+v_Cd+Cd_i``
+            type complexes). An entry may itself be a group of names, which
+            then count as one constituent between them; e.g.
+            ``["v_Cd", ["Cd_i", "Te_i"]]`` to permit a single Cd interstitial
+            of any type in the cluster. Note groups are assumed disjoint or
+            identical, partially overlapping groups are not supported.
         size (int | tuple[int, int]):
             Number of constituent point defects in the generated clusters,
             or a ``(min, max)`` range. (Default: 2)
@@ -2359,7 +2360,8 @@ def _complex_from_orbit_coords(
         point_group (str):
             Schoenflies point group symbol of the complex.
         **doped_kwargs:
-            Additional keyword arguments for the |DefectComplex| initialisation.
+            Additional keyword arguments for the |DefectComplex|
+            initialisation.
 
     Returns:
         tuple[DefectComplex, list[str]]:
@@ -2422,7 +2424,8 @@ def _sorted_defect_complex(
         point_group (str | None):
             Schoenflies point group symbol of the complex.
         **doped_kwargs:
-            Additional keyword arguments for the |DefectComplex| initialisation.
+            Additional keyword arguments for the |DefectComplex|
+            initialisation.
 
     Returns:
         tuple[DefectComplex, list[int]]:
@@ -2486,7 +2489,8 @@ def _get_candidate_site_graph(
         max_dist (float):
             Maximum neighbour distance (in Å).
         dist_tol (float):
-            Distance tolerance (in Å) just used for matching sites. (Default: 0.01)
+            Distance tolerance (in Å) just used for matching sites. (Default:
+            0.01)
 
     Returns:
         tuple[np.ndarray, list[list[int]], list[tuple[np.ndarray, ...]]]:

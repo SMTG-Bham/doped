@@ -27,7 +27,6 @@ from matplotlib.ticker import AutoMinorLocator
 from matplotlib.tri import Triangulation
 from monty.json import MontyDecoder, MSONable
 from monty.serialization import dumpfn, loadfn
-from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester, MPRestError
 from numpy.typing import NDArray
 from pymatgen.analysis.chempot_diagram import ChemicalPotentialDiagram
 from pymatgen.analysis.phase_diagram import PDEntry, PhaseDiagram
@@ -79,6 +78,9 @@ from doped.vasp import (
     default_relax_set,
     singlepoint_incar_settings,
 )
+
+if TYPE_CHECKING:  # ``mp_api`` is slow to import, so is only imported in the functions which use it
+    from mp_api.client.mprester import MPRester
 
 # globally ignore:
 _ignore_pmg_warnings()
@@ -143,7 +145,7 @@ supplied ``kwargs`` take precedence over these.
 
 def _attach_summary_data_to_entries(
     entries: list[ComputedEntry],
-    mpr: MPRester,
+    mpr: "MPRester",
     summary_data: Iterable[str] = MPRESTER_SUMMARY_DATA,
 ) -> None:
     """
@@ -178,7 +180,7 @@ def _get_magnetic_ordering(magmoms: Iterable[float | None]) -> str:
     return ("NM", "FM", "AFM/FiM")[len(signs)]
 
 
-def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: MPRester) -> None:
+def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: "MPRester") -> None:
     r"""
     Attach magnetic data of Materials Project (MP) r2SCAN calculations to their
     ``entries``, in-place.
@@ -564,6 +566,8 @@ def get_entries_in_chemsys(
     """
     kwargs = {**default_get_entries_kwargs, **kwargs}  # User-supplied kwargs win over the defaults
 
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
+
     with MPRester(api_key) as mpr:  # get all entries in the chemical system:
         MP_full_pd_entries = mpr.get_entries_in_chemsys(elements=chemsys, **kwargs)
         _sanitise_entry_data_keys(MP_full_pd_entries)  # Element keys in mixed thermo doc entry data
@@ -642,6 +646,9 @@ def get_entries(
             List of |ComputedStructureEntry| objects for the input chemical
             system.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester
+
     # default the thermo type to match ``get_entries_in_chemsys()`` handling; unlike
     # ``MPRester.get_entries_in_chemsys`` (currently); plain ``MPRester.get_entries`` applies no
     # ``thermo_types`` default, and so would otherwise return multiple (inconsistent) thermo types:
@@ -687,6 +694,9 @@ def _check_MP_API_key(api_key: str | None = None) -> str | None:
         str | None:
             The Materials Project (MP) API key, if valid.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import MPRester, MPRestError
+
     try:
         with MPRester(api_key) as mpr:
             mpr.get_entry_by_material_id("mp-1")  # check if API key is valid
@@ -761,6 +771,8 @@ def get_MP_summary_dicts(
         summary_search_kwargs["material_ids"] = [entry.data["material_id"] for entry in entries]
     elif chemsys is not None:  # convert to ``MPRester.summary.search`` chemsys format:
         summary_search_kwargs["chemsys"] = _get_all_chemsyses(chemsys)
+
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
 
     with MPRester(api_key) as mpr:  # ``SummaryDoc`` -> JSON-safe dict via ``model_dump(mode="json")``
         MP_doc_dicts = {
@@ -1339,9 +1351,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
         the MP default since ``mp-api`` 0.46.5), where the MP mixing scheme
         gives one corrected energy per material on a single mixed phase diagram
         (hull). Other thermo types (e.g. GGA/GGA+U-only or r2SCAN-only data)
-        can be queried by passing e.g.
-        ``additional_criteria={"thermo_types": ["GGA_GGA+U"]}`` via
-        ``**kwargs``.
+        can be queried by passing e.g. ``additional_criteria={"thermo_types":
+        ["GGA_GGA+U"]}`` via ``**kwargs``.
 
         Often ``energy_above_hull`` can be lowered (e.g. to ``0``) to reduce
         the number of calculations while retaining good accuracy relative to
@@ -1382,13 +1393,12 @@ class CompetingPhases(_EntriesMixin, MSONable):
         Args:
             composition (str, |Composition|, |Structure|):
                 Composition of the host material (e.g. ``'LiFePO4'``, or
-                ``Composition('LiFePO4')``, or
-                ``Composition({"Li":1, "Fe":1, "P":1, "O":4})``).
-                Alternatively a ``pymatgen`` |Structure| object for the
-                host material can be supplied (recommended), in which case
-                the primitive structure (retaining any magnetic ordering, if
-                ``magmom`` site properties are present) will be used as the
-                only host composition phase, reducing the number of
+                ``Composition('LiFePO4')``, or ``Composition({"Li":1, "Fe":1,
+                "P":1, "O":4})``). Alternatively a ``pymatgen`` |Structure|
+                object for the host material can be supplied (recommended), in
+                which case the primitive structure (retaining any magnetic
+                ordering, if ``magmom`` site properties are present) will be
+                used as the only host composition phase, reducing the number of
                 calculations.
             energy_above_hull (float):
                 Maximum energy above hull (in eV/atom) of Materials Project
@@ -1473,14 +1483,14 @@ class CompetingPhases(_EntriesMixin, MSONable):
             **kwargs:
                 Additional keyword arguments to pass to the Materials Project
                 API ``get_entries_in_chemsys()`` query used to pull competing
-                phase entries -- e.g.
-                ``additional_criteria={"thermo_types": ["GGA_GGA+U"]}`` to
-                query only GGA/GGA+U data, rather than the default mixed
-                GGA/GGA+U/r2SCAN phase diagrams (``"GGA_GGA+U_R2SCAN"``).
-                Under the mixed default, any further ``additional_criteria``
-                (e.g. ``{"is_stable": True}``) are applied by ``mp-api`` as a
-                post-hoc filter on the (common energy scale) chemical system
-                entries (see :func:`get_entries_in_chemsys`).
+                phase entries -- e.g. ``additional_criteria={"thermo_types":
+                ["GGA_GGA+U"]}`` to query only GGA/GGA+U data, rather than the
+                default mixed GGA/GGA+U/r2SCAN phase diagrams
+                (``"GGA_GGA+U_R2SCAN"``). Under the mixed default, any further
+                ``additional_criteria`` (e.g. ``{"is_stable": True}``) are
+                applied by ``mp-api`` as a post-hoc filter on the (common
+                energy scale) chemical system entries (see
+                :func:`get_entries_in_chemsys`).
 
         Key Attributes:
             entries (list[|ComputedEntry|]):
@@ -1603,6 +1613,9 @@ class CompetingPhases(_EntriesMixin, MSONable):
             if set(entry.composition.elements) <= intrinsic_el_set
             and entry.data.get("energy_above_hull", 0) <= self.energy_above_hull
         ]
+        # ``mp_api`` can be slow to import; only imported if used:
+        from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA
+
         # record the effective ``mp-api`` thermo-type criteria (for reference/serialisation). Copies avoid
         # mutating the caller's dict or aliasing the ``mp-api`` module-level list:
         self._get_entries_kwargs["additional_criteria"] = {
@@ -1997,11 +2010,11 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 just results in each k-points choice between ``min`` and
                 ``max`` being included.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``. Note that
-                any non-numerical or non-``True``/``False`` flags need to be
-                input as strings with quotation marks. See
-                |ConvergenceSet.yaml| for the default settings.
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |ConvergenceSet.yaml| for the default
+                settings.
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2145,11 +2158,11 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 just results in each k-points choice between ``min`` and
                 ``max`` being included.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``. Note that
-                any non-numerical or non-``True``/``False`` flags need to be
-                input as strings with quotation marks. See
-                |ConvergenceSet.yaml| for the default settings.
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |ConvergenceSet.yaml| for the default
+                settings.
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2256,13 +2269,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 material individually based on convergence testing to minimise
                 cost.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-                Note that any non-numerical or non-``True``/``False`` flags
-                need to be input as strings with quotation marks.
-                See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-                ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-                and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+                default settings. ``KSPACING`` (if set) is used in place of
+                ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the
+                Γ-only molecules).
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2400,13 +2413,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 material individually based on convergence testing to minimise
                 cost.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-                Note that any non-numerical or non-``True``/``False`` flags
-                need to be input as strings with quotation marks.
-                See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-                ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-                and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+                default settings. ``KSPACING`` (if set) is used in place of
+                ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the
+                Γ-only molecules).
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2568,13 +2581,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 31. The ``vasp_ncl`` executable is required to run ``VASP`` SOC
                 calculations.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-                Note that any non-numerical or non-``True``/``False`` flags
-                need to be input as strings with quotation marks.
-                See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-                ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-                and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+                default settings. ``KSPACING`` (if set) is used in place of
+                ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the
+                Γ-only molecules).
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2745,13 +2758,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 31. The ``vasp_ncl`` executable is required to run ``VASP`` SOC
                 calculations.
             user_incar_settings (dict):
-                Override the default INCAR settings e.g.
-                ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-                Note that any non-numerical or non-``True``/``False`` flags
-                need to be input as strings with quotation marks.
-                See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-                ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-                and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+                Override the default INCAR settings e.g. ``{"EDIFF": 1e-5,
+                "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
+                non-``True``/``False`` flags need to be input as strings with
+                quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+                default settings. ``KSPACING`` (if set) is used in place of
+                ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the
+                Γ-only molecules).
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3092,8 +3105,8 @@ class ChemicalPotentialGrid(MSONable):
                 format of ``chempots["limits_wrt_el_refs"]`` from the ``doped``
                 ``chempots`` dict) where the keys are the limit names (e.g.
                 "Cd-CdTe", "Cd-rich" etc) and the values are dictionaries of a
-                single chemical potential limit in the format:
-                ``{element symbol: chemical potential}``.
+                single chemical potential limit in the format: ``{element
+                symbol: chemical potential}``.
 
                 If ``chempots`` in the ``doped`` format is supplied, then the
                 chemical potentials `with respect to the elemental reference
@@ -3123,9 +3136,9 @@ class ChemicalPotentialGrid(MSONable):
 
         Args:
             vertices (pd.DataFrame):
-                A ``DataFrame`` of the chemical potential limits (i.e. vertices).
-                The columns should be the chemical potentials of the elements,
-                and the rows should be the limits.
+                A ``DataFrame`` of the chemical potential limits (i.e.
+                vertices). The columns should be the chemical potentials of the
+                elements, and the rows should be the limits.
 
         Returns:
             ChemicalPotentialGrid:
@@ -3879,8 +3892,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         Args:
             composition (str, |Composition|):
                 Composition of the host material (e.g. ``'LiFePO4'``, or
-                ``Composition('LiFePO4')``, or
-                ``Composition({"Li":1, "Fe":1, "P":1, "O":4})``).
+                ``Composition('LiFePO4')``, or ``Composition({"Li":1, "Fe":1,
+                "P":1, "O":4})``).
             entries (PathLike, list[PathLike], list[|ComputedEntry|], list[|ComputedStructureEntry|]):
                 Either a path to the base folder containing the VASP outputs
                 (e.g. ``"CompetingPhases"``; default), which is searched
@@ -3943,11 +3956,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 The bulk (host) composition.
             chempots (dict):
                 Dictionary of the chemical potential limits for the host
-                material, in the ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``). This can be
-                directly used with the |DefectThermodynamics| plotting &
-                analysis methods, and saved to file with ``dumpfn`` from
-                ``monty.serialization``.
+                material, in the ``doped`` format (i.e. ``{"limits": [{'limit':
+                [chempot_dict]}], ...}``). This can be directly used with the
+                |DefectThermodynamics| plotting & analysis methods, and saved
+                to file with ``dumpfn`` from ``monty.serialization``.
             chempots_df (DataFrame):
                 ``DataFrame`` of the chemical potential limits for the host.
             intrinsic_chempots (dict):

@@ -3420,15 +3420,14 @@ Se_i_Td          [+4,+3,+2,+1,0,-1,-2]  [0.500,0.500,0.500]  4b"""
         """
         Test generating defects in a mixed-valence system.
 
-        ``BVAnalyzer()`` still actually gets the oxidation states wrong
-        here (should be ``{"Sn4+":1, "Sn2+":4, "O2-":6}``), but it gets
-        Sn3+ and Sn2+, but at least it's closer, and the point of this
-        test is to check the ``doped`` functions at least behave as
-        expected with mixed valence systems). Note that for determining
-        inequivalent sites for defect generation, oxidation states are not
-        considered (as implemented in ``pymatgen-analysis-defects``), but the
-        charge states will reflect the assigned oxidation states for the
-        corresponding sites.
+        ``BVAnalyzer()`` still actually gets the oxidation states wrong here
+        (should be ``{"Sn4+":1, "Sn2+":4, "O2-":6}``), but it gets Sn3+ and
+        Sn2+, but at least it's closer, and the point of this test is to check
+        the ``doped`` functions at least behave as expected with mixed valence
+        systems). Note that for determining inequivalent sites for defect
+        generation, oxidation states are not considered (as implemented in
+        ``pymatgen-analysis-defects``), but the charge states will reflect the
+        assigned oxidation states for the corresponding sites.
         """
         # it's a low-symmetry system so don't bother auto-generating supercell, this functionality is
         # sufficiently tested:
@@ -3741,8 +3740,8 @@ Se_i_Td          [+4,+3,+2,+1,0,-1,-2]  [0.500,0.500,0.500]  4b"""
 
         Previously gave a rotated supercell (but same lattice definition, just
         rotated octahedra) due to falsely mis-matched integer transformation
-        matrices (and using ``find_mapping`` rather than ``find_all_mappings``),
-        but now fixed.
+        matrices (and using ``find_mapping`` rather than
+        ``find_all_mappings``), but now fixed.
         """
         defect_gen, _output = self._generate_and_test_no_warnings(
             self.cspbcl3_supercell, generate_supercell=False
@@ -3812,8 +3811,9 @@ Se_i_Td          [+4,+3,+2,+1,0,-1,-2]  [0.500,0.500,0.500]  4b"""
         e.g. odd case is CoH12(BrO3)2 where ``SpacegroupAnalyzer``
         initialisation and symmetry dataset output proceeds without error, but
         then ``sga._get_symmetry()`` (used in various methods such as
-        ``sga.get_primitive_standard_structure()``) fails with the same ``symprec``.
-        Code in ``doped.utils.symmetry.get_sga`` now catches and handles this.
+        ``sga.get_primitive_standard_structure()``) fails with the same
+        ``symprec``. Code in ``doped.utils.symmetry.get_sga`` now catches and
+        handles this.
         """
         with warnings.catch_warnings(record=True) as w:
             warnings.resetwarnings()
@@ -3841,11 +3841,12 @@ Se_i_Td          [+4,+3,+2,+1,0,-1,-2]  [0.500,0.500,0.500]  4b"""
         Test defect generation in an odd structure where the minimum
         interatomic distance is very large (15 Å here).
 
-        Originally this failed due to code in ``get_neighbour_distances_and_symbols``
-        assuming interatomic distances < 5 Å. Fixed when this issue was flagged when
-        generating defects for all structures in the Materials Project in
-        https://arxiv.org/abs/2412.19330; then accidentally reverted... Now fixed
-        again and tested.
+        Originally this failed due to code in
+        ``get_neighbour_distances_and_symbols`` assuming interatomic distances
+        < 5 Å. Fixed when this issue was flagged when generating defects for
+        all structures in the Materials Project in
+        https://arxiv.org/abs/2412.19330; then accidentally reverted... Now
+        fixed again and tested.
         """
         spaced_struct = Structure(lattice=np.eye(3) * 15, species=["Sb"], coords=[[0, 0, 0]])
 

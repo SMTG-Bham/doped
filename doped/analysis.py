@@ -19,7 +19,6 @@ import numpy as np
 from emmet.core.mpid import AlphaID
 from monty.json import MontyDecoder
 from monty.serialization import dumpfn
-from mp_api.client import MPRester, MPRestError
 from pymatgen.analysis.defects.corrections.freysoldt import (
     _get_dielectric_tensor,
     get_spherically_averaged_dielectric,
@@ -50,6 +49,7 @@ from doped.utils import (
     get_mp_context,
     pool_manager,
 )
+from doped.utils.configurations import orient_defect_supercell_like_bulk
 from doped.utils.efficiency import StructureMatcher_scan_stol, _parse_site_species_str
 from doped.utils.parsing import (
     _CALC_OUTPUT_MASK,
@@ -77,6 +77,7 @@ from doped.utils.parsing import (
     get_matching_site,
     get_point_defect_types_and_site_indices,
     get_procar,
+    get_transformed_planar_averages,
     get_vasprun,
     spin_degeneracy_from_vasprun,
     total_charge_from_vasprun,
@@ -177,7 +178,8 @@ def defect_site_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -252,7 +254,8 @@ def defect_sites_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -692,7 +695,8 @@ def defect_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     If ``return_all_info`` is set to true, then also returns:
 
@@ -787,12 +791,11 @@ def defect_from_structures(
             determined for the complex as a whole (see
             ``_guess_initial_complex_structure``).
         all_point_info (list[tuple]):
-            Per-constituent information, as a list of
-            ``(defect, defect_site, defect_site_in_bulk, defect_site_index,
-            bulk_site_index, guessed_initial_defect_structure,
-            unrelaxed_defect_structure)`` tuples for each constituent point
-            defect (as for a single point defect), ordered as
-            ``defect.defects``.
+            Per-constituent information, as a list of ``(defect, defect_site,
+            defect_site_in_bulk, defect_site_index, bulk_site_index,
+            guessed_initial_defect_structure, unrelaxed_defect_structure)``
+            tuples for each constituent point defect (as for a single point
+            defect), ordered as ``defect.defects``.
     """
     if _parameter_order_warn:
         _warn_parameter_order("defect_from_structures")  # TODO: Remove in doped v4.1
@@ -905,7 +908,8 @@ def defect_and_info_from_structures(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -1338,7 +1342,7 @@ class DefectsParser:
                 Default is current directory.
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constant (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If not provided, charge corrections cannot be
@@ -1667,10 +1671,9 @@ class DefectsParser:
             tuple:
                 ``(parsed_defect_entry, defect_folder, warning_info)``, where
                 ``warning_info`` is a ``dict`` keyed by the individual raw
-                warning-message strings, mapping to
-                ``(category, filename, lineno)`` so that categories/line
-                numbers can be restored when warnings are re-emitted at the end
-                of parsing.
+                warning-message strings, mapping to ``(category, filename,
+                lineno)`` so that categories/line numbers can be restored when
+                warnings are re-emitted at the end of parsing.
         """
         with warnings.catch_warnings(record=True) as captured_warnings:
             parsed_defect_entry = self._parse_single_defect(defect_folder)
@@ -1728,27 +1731,26 @@ class DefectsParser:
                 ``limits`` argument.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``. If manually
-                specifying chemical potentials this way, you can set the
-                ``el_refs`` option with the (QM/DFT) reference energies of the
-                elemental phases in order to show the formal (relative)
-                chemical potentials above the formation energy plot, in which
-                case it is the formal chemical potentials (i.e. relative to the
-                elemental references) that should be given here, otherwise the
-                absolute (QM/DFT) chemical potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the (QM/DFT)
+                reference energies of the elemental phases in order to show the
+                formal (relative) chemical potentials above the formation
+                energy plot, in which case it is the formal chemical potentials
+                (i.e. relative to the elemental references) that should be
+                given here, otherwise the absolute (QM/DFT) chemical potentials
+                should be given.
 
                 If ``None`` (default), sets all chemical potentials to zero.
                 Chemical potentials can also be supplied later in each analysis
                 function. (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided in format generated by
-                ``doped`` (see tutorials).
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is provided
+                in format generated by ``doped`` (see tutorials).
 
                 If ``None`` (default), sets all elemental reference energies to
                 zero. Reference energies can also be supplied later in each
@@ -2045,8 +2047,8 @@ def _format_and_raise_parsing_warnings(
         per_defect_warnings (list):
             List of ``(defect_folder, defect_path, warning_info)`` tuples, one
             per parsed defect, where ``warning_info`` is a ``dict`` keyed by
-            raw warning-message strings mapping to
-            ``(category, filename, lineno)``.
+            raw warning-message strings mapping to ``(category, filename,
+            lineno)``.
         bulk_path (str):
             Path to the bulk calculation directory (just for formatted error /
             warning messages). Default is ``"bulk"``.
@@ -2432,8 +2434,10 @@ def _handle_charge_correction_errors(
                 f"You may want to check the accuracy of the corrections by plotting the site potential "
                 f"differences (using `defect_entry.get_{long_name.lower()}_correction()` with "
                 f"`plot=True`). Large errors are often due to unstable or shallow defect charge states "
-                f"(which can't be accurately modelled with the supercell approach). If these errors are "
-                f"not acceptable, you may need to use a larger supercell for more accurate energies."
+                f"(which can't be accurately modelled with the supercell approach). Note that these "
+                f"estimated errors are lower bounds, from the sampling noise in the potential alignment. "
+                f"If these errors are not acceptable, you may need to use a larger supercell for more "
+                f"accurate energies."
             )
 
     # check if same type of charge correction was used in each case or not:
@@ -2794,7 +2798,7 @@ class DefectParser:
                 expedite parsing). Default is ``None``.
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constant (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If not provided, charge corrections cannot be
@@ -2914,6 +2918,21 @@ class DefectParser:
 
         # parse structural info and Defect object:
         defect_supercell = defect_vr.final_structure.copy()
+        if (oriented := orient_defect_supercell_like_bulk(defect_supercell, bulk_supercell)) is not None:
+            defect_supercell, matrix, translation = oriented  # mismatching supercell definitions
+            defect_vr.final_structure = defect_supercell.copy()  # used for all structure info below
+            calculation_metadata["defect_supercell_transformation"] = {
+                "matrix": matrix.tolist(),
+                "translation": translation.tolist(),
+            }
+            warnings.warn(
+                "The defect supercell does not match the cell definition (lattice vectors and/or atomic "
+                "basis) of the bulk supercell, but is equivalent by a rotation and/or translation, and "
+                "so has been re-oriented to match the bulk supercell for parsing. The defect supercell "
+                "and site coordinates of the parsed `DefectEntry` thus differ from those of the defect "
+                "calculation outputs, by the transformation in "
+                "`DefectEntry.calculation_metadata['defect_supercell_transformation']`."
+            )
         (
             defect,
             defect_site,
@@ -3143,7 +3162,15 @@ class DefectParser:
                 dir_type="defect",
             )
         defect_locpot = get_locpot(defect_locpot_path)
-        defect_locpot_dict = {str(k): defect_locpot.get_average_along_axis(k) for k in [0, 1, 2]}
+        transformation = self.defect_entry.calculation_metadata.get("defect_supercell_transformation")
+        if transformation:  # defect supercell was re-oriented to match the bulk, so transform LOCPOT too:
+            defect_locpot_dict = get_transformed_planar_averages(
+                defect_locpot.data["total"],
+                **transformation,
+                lengths=[len(bulk_locpot_dict[k]) for k in sorted(bulk_locpot_dict, key=int)],
+            )
+        else:
+            defect_locpot_dict = {str(k): defect_locpot.get_average_along_axis(k) for k in [0, 1, 2]}
 
         self.defect_entry.calculation_metadata.update(
             {
@@ -3377,6 +3404,8 @@ class DefectParser:
         api_key = api_key or self.kwargs.get("api_key", None)
 
         if use_MP and mpid is None:
+            from mp_api.client import MPRester  # ``mp_api`` can be slow to import; only imported if used
+
             try:  # material docs (one per material ID, with structure) for the bulk formula:
                 with MPRester(api_key=api_key) as mpr:
                     mp_docs = mpr.materials.search(
@@ -3419,6 +3448,8 @@ class DefectParser:
                 mpid = None
 
         if mpid is not None:
+            from mp_api.client import MPRester, MPRestError  # ``mp_api`` can be slow to import
+
             print(f"Using mp-id for bulk band structure: {mpid}.")
             try:
                 with MPRester(api_key=api_key) as mpr:

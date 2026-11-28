@@ -198,8 +198,8 @@ def get_complex_min_image_distance(
 
     This is the defect complex analogue of ``get_min_image_distance`` (to which
     it reduces for a single constituent). Note that, unlike the point defect
-    minimum image distance, it depends on the size and orientation of the complex
-    within the lattice.
+    minimum image distance, it depends on the size and orientation of the
+    complex within the lattice.
 
     Args:
         defect_complex (|DefectComplex| | |DefectEntry| | Sequence[|PeriodicSite|] | np.ndarray):
@@ -211,19 +211,19 @@ def get_complex_min_image_distance(
             ``(3, 3)`` lattice matrix. Optional if ``defect_complex`` carries
             its own cell (i.e. not an array), which this will override.
         coords_are_cartesian (bool):
-            Whether coordinates given, if as an array, are Cartesian rather than
-            fractional. (Default: True)
+            Whether coordinates given, if as an array, are Cartesian rather
+            than fractional. (Default: True)
         unwrap (bool):
-            If only sites or coordinates are provided, whether to unwrap the complex
-            before computing the distance. Ignored for |DefectComplex| and
-            |DefectEntry| inputs, whose sites are already unwrapped for
+            If only sites or coordinates are provided, whether to unwrap the
+            complex before computing the distance. Ignored for |DefectComplex|
+            and |DefectEntry| inputs, whose sites are already unwrapped for
             instances constructed by ``doped``. (Default: True)
         all_configurations (bool):
             Whether to return the largest complex minimum image distance over
-            all symmetry-equivalent configurations  of the complex in the cell,
+            all symmetry-equivalent configurations of the complex in the cell,
             rather than that of the given configuration alone. Requires a
-            |DefectComplex| or |DefectEntry| input, from which the configurations
-            can be determined. (Default: False)
+            |DefectComplex| or |DefectEntry| input, from which the
+            configurations can be determined. (Default: False)
 
     Returns:
         float: Complex minimum image distance, in Å.
@@ -377,9 +377,9 @@ def _get_complex_ws_radius(
     Measured from the complex centroid by default, but from any given ``point``
     of the cell if provided.
 
-    Note that the complex WS cell is a union of Voronoi cells so is not necessarily
-    convex, and so this is not necessarily equal to the perpendicular distance to
-    some bisecting plane.
+    Note that the complex WS cell is a union of Voronoi cells so is not
+    necessarily convex, and so this is not necessarily equal to the
+    perpendicular distance to some bisecting plane.
 
     Args:
         matrix (np.ndarray): Lattice matrix.
@@ -499,6 +499,11 @@ def _get_unwrapped_complex_frac_coords(
     if n_sites < 2:
         return list(frac_coords)
 
+    # unwrap the sites in a canonical order (sorted by their coordinates in the unit cell), so that the
+    # result (including the choice between equidistant periodic images) does not depend on the input order:
+    order = np.lexsort((np.round(frac_coords, 6) % 1).T[::-1])
+    frac_coords = frac_coords[order]
+
     # u_ij is the shortest vector from constituent i to any periodic image of constituent j (the 'minimum
     # image' of j, with u_ij in the Wigner-Seitz cell). The complex minimum image distance (CMID) is the
     # shortest distance from any constituent to a constituent of a neighbouring periodic copy of the
@@ -585,7 +590,7 @@ def _get_unwrapped_complex_frac_coords(
                     translations[grp] += shifts[index]
                 reduced = np.all(translations - translations[:, None] == w, axis=-1) & intersite
 
-    unwrapped_fc = list(frac_coords + translations)
+    unwrapped_fc = list((frac_coords + translations)[np.argsort(order)])  # back in the input order
     if not reduced[intersite].all():  # no unambiguous unwrapping exists
         cmid = min(  # use ``initial`` as may have no (un)reduced pairs; e.g. exact Wigner-Seitz cell ties
             d_min,
@@ -996,7 +1001,7 @@ def _get_candidate_P_arrays(
     # any P in valid_P that are all negative, flip the sign of the matrix:
     valid_P[np.all(valid_P <= 0, axis=(1, 2))] *= -1
 
-    # optimised matmul
+    # optimised matmul:
     cell_matrices = np.einsum("nik,kj->nij", valid_P, norm_cell, optimize=True)
 
     lengths_angles = _vectorized_lengths_and_angles_from_matrices(cell_matrices)
@@ -1026,9 +1031,9 @@ def _get_hnf_P_arrays(target_size: int) -> np.ndarray:
 
     where u is defined mod b, v and w mod c.
 
-    Note n ~ O(target_size^2) so memory usage might be large for big target_size.
-    Would hit 1GB around target_size = 4000. May need to split this array and
-    process in chunks TODO?
+    Note n ~ O(target_size^2) so memory usage might be large for big
+    target_size. Would hit 1GB around target_size = 4000. May need to split
+    this array and process in chunks TODO?
 
     Args:
         target_size (int): Target supercell size (in number of unit cells).
@@ -1208,8 +1213,8 @@ def _complex_P_arrays(
         orbit_groups (Sequence[Sequence[Sequence[np.ndarray]]]):
             For each group, the complexes to satisfy and their configurations.
             Nested as groups of complexes in the same structure but different
-            supercell -> inequivalent complexes sharing a supercell -> symmetry-
-            equivalent configurations of a single complex.
+            supercell -> inequivalent complexes sharing a supercell ->
+            symmetry-equivalent configurations of a single complex.
         min_dists (Sequence[float]):
             Complex minimum image distance to reach (in Å) for each group; the
             requirement, or with ``maximise`` an initial lower bound.
@@ -1783,14 +1788,13 @@ def _get_min_image_distances_from_matrices(matrices: np.ndarray) -> np.ndarray:
     Get the minimum image distances for a batch of lattice matrices at once,
     with fully vectorised ``numpy`` enumeration.
 
-    Exact equivalent of
-    ``_get_min_image_distance_from_matrix(..., normalised=True)`` for each
-    matrix (but orders of magnitude faster than looping over ``pymatgen``'s
-    ``get_points_in_sphere``): all lattice vectors within the max possible min
-    image distance (``2^(1/6)`` for unit volume) are enumerated, using the
-    standard reciprocal-lattice bounding box to determine the required integer
-    coefficient ranges, and grouping matrices by required range for batched
-    computation.
+    Exact equivalent of ``_get_min_image_distance_from_matrix(...,
+    normalised=True)`` for each matrix (but orders of magnitude faster than
+    looping over ``pymatgen``'s ``get_points_in_sphere``): all lattice vectors
+    within the max possible min image distance (``2^(1/6)`` for unit volume)
+    are enumerated, using the standard reciprocal-lattice bounding box to
+    determine the required integer coefficient ranges, and grouping matrices by
+    required range for batched computation.
 
     Args:
         matrices (np.ndarray):
@@ -1990,7 +1994,8 @@ def get_pmg_cubic_supercell_dict(struct: Structure, uc_range: tuple = (1, 200)) 
 
     Returns:
         dict:
-        ``{Number of Unit Cells: {"P": transformation matrix, "min_dist": minimum image distance}}``
+            ``{Number of Unit Cells: {"P": transformation matrix, "min_dist":
+            minimum image distance}}``
     """
     pmg_supercell_dict = {}
     prim_min_dist = get_min_image_distance(struct)

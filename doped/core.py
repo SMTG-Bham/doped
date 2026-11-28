@@ -198,10 +198,10 @@ class DefectEntry(thermo.DefectEntry):
                 List of ``pymatgen`` |PeriodicSite| objects of
                 symmetry-equivalent defect sites in the defect supercell.
             defect_supercell_sites:
-                For defect complexes, the ``pymatgen`` |PeriodicSite|
-                objects of the constituent point defects in the defect
-                supercell (ordered as ``DefectComplex.defects``). ``None`` for
-                point defects, for which ``defect_supercell_site`` is used instead:
+                For defect complexes, the ``pymatgen`` |PeriodicSite| objects
+                of the constituent point defects in the defect supercell
+                (ordered as ``DefectComplex.defects``). ``None`` for point
+                defects, for which ``defect_supercell_site`` is used instead:
                 the complex centroid is given by ``defect_supercell_site`` and
                 ``sc_defect_frac_coords``.
             equivalent_supercell_complexes:
@@ -350,8 +350,9 @@ class DefectEntry(thermo.DefectEntry):
                 f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
                 f"which can't be accurately modelled with the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies."
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies."
             )
 
         return correction_output
@@ -413,7 +414,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken
@@ -424,10 +425,10 @@ class DefectEntry(thermo.DefectEntry):
                 Path to the output VASP ``LOCPOT`` file from the defect
                 supercell calculation, or the corresponding ``pymatgen``
                 ``Locpot`` object, or a dictionary of the planar-averaged
-                potential in the form:
-                ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
-                If ``None``, will try to use ``defect_locpot`` from the
-                ``defect_entry`` ``calculation_metadata`` if available.
+                potential in the form: ``{i: Locpot.get_average_along_axis(i)
+                for i in [0,1,2]}``. If ``None``, will try to use
+                ``defect_locpot`` from the ``defect_entry``
+                ``calculation_metadata`` if available.
             bulk_locpot:
                 Path to the output VASP ``LOCPOT`` file from the bulk supercell
                 calculation, or the corresponding ``pymatgen`` ``Locpot``
@@ -556,8 +557,8 @@ class DefectEntry(thermo.DefectEntry):
         ``defect_region_radius`` works perfectly well. However, for certain
         materials at small/intermediate supercell sizes, you may want to adjust
         this (and/or ``excluded_indices``) to ensure the best sampling of the
-        plateau region away from the defect position -- ``doped`` should throw a
-        warning in these cases (about the correction error being above the
+        plateau region away from the defect position -- ``doped`` should throw
+        a warning in these cases (about the correction error being above the
         default tolerance (25 meV)). For example, with layered materials, the
         defect charge is often localised to one layer, so we may want to adjust
         ``defect_region_radius`` and/or ``excluded_indices`` to ensure that
@@ -595,7 +596,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken
@@ -935,16 +936,16 @@ class DefectEntry(thermo.DefectEntry):
                 |DefectEntry| (default behaviour when parsing, with data in
                 ``defect_entry.calculation_metadata["eigenvalue_data"]``),
                 and/or if ``bulk_vr`` was parsed with
-                ``parse_projected_eigen = True``.
-                Either a path to the ``VASP`` ``PROCAR(.gz)`` output file (with
-                ``LORBIT > 10`` in the ``INCAR``) or a ``pymatgen`` |Procar|
-                object, for the reference bulk supercell calculation. If
-                ``None`` (default), tries to load from a ``PROCAR(.gz)`` file
-                at ``self.calculation_metadata["bulk_path"]``.
-                Either a path to the ``VASP`` ``PROCAR(.gz)`` output file (with
-                ``LORBIT > 10`` in the ``INCAR``) or a ``pymatgen`` |Procar|
-                object, for the defect supercell calculation. If ``None``
-                (default), tries to load from a ``PROCAR(.gz)`` file at
+                ``parse_projected_eigen = True``. Either a path to the ``VASP``
+                ``PROCAR(.gz)`` output file (with ``LORBIT > 10`` in the
+                ``INCAR``) or a ``pymatgen`` |Procar| object, for the reference
+                bulk supercell calculation. If ``None`` (default), tries to
+                load from a ``PROCAR(.gz)`` file at
+                ``self.calculation_metadata["bulk_path"]``. Either a path to
+                the ``VASP`` ``PROCAR(.gz)`` output file (with ``LORBIT > 10``
+                in the ``INCAR``) or a ``pymatgen`` |Procar| object, for the
+                defect supercell calculation. If ``None`` (default), tries to
+                load from a ``PROCAR(.gz)`` file at
                 ``self.calculation_metadata["defect_path"]``.
             force_reparse (bool):
                 Whether to force re-parsing of the eigenvalue data, even if
@@ -1104,14 +1105,13 @@ class DefectEntry(thermo.DefectEntry):
                 limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the (QM/DFT) reference energies
-                of the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (QM/DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the (QM/DFT)
+                reference energies of the elemental phases, in which case it is
+                the formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (QM/DFT) chemical potentials should be given.
 
                 If ``None`` (default), sets all chemical potentials to zero.
                 (Default: None)
@@ -1132,13 +1132,12 @@ class DefectEntry(thermo.DefectEntry):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
-                (Default: None)
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials). (Default: None)
             vbm (float):
                 VBM eigenvalue to use as Fermi level reference point for
                 calculating formation energy. If ``None`` (default), will use
@@ -1412,14 +1411,13 @@ class DefectEntry(thermo.DefectEntry):
                 potential limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 If ``None`` (default), sets all chemical potentials to 0
                 (inaccurate formation energies and concentrations!).
@@ -1440,13 +1438,12 @@ class DefectEntry(thermo.DefectEntry):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
-                (Default: None)
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials). (Default: None)
             vbm (float):
                 VBM eigenvalue to use as Fermi level reference point for
                 calculating the formation energy. If ``None`` (default), will
@@ -1491,21 +1488,20 @@ class DefectEntry(thermo.DefectEntry):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site as the defect of
-                interest. Otherwise, uses the standard dilute limit
-                approximation. Note that when used with
-                ``DefectEntry.equilibrium_concentration()`` here, only this
-                defect itself is considered in the sum over ``i`` in the
-                denominator (as it has no knowledge of other defect
-                concentrations), but if used with
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site as the defect of interest.
+                Otherwise, uses the standard dilute limit approximation. Note
+                that when used with ``DefectEntry.equilibrium_concentration()``
+                here, only this defect itself is considered in the sum over
+                ``i`` in the denominator (as it has no knowledge of other
+                defect concentrations), but if used with
                 ``DefectThermodynamics.get_equilibrium_concentrations()`` or
                 ``DefectThermodynamics.get_fermi_level_and_concentrations()``
                 (recommended) then all defects in the system occupying the same
-                lattice site are considered.
-                If set to ``None`` (primarily intended for internal usage), the
-                standard dilute limit is used without capping the defect
-                concentration at the bulk site concentration.
+                lattice site are considered. If set to ``None`` (primarily
+                intended for internal usage), the standard dilute limit is used
+                without capping the defect concentration at the bulk site
+                concentration.
             **kwargs:
                 Additional keyword arguments to pass to
                 ``_parse_and_set_symmetries_and_degeneracies``, such as
@@ -1972,8 +1968,8 @@ def guess_and_set_struct_oxi_states(structure: Structure, try_without_max_sites:
             probability guessing.
 
     Returns:
-        Structure: The structure with oxidation states guessed and set, or ``False``
-        if oxidation states could not be guessed.
+        Structure: The structure with oxidation states guessed and set, or
+        ``False`` if oxidation states could not be guessed.
     """
     if structure_with_oxi := _guess_and_set_struct_oxi_states(structure):
         return structure_with_oxi
@@ -2560,8 +2556,8 @@ class Defect(core.Defect):
                 primitive or conventional cell). Supercells up to
                 ``1 + ideal_threshold`` times larger (rounded up) are trialled,
                 and will instead be returned if they yield an ideal
-                transformation matrix (if ``sc_mat`` is ``None``).
-                (Default = 0.1; i.e. 10% larger than the minimum size)
+                transformation matrix (if ``sc_mat`` is ``None``). (Default =
+                0.1; i.e. 10% larger than the minimum size)
             min_length (float):
                 Same as ``min_image_distance`` (kept for compatibility).
 
@@ -3253,12 +3249,12 @@ class DefectComplex(core.DefectComplex, Defect):
 
         Args:
             defects (list[Defect]):
-                List of constituent point defect objects (sharing the same
-                host ``structure``), with (unwrapped) sites defining the
-                complex geometry. Constituents should generally be consistent as
+                List of constituent point defect objects (sharing the same host
+                ``structure``), with (unwrapped) sites defining the complex
+                geometry. Constituents should generally be consistent as
                 `standalone` point defect objects, except that ``site`` may lie
-                outside the unit cell. Note that direct initialisation of
-                a |DefectComplex| will take these |Defect| instances directly,
+                outside the unit cell. Note that direct initialisation of a
+                |DefectComplex| will take these |Defect| instances directly,
                 instead of copying them.
             oxi_state (float, int or str):
                 The oxidation state of the defect complex. If not specified,
@@ -3279,8 +3275,8 @@ class DefectComplex(core.DefectComplex, Defect):
                 The Schoenflies point group symbol of the defect complex (i.e.
                 of its stabiliser). Optional; ``None`` if not determined.
             map_to_unit_cell (bool):
-                Whether to transform the defect complex site, as well as
-                the constituent point defect sites, to the unit cell, by an integer
+                Whether to transform the defect complex site, as well as the
+                constituent point defect sites, to the unit cell, by an integer
                 lattice vector.
             **doped_kwargs:
                 Additional keyword arguments to define doped-specific
@@ -3428,9 +3424,10 @@ class DefectComplex(core.DefectComplex, Defect):
         the complex in ``self.structure``.
 
         Uses ``self.equivalent_complexes`` if already set, otherwise computes
-        the equivalent complexes with ``get_all_equiv_complexes`` (which folds to the
-        primitive cell, generates the orbit, and unfolds it back into
-        ``self.structure``), and stores the orbit as ``self.equivalent_complexes``.
+        the equivalent complexes with ``get_all_equiv_complexes`` (which folds
+        to the primitive cell, generates the orbit, and unfolds it back into
+        ``self.structure``), and stores the orbit as
+        ``self.equivalent_complexes``.
 
         Args:
             symprec (float):
@@ -3785,8 +3782,9 @@ class DefectComplex(core.DefectComplex, Defect):
         Generate the defect structure for the defect complex.
 
         Not yet implemented for ``DefectComplex`` objects. Note - the input
-        cell Defect.structure (eg primitive) may be too small for the complex - then
-        a supercell will have to be generated? Should we do minimal supercell? But risk
-        non-symmomorphic elements appearing in defect_structure - probably not an issue?
+        cell Defect.structure (eg primitive) may be too small for the complex -
+        then a supercell will have to be generated? Should we do minimal
+        supercell? But risk non-symmomorphic elements appearing in
+        defect_structure - probably not an issue?
         """
         raise NotImplementedError("Structure generation for defect complexes is not yet implemented.")

@@ -486,6 +486,15 @@ def get_defect_name_from_entry(
     )
 
 
+def _name_wout_charge_state(name: str) -> str:
+    """
+    Strip the charge state from a ``doped`` defect name, if present: this is
+    the last _ split if the final substring is +int or -int.
+    """
+    charge = name.rsplit("_", 1)[-1]
+    return name.rsplit("_", 1)[0] if "_" in name and charge.lstrip("+-").isdigit() else name
+
+
 def _get_neutral_defect_entry(
     defect,
     supercell_matrix,
@@ -597,15 +606,6 @@ def _get_neutral_defect_entry(
         ) = _BilbaoCS_conv_cell_vector_mapping
 
     return neutral_defect_entry
-
-
-def _name_wout_charge_state(name: str) -> str:
-    """
-    Strip the charge state from a ``doped`` defect name, if present: this is
-    the last _ split if the final substring is +int or -int.
-    """
-    charge = name.rsplit("_", 1)[-1]
-    return name.rsplit("_", 1)[0] if "_" in name and charge.lstrip("+-").isdigit() else name
 
 
 def _match_defect_names(name: str, available: Iterable[str], label: str = "Defect") -> list[str]:
@@ -865,7 +865,8 @@ def _letter_suffixes() -> Iterator[str]:
 
     Note this differs from the scheme in ``name_defect_entries``, which goes
     ``"z"`` -> ``"aa"`` -> ``"aaa"`` (ie repeated letters only): here a full
-    lexicographic sequence is used for sorting and due to the frequency of collisions.
+    lexicographic sequence is used for sorting and due to the frequency of
+    collisions.
     """
     for length in count(1):
         for letters in product(ascii_lowercase, repeat=length):
@@ -879,9 +880,9 @@ def _disambiguate_names(
     Append ``_a``, ``_b``, ... suffixes to make ``new_names`` unique, both
     among themselves and against ``existing_names``.
 
-    Used for defect complexes, whose names are necessarily not unique. Any existing
-    holder of a unique name in ``existing_names`` that is now shared is appended
-    with ``"_a"``, instead of remaining bare.
+    Used for defect complexes, whose names are necessarily not unique. Any
+    existing holder of a unique name in ``existing_names`` that is now shared
+    is appended with ``"_a"``, instead of remaining bare.
 
     Args:
         new_names (Sequence[str]):
@@ -1236,8 +1237,8 @@ def _get_most_probable_splits(constituent_probabilities: Sequence[dict[int, floa
 
     Args:
         constituent_probabilities (Sequence[dict[int, float]]):
-            Charge states and corresponding probabilities
-            (``{charge state: probability}``) of each constituent.
+            Charge states and corresponding probabilities (``{charge state:
+            probability}``) of each constituent.
 
     Returns:
         dict[int, tuple]:
@@ -1286,7 +1287,8 @@ def _guess_complex_charge_states(
             |DefectComplex| object to guess the charge states of.
         probability_threshold (float):
             Probability threshold for including charge states, applied both to
-            the constituents and to the combined probabilities. (Default: 0.0075)
+            the constituents and to the combined probabilities. (Default:
+            0.0075)
 
     Returns:
         tuple[list[int], list[dict]]:
@@ -1637,8 +1639,8 @@ def get_ideal_supercell_matrix(
             ideal supercell matrix (i.e. a diagonal expansion of the primitive
             or conventional cell). Supercells up to ``1 + ideal_threshold``
             times larger (rounded up) are trialled, and will instead be
-            returned if they yield an ideal transformation matrix.
-            (Default = 0.1; i.e. 10% larger than the minimum size)
+            returned if they yield an ideal transformation matrix. (Default =
+            0.1; i.e. 10% larger than the minimum size)
         verbose (bool):
             Whether to print out extra information about the supercell search.
             (Default = False)
@@ -1762,11 +1764,12 @@ def get_ideal_complex_supercell_matrix(
     which may not be good candidates for a complex defect.
 
     Sizes are preferred which give a diagonal expansion of the
-    primitive/conventional cell, then which give the largest minimum image distance,
-    then which are smallest.
+    primitive/conventional cell, then which give the largest minimum image
+    distance, then which are smallest.
 
     Args:
-        structure (|Structure|): Unit cell structure to generate a supercell of.
+        structure (|Structure|):
+            Unit cell structure to generate a supercell of.
         cart_coords (np.ndarray):
             ``(n, 3)`` array of Cartesian coordinates of the constituent
             point defect sites of the complex, unwrapped.
@@ -2043,8 +2046,8 @@ class DefectsGenerator(MSONable):
                   (where ``{defect}_elements`` is a list of element symbol
                   strings). Setting ``{defect}_elements`` to an empty list will
                   skip defect generation for that defect type entirely.
-                - ``{defect}_charge_states`` to specify the charge states to use
-                  for all defects of that type (as a list of integers).
+                - ``{defect}_charge_states`` to specify the charge states to
+                  use for all defects of that type (as a list of integers).
                 - ``neutral_only`` to only generate neutral charge states;
                   recommended for metallic systems, where charged defect
                   supercells are not meaningful (any added charge just being
@@ -2709,12 +2712,13 @@ class DefectsGenerator(MSONable):
         position in the chain can be specified, as well as the maximum and
         minimum separation between consecutive point defects in the chain.
 
-        ``chain`` can set both the length of the chains and the point defects allowed
-        at each position along them, so e.g. ``[["v_Cd"], ["Cd_i"], ["v_Cd"]]``
-        gives split vacancies (vacancy-interstitial-vacancy complexes), or
-        ``[["v_Cd", "v_Te"], ["v_Cd", "v_Te"]]`` gives all possible divacancies.
-        Alternatively, a single list of names allows chains composed of these defects
-        in any order, with ``chain_length`` setting the length.
+        ``chain`` can set both the length of the chains and the point defects
+        allowed at each position along them, so e.g. ``[["v_Cd"], ["Cd_i"],
+        ["v_Cd"]]`` gives split vacancies (vacancy-interstitial-vacancy
+        complexes), or ``[["v_Cd", "v_Te"], ["v_Cd", "v_Te"]]`` gives all
+        possible divacancies. Alternatively, a single list of names allows
+        chains composed of these defects in any order, with ``chain_length``
+        setting the length.
 
         For an alternative method of defect complex generation, see
         ``generate_complex_clusters``.
@@ -2725,14 +2729,15 @@ class DefectsGenerator(MSONable):
                 ``self.defect_entries``, with or without their charge states)
                 to use as candidate constituents of the generated chains.
                 Partial names match all defects of which they are a subset (as
-                in ``add_charge_states`` etc.), so e.g. ``"Cd_i"`` matches every
-                generated Cd interstitial site. If ``None`` (default), all
-                generated point defects are used.
+                in ``add_charge_states`` etc.), so e.g. ``"Cd_i"`` matches
+                every generated Cd interstitial site. If ``None`` (default),
+                all generated point defects are used.
 
                 May also be given as one iterable of names `per position` along
                 the chain, which then sets both the chain length (overriding
-                ``chain_length``) and the constituents allowed at each position;
-                e.g. ``[["v_Cd"], ["Cd_i"], ["v_Cd"]]`` for a split vacancy.
+                ``chain_length``) and the constituents allowed at each
+                position; e.g. ``[["v_Cd"], ["Cd_i"], ["v_Cd"]]`` for a split
+                vacancy.
             chain_length (int):
                 Number of constituent point defects in the generated chains.
                 Ignored if ``defects`` is given per position. (Default: 2)
@@ -2802,10 +2807,10 @@ class DefectsGenerator(MSONable):
 
         Constituents are drawn from ``defects`` in any combination, so e.g.
         ``[v_Cd, v_Te]`` with ``size = 2`` gives all divacancies, and with
-        ``size = (2, 3)`` all di- and tri-vacancies. With ``allow_repeats = False``,
-        complexes with an exact composition can be specified, e.g.
-        ``[v_Cd, v_Cd, Cd_i, Cd_Te]`` with ``size = 4`` will only give clusters
-        with this exact composition of point defects.
+        ``size = (2, 3)`` all di- and tri-vacancies. With
+        ``allow_repeats = False``, complexes with an exact composition can be
+        specified, e.g. ``[v_Cd, v_Cd, Cd_i, Cd_Te]`` with ``size = 4`` will
+        only give clusters with this exact composition of point defects.
 
         For an alternative method of defect complex generation, see
         ``generate_complex_chains``.
@@ -2816,20 +2821,21 @@ class DefectsGenerator(MSONable):
                 ``self.defect_entries``, with or without their charge states)
                 to use as candidate constituents of the generated clusters.
                 Partial names match all defects of which they are a subset (as
-                in ``add_charge_states`` etc.), so e.g. ``"Cd_i"`` matches every
-                generated Cd interstitial site. If ``None`` (default), all
-                generated point defects are used.
+                in ``add_charge_states`` etc.), so e.g. ``"Cd_i"`` matches
+                every generated Cd interstitial site. If ``None`` (default),
+                all generated point defects are used.
 
                 A name may be given more than once, setting the number of times
-                that point defect may appear in a cluster when ``allow_repeats``
-                is ``False``; e.g. ``["v_Cd", "v_Cd", "Cd_i"]`` with
-                ``cluster_size=3, allow_repeats=False`` gives only
-                ``v_Cd-v_Cd-Cd_i`` type complexes. An entry may itself be a
-                group of names, which then count as one constituent between
-                them; e.g. ``["v_Cd", ["Cd_i", "Te_i"]]`` to permit a single
-                Cd interstitial OR Te interstitial in the cluster. Note groups
-                are assumed disjoint or identical, partially overlapping
-                groups are not supported.
+                that point defect may appear in a cluster when
+                ``allow_repeats`` is ``False``; e.g.
+                ``["v_Cd", "v_Cd", "Cd_i"]`` with ``cluster_size=3,
+                allow_repeats=False`` gives only ``v_Cd-v_Cd-Cd_i`` type
+                complexes. An entry may itself be a group of names, which then
+                count as one constituent between them; e.g.
+                ``["v_Cd", ["Cd_i", "Te_i"]]`` to permit a single Cd
+                interstitial OR Te interstitial in the cluster. Note groups are
+                assumed disjoint or identical, partially overlapping groups are
+                not supported.
             cluster_size (int | tuple[int, int]):
                 Number of constituent point defects in the generated
                 clusters, or a ``(min, max)`` range thereof. (Default: 2)
@@ -2843,7 +2849,8 @@ class DefectsGenerator(MSONable):
             allow_repeats (bool):
                 Whether the same point defect may appear more than once in a
                 cluster. If ``False``, the multiplicity of each constituent is
-                set by how many times it is named in ``defects``. (Default: True)
+                set by how many times it is named in ``defects``. (Default:
+                True)
             symprec (float):
                 Symmetry precision to use for identifying and pruning
                 symmetry-equivalent complexes. If ``None`` (default), uses
@@ -3844,9 +3851,9 @@ def _defect_sort_key(defect: Defect, element_list: list[str], include_frac_coord
             the host composition.
         include_frac_coords (bool):
             If ``True``, the fractional coordinates of the defect site (and of
-            each constituent, for a complex) are appended to the key, for stronger
-            discrimination - for a complex, the invariant terms
-            above do not always distinguish inequivalent complexes, while these
+            each constituent, for a complex) are appended to the key, for
+            stronger discrimination - for a complex, the invariant terms above
+            do not always distinguish inequivalent complexes, while these
             coordinates always do.
 
             Note that these coordinates are not symmetry invariant, so if the
@@ -3915,16 +3922,17 @@ def _sort_defects(
     periodic group (main groups 1, 2, 13-18 first, then TMs), then by atomic
     number, then according to ``symmetry._frac_coords_sort_func``.
 
-    Defect complexes sort after all point defects, then by number of constituents,
-    then by their constituent point defects (except coords), then by interdefect
-    separations, then by constituent conventional cell fractional coords.
+    Defect complexes sort after all point defects, then by number of
+    constituents, then by their constituent point defects (except coords), then
+    by interdefect separations, then by constituent conventional cell
+    fractional coords.
 
     If ``include_frac_coords`` is used, raw fractional coordinates are included
     to fully discriminate between defects - however note these are not symmetry
-    invariant. Conventional cell fractional coords (symmetry invariant) are
-    not available parsing side, and do not distinguish fully between different
-    inequivalent complexes, so this is required for a fully deterministic ordering
-    of complex constituents, for example.
+    invariant. Conventional cell fractional coords (symmetry invariant) are not
+    available parsing side, and do not distinguish fully between different
+    inequivalent complexes, so this is required for a fully deterministic
+    ordering of complex constituents, for example.
     """
     if element_list is None:
         element_list = _get_element_list(defects_dict)
@@ -4098,8 +4106,8 @@ def get_interstitial_sites(
       (highest symmetry, then furthest from host atoms) site they match.
     - From each group, pick the site with the highest symmetry and furthest
       distance from the host atoms, if its ``min_dist`` is no more than
-      no more than ``symm_pref_dist_factor`` (0.85 by default) times the largest
-      possible ``min_dist`` (distanceto the host atoms).
+      ``symm_pref_dist_factor`` (0.85 by default) times the largest possible
+      ``min_dist`` (distance to the host atoms).
     - If ``include_bond_centres`` is ``True``, add bond-centre sites (see
       ``get_bond_centre_sites``), excluding any within ``min_dist`` of host
       atoms or coinciding with the sites above (i.e. within the distance

@@ -110,6 +110,63 @@ def get_locpot(locpot_path: PathLike):
     return locpot
 
 
+def get_transformed_planar_averages(
+    data: np.ndarray, matrix: ArrayLike, translation: ArrayLike, lengths: Iterable[int]
+) -> dict[str, np.ndarray]:
+    """
+    Get the planar averages of volumetric (grid) ``data`` along each lattice
+    vector of a transformed (re-oriented) cell definition.
+
+    The transformation is that for which the fractional coordinates in the new
+    cell are ``frac_coords @ matrix + translation`` (as returned by
+    ``orient_defect_supercell_like_bulk``). The planar average along axis ``i``
+    of the new cell is a periodic 1D function, whose Fourier component of
+    frequency ``h`` (an integer; the number of oscillations along that axis) is
+    the Fourier coefficient of ``data`` at the reciprocal grid point
+    ``h * matrix[:, i]``, with a phase factor from ``translation``. The planar
+    averages are thus computed here from the FFT of ``data`` along these lines
+    of reciprocal grid points, which is exact (band-limited interpolation) for
+    any such transformation, including those where the new lattice vectors are
+    not just permutations of the original ones (e.g. 120° rotations in
+    hexagonal cells), or where the translation is not commensurate with the
+    grid.
+
+    Args:
+        data (np.ndarray):
+            Volumetric data on the (3D) grid of the original cell (e.g.
+            ``Locpot.data["total"]``).
+        matrix (ArrayLike):
+            Integer (3x3) transformation matrix.
+        translation (ArrayLike):
+            Fractional translation vector (in the new cell).
+        lengths (Iterable[int]):
+            Number of grid points for the planar average along each axis of
+            the new cell.
+
+    Returns:
+        dict[str, np.ndarray]:
+            Planar averages along each axis of the new cell, in the format of
+            the ``bulk_locpot_dict``/``defect_locpot_dict`` entries in
+            ``DefectEntry.calculation_metadata`` (keys ``"0"``, ``"1"``,
+            ``"2"``).
+    """
+    coefficients = np.fft.fftn(data) / data.size
+    shape, matrix, translation = np.array(data.shape), np.rint(matrix).astype(int), np.asarray(translation)
+    planar_averages = {}
+    for i, length in enumerate(lengths):
+        h_max = min(shape[j] // (2 * abs(matrix[j, i])) for j in range(3) if matrix[j, i])  # band limit
+        h = np.arange(-h_max, h_max + 1)  # frequencies of the planar average along this axis
+        grid_idxs = h[:, None] * matrix[:, i][None, :]  # (H, 3); line in reciprocal grid of original cell
+        # terms at the Nyquist frequency are split equally between the +/- indices:
+        weights = np.where((2 * np.abs(grid_idxs) == shape).any(axis=1), 0.5, 1.0)
+        phases = np.exp(-2j * np.pi * h * translation[i])
+        line = weights * phases * coefficients[tuple((grid_idxs % shape).T)]
+        frac_grid = np.arange(length) / length
+        planar_averages[str(i)] = (line * np.exp(2j * np.pi * frac_grid[:, None] * h)).sum(axis=1).real
+
+    return planar_averages
+
+
 def _get_outcar_path(outcar_path: PathLike, raise_error=True):
     outcar_path = str(outcar_path)  # convert to string if Path object
     try:
@@ -400,10 +457,10 @@ def _determine_subfolder(
             Top-level folder names to consider. If ``None`` (default),
             considers all top-level folder names.
         subfolder_priority (list[str]):
-            Priority order for subfolder names.  Defaults to
-            ``_SUBFOLDER_PRIORITY``
-            (``["vasp_ncl", "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``)
-            where folder names are compared case-insensitively.
+            Priority order for subfolder names. Defaults to
+            ``_SUBFOLDER_PRIORITY`` (``["vasp_ncl", "singlepoint", "final",
+            "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``) where folder
+            names are compared case-insensitively.
 
     Returns:
         str:
@@ -436,10 +493,10 @@ def _find_calc_outputs(
         output_path (PathLike):
             Root directory to search.
         subfolder (PathLike | None):
-            Explicit subfolder name (e.g. ``"vasp_std"``).  If
-            ``None``, auto-detected using ``_SUBFOLDER_PRIORITY``
-            (``["vasp_ncl", "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``)
-            where folder names are compared case-insensitively.
+            Explicit subfolder name (e.g. ``"vasp_std"``). If ``None``,
+            auto-detected using ``_SUBFOLDER_PRIORITY`` (``["vasp_ncl",
+            "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std",
+            "vasp_gam"]``) where folder names are compared case-insensitively.
 
     Returns:
         tuple[pd.DataFrame, list[str], str]:
@@ -639,7 +696,8 @@ def get_defect_site_indices(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -793,17 +851,12 @@ def get_defect_site_indices(
     # Note: This function checks (and warns, if necessary) for large mismatches between defect and bulk
     # supercells, where a common case is a symmetry-equivalent bulk supercell but with a different
     # basis/definition for the atomic positions (discussion:
-    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells )
-    # In theory, we could use orient_s2_like_s1 with allow_subset to shift the defect cell to match the
-    # (different definition) bulk cell, tracking the site matches, and accounting for the site matches
-    # properly with the charge corrections. But, beyond being a lot of work to allow the unnecessary (and
-    # usually easily fixed) case of mismatching supercells, which can also lead to other issues, it would
-    # require different definitions of 'defect supercell sites' (e.g. for a vacancy with a mismatching
-    # supercell definition, the supercell site should be the exact atom site in the bulk supercell, but
-    # this is now entirely different from the defect supercell). Also, the choice of matching orientation
-    # for the bulk supercell (and thus defect site) can become arbitrary in these situations, where there
-    # are many possible defect cell translations etc which match the bulk cell... Also difficulties with
-    # handling this for finite-size corrections.
+    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells ).
+    # Such supercells are re-oriented to match upon parsing (``orient_defect_supercell_like_bulk``, in
+    # ``DefectParser.from_paths``; with the electrostatic potential data for finite-size corrections
+    # treated accordingly), so this warning should only be seen there for supercells which could not be
+    # matched in this way. Note that the matching orientation (and thus defect site) is typically one of
+    # many equivalent choices in such cases.
 
     return missing_bulk_site_indices, additional_defect_site_indices
 
@@ -833,7 +886,8 @@ def get_point_defect_types_and_site_indices(
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -868,11 +922,11 @@ def get_point_defect_types_and_site_indices(
 
     Returns:
         list[tuple[str, int | None, int | None]]:
-            The point defects found, as
-            ``(defect_type, bulk_site_index, defect_site_index)`` tuples, where
-            ``defect_type`` is ``"vacancy"``, ``"substitution"`` or
-            ``"interstitial"``, and the bulk / defect site index is ``None``
-            for interstitials / vacancies respectively.
+            The point defects found, as ``(defect_type, bulk_site_index,
+            defect_site_index)`` tuples, where ``defect_type`` is
+            ``"vacancy"``, ``"substitution"`` or ``"interstitial"``, and the
+            bulk / defect site index is ``None`` for interstitials / vacancies
+            respectively.
     """
     missing_idxs, additional_idxs = get_defect_site_indices(
         defect_supercell,
@@ -1093,10 +1147,11 @@ def _get_interstitials_fc_via_prim(
     bulk_supercell: Structure, symprec: float = 0.01, **interstitial_gen_kwargs
 ) -> np.ndarray:
     """
-    Temporary wrapper for get_interstitial_sites - tries to fold to primitive and get
-    interstitial sites there then transform back, like get_all_equiv_sites, for
-    efficiency. Because full get_interstitial_sites is used now in parsing on
-    supercells, unlike in generation (only on primitive).
+    Temporary wrapper for get_interstitial_sites - tries to fold to primitive
+    and get interstitial sites there then transform back, like
+    get_all_equiv_sites, for efficiency. Because full get_interstitial_sites is
+    used now in parsing on supercells, unlike in generation (only on
+    primitive).
 
     Returns:
         np.ndarray:
@@ -1340,8 +1395,8 @@ def _create_unrelaxed_complex_structure(
         bulk_supercell (Structure):
             The bulk structure.
         point_defects (list[tuple[str, int | None, int | None]]):
-            List of tuples of (point defect type, bulk site index, defect
-            site index), eg as returned by get_point_defect_types_and_site_indices.
+            List of tuples of (point defect type, bulk site index, defect site
+            index), eg as returned by get_point_defect_types_and_site_indices.
         defect_coords (list[bool]):
             Whether to use the fractional coordinates of the defect site in the
             defect structure, or the bulk structure. Irrelevant for vacancies.
@@ -1706,10 +1761,8 @@ def _get_site_mapping_from_coords_and_indices(
             if lattice is None
             else np.sqrt(pbc_shortest_vectors(lattice, subset_coords, superset_coords, return_d2=True)[1])
         )
-        # summed distances are exactly degenerate for collinear sites (I -> V vs I -> k -> V, with k on the
-        # I-V line; common in unrelaxed structures), so add a tiny concave tie-breaker which favours fewer
-        # displaced sites (squared distances are not degenerate here, but instead favour the chain whenever
-        # the I-k-V angle is obtuse, which we avoid):
+        # summed distances are degenerate for collinear sites (I -> V vs I -> k -> V, with k on the I-V
+        # line; common in unrelaxed structures), so add a tiny concave term to favour fewer moved sites:
         cost = dists**2 if rms else (dists + 1e-6 * np.sqrt(dists))
         site_matches, _ = get_linear_assignment_solution(cost)
         matched_dists = dists[np.arange(len(site_matches)), site_matches]
@@ -2217,12 +2270,12 @@ def _prefix_matchable_incar_values(tag: str) -> tuple[str, ...]:
 def _resolve_incar_str_value(tag: str, val: str | float) -> str:
     """
     Normalise an ``INCAR`` value to a lowercase string, dropping any trailing
-    ``INCAR`` comment (``VASP`` writes these into the ``vasprun.xml`` value,
-    e.g. ``"Accurate  !
+    ``INCAR`` comment and expanding ``VASP`` leading-character abbreviations
+    (e.g. ``PREC = A`` -> ``"accurate"``) where the allowed values for ``tag``
+    make this unambiguous.
 
-    precision level"``) and expanding ``VASP``
-    leading-character abbreviations (e.g. ``PREC = A`` -> ``"accurate"``) where
-    the allowed values for ``tag`` make this unambiguous.
+    ``VASP`` writes trailing ``INCAR`` comments into the ``vasprun.xml`` value;
+    e.g. ``"Accurate  ! precision level"``.
     """
     val_str = next(iter(str(val).split()), "").lower()  # first token; drops any ``INCAR`` comment
     allowed_values = _prefix_matchable_incar_values(tag) if val_str else ()  # "" prefixes everything
@@ -3016,7 +3069,8 @@ def get_dimer_bonds(structure: Structure, rtol: float = 1.05) -> dict[str, list[
     length.
 
     Args:
-        structure (|Structure|): The structure to get the dimer bond lengths for.
+        structure (|Structure|): The structure to get the dimer bond lengths
+            for.
         rtol (float):
             The relative tolerance to use for classifying bonds as dimer bonds,
             where distances < ``rtol * get_dimer_bond_length(elt, elt)`` are
