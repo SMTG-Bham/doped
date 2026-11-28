@@ -5,6 +5,7 @@ calculations.
 
 import contextlib
 import logging
+import math
 import operator
 import re
 import warnings
@@ -942,6 +943,13 @@ def _disambiguate_names(
     return names, renames
 
 
+def _defect_vs_host_charge_probability(charge_state: int, host_charge: int) -> float:
+    if abs(charge_state) <= abs(host_charge):
+        return 1
+
+    return 1 / (2 * (abs(charge_state) - abs(host_charge)))
+
+
 def charge_state_probability(
     charge_state: int,
     defect_el_oxi_state: int,
@@ -1009,12 +1017,6 @@ def charge_state_probability(
     # complexes, but would introduce some complexity... For now, onus is on the user to screen candidate
     # defect complexes appropriately
 
-    def _defect_vs_host_charge(charge_state: int, host_charge: int) -> float:
-        if abs(charge_state) <= abs(host_charge):
-            return 1
-
-        return 1 / (2 * (abs(charge_state) - abs(host_charge)))
-
     charge_state_guessing_log: dict[str, Any] = {
         "input_parameters": {
             "charge_state": int(charge_state),
@@ -1025,9 +1027,11 @@ def charge_state_probability(
         "probability_factors": {
             "oxi_probability": defect_el_oxi_probability,
             "charge_state_magnitude": (1 / abs(charge_state)) ** (2 / 3) if charge_state != 0 else 1,
-            "charge_state_vs_max_host_charge": _defect_vs_host_charge(charge_state, max_host_oxi_magnitude)
+            "charge_state_vs_max_host_charge": _defect_vs_host_charge_probability(
+                charge_state, max_host_oxi_magnitude
+            )
             ** (2 / 3),
-            "oxi_state_vs_max_host_charge": _defect_vs_host_charge(
+            "oxi_state_vs_max_host_charge": _defect_vs_host_charge_probability(
                 defect_el_oxi_state, max_host_oxi_magnitude
             )
             ** (2 / 3),
@@ -1080,7 +1084,7 @@ def get_defect_site_orig_oxi_state(defect: Defect) -> int:
     return 0  # interstitial; no original site occupant; neutral
 
 
-def _get_possible_oxi_states(defect: Defect) -> dict:
+def _get_possible_oxi_states(defect: Defect, include_zero: bool = False) -> dict:
     """
     Get the possible oxidation states and corresponding probabilities for a
     |Defect|.
@@ -1091,36 +1095,65 @@ def _get_possible_oxi_states(defect: Defect) -> dict:
     the vacant site and corresponding probabilities (see
     ``_get_vacancy_oxi_states()``).
 
+    For substitutions of elements which have oxidation state(s) of the same
+    polarity as the site (i.e. anionic on an anion site, or cationic on a
+    cation site), their other oxidation states are disfavoured by a factor of
+    40 (as for vacancy charge states one beyond neutral; ``v_O^-1``); e.g.
+    Si(-IV) (``Si_As^-1``) rather than Si(IV) (``Si_As^+7``) on the As(-III)
+    site in GaAs.
+
     Args:
         defect (|Defect|): A ``doped`` |Defect| object.
+        include_zero (bool):
+            Whether to include the zero oxidation state of the defect element
+            (for substitutions and interstitials). Default is ``False``.
 
     Returns:
         dict:
             A dictionary with possible oxidation states as keys and their
             probabilities as values.
     """
-    if defect.defect_type == core.DefectType.Vacancy:  # throws informative error if invalid oxi_state:
-        return _get_vacancy_oxi_states(get_defect_site_orig_oxi_state(defect))
-    return {
+    site_oxi = get_defect_site_orig_oxi_state(defect)  # throws informative error if invalid oxi_state
+    if defect.defect_type == core.DefectType.Vacancy:
+        return _get_vacancy_oxi_states(site_oxi)
+    symbol = defect.site.specie.symbol
+    non_zero_probabilities = get_oxi_probabilities(symbol)  # (same states with/without zero included)
+    oxi_probabilities = {
         int(k): prob
-        for k, prob in get_oxi_probabilities(defect.site.specie.symbol).items()
-        if prob > 0.001  # at least 0.1% occurrence
+        for k, prob in get_oxi_probabilities(symbol, include_zero=include_zero).items()
+        if non_zero_probabilities.get(k, prob) > 0.001  # at least 0.1% occurrence (of non-zero states)
     }
+    if any(oxi * site_oxi > 0 for oxi in oxi_probabilities):  # has state(s) of the site polarity, so...
+        return {  # ...its other (opposite polarity / zero) states are disfavoured:
+            oxi: prob if oxi * site_oxi > 0 else prob / 40 for oxi, prob in oxi_probabilities.items()
+        }
+    return oxi_probabilities
 
 
 def _get_vacancy_oxi_states(orig_oxi: int) -> dict:
     """
     Get the effective 'oxidation states' and probabilities for a vacant site.
 
-    Vacant site oxidation states between the original site oxidation state
-    (i.e. the neutral vacancy) and zero (i.e. the fully-ionised vacancy) are
-    assigned 100% probability, while those outside this range are assigned
-    Gaussian-decaying probabilities (corresponding to Boltzmann-weighted
-    quadratic energy cost of additional charge; ∝exp(-Δq²)) of ``(1/4)^(Δ²)``
-    (``= exp(-Δ²·ln4)``) where ``Δ`` is the difference to the closest oxidation
-    state in the 100% probability range, +1 if sign-reversed with respect to
-    the original site oxidation state (i.e. effectively anionic on a cation
-    site or vice versa; beyond 'fully-ionised').
+    The vacancy charge state is the vacancy 'oxidation state' minus the
+    original site oxidation state; i.e. the original site oxidation state
+    corresponds to the neutral vacancy, and zero corresponds to the
+    fully-ionised vacancy (e.g. -2, -1 and 0 for ``v_O^0``, ``v_O^+1`` and
+    ``v_O^+2`` in MgO). The probabilities assigned are:
+
+    - From the neutral to the fully-ionised vacancy: increasing linearly from
+      50% to 100% (e.g. 50%, 75% and 100% for ``v_O^0``, ``v_O^+1`` and
+      ``v_O^+2``).
+    - Outside this range: ``(1/40)^(Δ²)`` (``= exp(-Δ²·ln40)``; a Gaussian
+      decay, corresponding to a Boltzmann-weighted quadratic energy cost of the
+      additional charge), where ``Δ`` is the number of charges beyond the
+      range, +1 if beyond the fully-ionised vacancy (where the effective
+      oxidation state has the opposite sign to that of the original site; i.e.
+      effectively anionic on a cation site or vice versa). E.g. 2.5% for
+      ``v_O^-1`` (``Δ = 1``), and 0.00004% for ``v_O^-2`` and ``v_O^+3`` (both
+      ``Δ = 2``).
+
+    For sites with zero oxidation state (e.g. in elemental hosts), the neutral
+    vacancy is thus 100%, with ``Δ`` the magnitude of the vacancy charge state.
 
     Args:
         orig_oxi (int): Oxidation state of the original (now vacant) site.
@@ -1130,12 +1163,15 @@ def _get_vacancy_oxi_states(orig_oxi: int) -> dict:
             A dictionary with possible vacant site oxidation states as keys
             and their probabilities as values.
     """
-    lower, upper = min(orig_oxi, 0), max(orig_oxi, 0)  # 100% probability range of vacant site oxi states
-    # oxi state probability = exp(-Δ²·ln4) = (1/4)^(Δ²); Δ = distance from 100% range, +1 if sign-reversed:
-    return {
-        oxi: 0.25 ** ((max(lower - oxi, oxi - upper, 0) + (oxi * orig_oxi < 0)) ** 2)  # (1/4)^(Δ²)
-        for oxi in range(lower - 10, upper + 11)
-    }
+    lower, upper = min(orig_oxi, 0), max(orig_oxi, 0)  # neutral (orig_oxi) to fully-ionised (0) range
+
+    def probability(oxi: int) -> float:
+        if lower <= oxi <= upper:  # 100% (fully-ionised) to 50% (neutral)
+            return 1 - abs(oxi) / (2 * abs(orig_oxi) or 1)
+        # exp(-Δ²·ln40) = (1/40)^(Δ²); Δ = distance from this range, +1 if sign-reversed:
+        return 0.025 ** ((max(lower - oxi, oxi - upper) + (oxi * orig_oxi < 0)) ** 2)
+
+    return {oxi: probability(oxi) for oxi in range(lower - 10, upper + 11)}
 
 
 def _get_charge_states(
@@ -1193,10 +1229,10 @@ def _guess_complex_charge_states(
                 return_log=True,
             ),
         )
-        # charge state probability is only defined where there is a corresponding common oxi state
-        # of the element, plus the neutral state (and for vacancy charge states, all probabilities
-        # in the range are set to 1). the intermediate states filled in between such charge states
-        # are not included (ie probability 0) here.
+        # charge state probability is only defined where there is a corresponding common oxi state of the
+        # element, plus the neutral state (and for vacancies, all charge states in the neutral to
+        # fully-ionised range). the intermediate states filled in between such charge states are not
+        # included (ie probability 0) here.
         probabilities = {entry["input_parameters"]["charge_state"]: entry["probability"] for entry in log}
         probabilities[0] = 1.0
         total_probability = sum(probabilities.values())  # normalise
@@ -1261,9 +1297,7 @@ def _guess_complex_charge_states(
     return list(range(charge_state_range[0], charge_state_range[1] + 1)), charge_state_guessing_log
 
 
-def _get_constituent_charge_states(
-    defect_complex: DefectComplex, charge_state: int, probability_threshold: float = 0.0075
-) -> list[float] | None:
+def _get_constituent_charge_states(defect_complex: DefectComplex, charge_state: int) -> list[int] | None:
     """
     Get the most probable split of the total charge state of a defect complex
     over its constituent point defects (e.g. for multi-site charge
@@ -1275,68 +1309,91 @@ def _get_constituent_charge_states(
     site for vacancies; as in charge state guessing, see
     ``guess_defect_charge_states``), and the split which maximises the product
     of the constituent probabilities (out of those which sum to
-    ``charge_state``) is returned. Unlike in charge state guessing, the charge
-    state magnitude factors of ``charge_state_probability`` are not included
-    (as these instead reflect the energy penalty of large isolated (total)
-    charge, while the probability of the total charge state is irrelevant here
-    as we are determining the constituent charge state split under the
-    assumption of a fixed stable total charge state), nor are vacancy charge
-    states beyond neutral (e.g. ``v_O^-1``) or those with probabilities below
-    10% of ``probability_threshold``. Equally probable splits (e.g. a hole on
-    either of two equivalent constituents) are averaged, so that equivalent
-    constituents get equal (possibly fractional) charges.
+    ``charge_state``) is returned, with the following differences to charge
+    state guessing during defect generation:
+
+    - The zero oxidation state of the defect element (e.g. ``Mg_i^0``) is
+      included (with its prevalence in the ICSD), and the oxidation state(s) of
+      the element in the host (if present, and not of the opposite polarity to
+      the site) are given a probability of 1.
+    - Of the charge state magnitude factors (see ``charge_state_probability``),
+      only that disfavouring constituent charge states of greater magnitude
+      than the maximum host oxidation state is included, as the others reflect
+      the energy penalty of a large isolated (total) charge, which is fixed
+      here.
+
+    Equally probable splits are ranked by the (lowest) sum of their squared
+    constituent charges (i.e. the least charge separation; e.g.
+    ``Cu_i^+1 + Cu_Cd^0`` rather than ``Cu_i^+2 + Cu_Cd^-1`` for
+    ``(Cu_i-Cu_Cd)^+1`` in CdTe). If still tied, the first is taken (e.g. a
+    hole on one of two equivalent vacancies, or Sn4+ + Sn2+ for a pair of Sn
+    substitutions), unless the tied splits just permute oxidation states of an
+    element which cancel (e.g. Te2-/ Te2+ for the two atoms of a
+    split-interstitial dimer), which are then taken as neutral (zero oxidation
+    state).
 
     Args:
         defect_complex (|DefectComplex|):
             |DefectComplex| to split the charge state of.
         charge_state (int):
             Total charge state of the defect complex.
-        probability_threshold (float):
-            Charge state probability threshold, as for charge state guessing
-            (see ``guess_defect_charge_states``), 10% of which is the minimum
-            probability for the constituent charge states to consider. Default
-            is 0.0075.
 
     Returns:
-        list[float] | None:
+        list[int] | None:
             The charges of the constituents (in the same order as
             ``defect_complex.defects``), or ``None`` if no candidate split of
             the constituent charge states sums to ``charge_state``. Errors are
             raised if the oxidation state probabilities cannot be determined
             (e.g. if oxidation states are not assigned).
     """
-    log_probabilities = []  # {charge state: log(probability)} for each constituent
-    for defect in defect_complex.defects:
-        orig_oxi = get_defect_site_orig_oxi_state(defect)  # checks vacancy oxi state validity first
-        is_vacancy = defect.defect_type == core.DefectType.Vacancy
-        log_probabilities.append(
-            {
-                oxi - orig_oxi: np.log(p)
-                for oxi, p in _get_possible_oxi_states(defect).items()
-                if p > 0.1 * probability_threshold
-                and not (is_vacancy and (oxi - orig_oxi) * orig_oxi > 0)  # vacancy charge beyond neutral
-            }
-        )
-
-    # maximise the (log) probability product over the constituents, one at a time (as for the convolution
-    # in ``_guess_complex_charge_states``), with {total charge: (max log probability, number of maximising
-    # splits, sum of their constituent charges)}:
-    best: dict[int, tuple[float, int, np.ndarray]] = {0: (0.0, 1, np.zeros(0))}
-    for probabilities in log_probabilities:
-        combined: dict[int, tuple[float, int, np.ndarray]] = {}
-        for total, (log_probability, n_splits, charge_sums) in best.items():
-            for q, log_factor in probabilities.items():
-                candidate = (log_probability + log_factor, n_splits, np.append(charge_sums, n_splits * q))
-                if (prev := combined.get(total + q)) is None or candidate[0] > prev[0] + 1e-9:
-                    combined[total + q] = candidate
-                elif candidate[0] > prev[0] - 1e-9:  # equally probable, so average over the splits
-                    combined[total + q] = (prev[0], prev[1] + n_splits, prev[2] + candidate[2])
+    # constituents are added one at a time (as for the convolution in ``_guess_complex_charge_states``),
+    # keeping the best split of those added so far for each total charge they can sum to; only the full
+    # complex must sum to ``charge_state`` (looked up at the end). As the probabilities just multiply, this
+    # gives the same (globally best) split as enumerating every combination of constituent charges. Splits
+    # are ranked by highest probability, then least charge separation (sum of squared charges);
+    # {total charge: (*rank, charges of the first such split, number of such (tied) splits, their sum)}:
+    best: dict[int, tuple] = {0: (1.0, 0, (), 1, np.zeros(0))}
+    orig_oxi_states = [  # (checks vacancy oxi state validity first)
+        get_defect_site_orig_oxi_state(defect) for defect in defect_complex.defects
+    ]
+    host_species = defect_complex.structure.types_of_species  # (unique, in order of appearance)
+    max_host_oxi_magnitude = round(max(abs(specie.oxi_state) for specie in host_species))
+    for defect, orig_oxi in zip(defect_complex.defects, orig_oxi_states, strict=True):
+        oxi_probabilities = _get_possible_oxi_states(defect, include_zero=True)
+        if defect.defect_type != core.DefectType.Vacancy:
+            for specie in host_species:  # oxidation state(s) of the element in the host, if any (and not
+                # of the opposite polarity to the site, i.e. for antisites):
+                if specie.symbol == defect.site.specie.symbol and specie.oxi_state * orig_oxi >= 0:
+                    oxi_probabilities[round(specie.oxi_state)] = 1.0
+        combined: dict[int, tuple] = {}
+        for (total, (probability, sum_sq, charges, n_tied, sums)), (oxi, p) in product(
+            best.items(), oxi_probabilities.items()
+        ):
+            if p <= 1e-7:  # negligible (vacancy charges > two beyond neutral / one beyond fully-ionised)
+                continue
+            q = oxi - orig_oxi
+            # host-relative charge factor, as in charge state guessing:
+            vs_host = _defect_vs_host_charge_probability(q, max_host_oxi_magnitude) ** (2 / 3)
+            new_sums = np.append(sums, n_tied * q)
+            new = (probability * p * vs_host, sum_sq + q**2, (*charges, q), n_tied, new_sums)
+            old = combined.get(total + q, (-1, 0))  # (-1 if no split for this total charge yet)
+            tied = math.isclose(new[0], old[0], rel_tol=1e-9)  # equally probable
+            new_rank, old_rank = ((0 if tied else -s[0], s[1]) for s in (new, old))
+            if new_rank < old_rank:
+                combined[total + q] = new
+            elif new_rank == old_rank:  # tied splits
+                combined[total + q] = (*old[:3], old[3] + n_tied, old[4] + new[4])
         best = combined
 
     if charge_state not in best:
         return None
-    _log_probability, n_splits, charge_sums = best[charge_state]
-    return (charge_sums / n_splits).tolist()
+    *_rank, charges, n_tied, sums = best[charge_state]
+    # tied splits; first taken, unless they just permute oxidation states which cancel (e.g. Te2-/Te2+ on
+    # a dimer), giving zero in their mean (not possible for the vacant site oxi states of vacancies):
+    oxi_states, mean_oxi_states = np.array(charges) + orig_oxi_states, sums / n_tied + orig_oxi_states
+    if np.all((mean_oxi_states == oxi_states) | (mean_oxi_states == 0)):
+        return [round(q) for q in sums / n_tied]
+    return list(charges)
 
 
 def guess_defect_charge_states(
@@ -1364,17 +1421,24 @@ def guess_defect_charge_states(
 
     For substitutions and interstitials, the oxidation state probabilities are
     those of the corresponding defect element (as given by their prevalence in
-    the ICSD), while for vacancies, effective 'oxidation states' of the vacant
-    site are used, with 100% probability for oxidation states between that of
-    the original site (i.e. the neutral vacancy) and zero (i.e. the
-    fully-ionised vacancy), and Gaussian-decaying probabilities (corresponding
-    to Boltzmann-weighted quadratic energy cost of additional charge;
-    ∝exp(-Δq²)) of ``(1/4)^(Δ²)`` (``= exp(-Δ²·ln4)``) where ``Δ`` is the
-    difference to the closest oxidation state in the 100% probability range, +1
-    if sign-reversed with respect to the original site oxidation state (i.e.
-    effectively anionic on a cation site or vice versa; beyond
-    'fully-ionised'). For specific details on the probability functions
-    employed, see the :func:`charge_state_probability()` function.
+    the ICSD). For substitutions of elements which have oxidation state(s) of
+    the same polarity as the site (i.e. anionic on an anion site, or cationic
+    on a cation site), their other oxidation states are disfavoured by a factor
+    of 40; e.g. Si(-IV) (``Si_As^-1``) rather than Si(IV) (``Si_As^+7``) on the
+    As(-III) site in GaAs.
+
+    For vacancies, effective 'oxidation states' of the vacant site are used
+    (the oxidation state of the removed atom plus the vacancy charge state),
+    with probabilities increasing linearly from 50% for the neutral vacancy to
+    100% for the fully-ionised vacancy (e.g. 50%, 75% and 100% for ``v_O^0``,
+    ``v_O^+1`` and ``v_O^+2`` in MgO), and of ``(1/40)^(Δ²)`` outside this
+    range (a Gaussian decay, corresponding to a Boltzmann-weighted quadratic
+    energy cost of the additional charge), where ``Δ`` is the number of charges
+    beyond the range, +1 if beyond the fully-ionised vacancy (where the
+    effective oxidation state has the opposite sign to that of the original
+    site; i.e. effectively anionic on a cation site or vice versa); e.g. 2.5%
+    for ``v_O^-1``. For specific details on the probability functions employed,
+    see the :func:`charge_state_probability()` function.
 
     For a defect `complex`, the charge states are instead combined from those of
     its constituent point defects; see ``_guess_complex_charge_states``.

@@ -399,9 +399,9 @@ class DefectEntry(thermo.DefectEntry):
         The defect coordinates are taken as the relaxed defect site by default
         (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
         vacancies, but this can be overridden with the ``defect_frac_coords``
-        keyword argument. For charged defect complexes, the charge is instead
-        split over the constituent point defects with the most probable
-        (estimated) split by default (see ``point_charges`` in
+        keyword argument. For defect complexes, the charge is instead split
+        over the constituent point defects with the most probable (estimated)
+        split by default (see ``point_charges`` in
         :func:`~doped.corrections.get_freysoldt_correction`).
 
         As a general rule of thumb, the charge correction terms should follow
@@ -582,9 +582,9 @@ class DefectEntry(thermo.DefectEntry):
         The defect coordinates are taken as the relaxed defect site by default
         (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
         vacancies, but this can be overridden with the ``defect_coords``
-        keyword argument. For charged defect complexes, the charge is instead
-        split over the constituent point defects with the most probable
-        (estimated) split by default (see ``point_charges`` in
+        keyword argument. For defect complexes, the charge is instead split
+        over the constituent point defects with the most probable (estimated)
+        split by default (see ``point_charges`` in
         :func:`~doped.corrections.get_kumagai_correction`).
 
         As a general rule of thumb, the charge correction terms should follow
@@ -1036,6 +1036,29 @@ class DefectEntry(thermo.DefectEntry):
         """
         self._check_if_multiple_finite_size_corrections()
         return self.sc_entry_energy + sum(self.corrections.values())
+
+    @property
+    def constituent_charge_states(self) -> list[int] | None:
+        """
+        Estimated charge states of the constituent point defects of a defect
+        complex (in the same order as ``DefectEntry.defect.defects``), taken as
+        the most probable split of ``DefectEntry.charge_state`` over the
+        constituents (see ``doped.generation._get_constituent_charge_states``).
+        For point defects, this is just ``[DefectEntry.charge_state]``.
+
+        This split is used as the default (multi-site) model charge
+        distribution for finite-size charge corrections of defect complexes
+        (including neutral complexes with charged constituents). ``None`` if no
+        candidate split of the constituent charge states sums to
+        ``DefectEntry.charge_state``. Errors are raised if the constituent
+        oxidation states are undetermined (e.g. no oxidation states assigned to
+        the bulk structure).
+        """
+        from doped.generation import _get_constituent_charge_states  # avoid circular import
+
+        if not isinstance(self.defect, DefectComplex):
+            return [self.charge_state]
+        return _get_constituent_charge_states(self.defect, self.charge_state)
 
     def _check_if_multiple_finite_size_corrections(self):
         """
@@ -2030,7 +2053,7 @@ def guess_and_set_oxi_states_with_timeout(
     return structure_with_oxi
 
 
-def get_oxi_probabilities(element_symbol: str) -> dict:
+def get_oxi_probabilities(element_symbol: str, include_zero: bool = False) -> dict:
     """
     Get a dictionary of oxidation states and their probabilities for an
     element.
@@ -2041,6 +2064,10 @@ def get_oxi_probabilities(element_symbol: str) -> dict:
 
     Args:
         element_symbol (str): Element symbol.
+        include_zero (bool):
+            Whether to include the zero oxidation state (as tabulated for
+            e.g. elemental and intermetallic phases in the ICSD) in the
+            (normalised) probabilities. Default is ``False``.
 
     Returns:
         dict:
@@ -2052,7 +2079,7 @@ def get_oxi_probabilities(element_symbol: str) -> dict:
     if oxi_probabilities := {
         k.oxi_state: v
         for k, v in comp_obj.oxi_prob.items()
-        if k.element.symbol == element_symbol and k.oxi_state != 0
+        if k.element.symbol == element_symbol and (include_zero or k.oxi_state != 0)
     }:  # not empty
         normalised_oxi_probabilities = {
             int(k): round(v / sum(oxi_probabilities.values()), 3) for k, v in oxi_probabilities.items()
