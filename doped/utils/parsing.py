@@ -110,6 +110,59 @@ def get_locpot(locpot_path: PathLike):
     return locpot
 
 
+def get_transformed_planar_averages(
+    data: np.ndarray, matrix: ArrayLike, translation: ArrayLike, lengths: Iterable[int]
+) -> dict[str, np.ndarray]:
+    """
+    Get the planar averages of volumetric (grid) ``data`` along each lattice
+    vector of a transformed (re-oriented) cell definition.
+
+    The transformation is that for which the fractional coordinates in the new
+    cell are ``frac_coords @ matrix + translation`` (as returned by
+    ``orient_defect_supercell_like_bulk``). The planar average along axis ``i``
+    of the new cell only involves the Fourier coefficients of ``data`` along
+    the line ``h * matrix[:, i]`` (for integer ``h``), from which it is
+    computed here. This is thus exact (band-limited interpolation) for any such
+    transformation, including those where the new lattice vectors are not just
+    permutations of the original ones (e.g. 120° rotations in hexagonal cells),
+    or where the translation is not commensurate with the grid.
+
+    Args:
+        data (np.ndarray):
+            Volumetric data on the (3D) grid of the original cell (e.g.
+            ``Locpot.data["total"]``).
+        matrix (ArrayLike):
+            Integer (3x3) transformation matrix.
+        translation (ArrayLike):
+            Fractional translation vector (in the new cell).
+        lengths (Iterable[int]):
+            Number of grid points for the planar average along each axis of
+            the new cell.
+
+    Returns:
+        dict[str, np.ndarray]:
+            Planar averages along each axis of the new cell, in the format of
+            the ``bulk_locpot_dict``/``defect_locpot_dict`` entries in
+            ``DefectEntry.calculation_metadata`` (keys ``"0"``, ``"1"``,
+            ``"2"``).
+    """
+    coefficients = np.fft.fftn(data) / data.size
+    shape, matrix, translation = np.array(data.shape), np.rint(matrix).astype(int), np.asarray(translation)
+    planar_averages = {}
+    for i, length in enumerate(lengths):
+        h_max = min(shape[j] // (2 * abs(matrix[j, i])) for j in range(3) if matrix[j, i])  # band limit
+        h = np.arange(-h_max, h_max + 1)
+        grid_idxs = h[:, None] * matrix[:, i][None, :]  # (H, 3); line in reciprocal grid of original cell
+        # terms at the Nyquist frequency are split equally between the +/- indices:
+        weights = np.prod(np.where(2 * np.abs(grid_idxs) == shape, 0.5, 1.0), axis=1)
+        phases = np.exp(-2j * np.pi * h * translation[i])
+        line = weights * phases * coefficients[tuple((grid_idxs % shape).T)]
+        frac_grid = np.arange(length) / length
+        planar_averages[str(i)] = (line * np.exp(2j * np.pi * frac_grid[:, None] * h)).sum(axis=1).real
+
+    return planar_averages
+
+
 def _get_outcar_path(outcar_path: PathLike, raise_error=True):
     outcar_path = str(outcar_path)  # convert to string if Path object
     try:
@@ -793,17 +846,12 @@ def get_defect_site_indices(
     # Note: This function checks (and warns, if necessary) for large mismatches between defect and bulk
     # supercells, where a common case is a symmetry-equivalent bulk supercell but with a different
     # basis/definition for the atomic positions (discussion:
-    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells )
-    # In theory, we could use orient_s2_like_s1 with allow_subset to shift the defect cell to match the
-    # (different definition) bulk cell, tracking the site matches, and accounting for the site matches
-    # properly with the charge corrections. But, beyond being a lot of work to allow the unnecessary (and
-    # usually easily fixed) case of mismatching supercells, which can also lead to other issues, it would
-    # require different definitions of 'defect supercell sites' (e.g. for a vacancy with a mismatching
-    # supercell definition, the supercell site should be the exact atom site in the bulk supercell, but
-    # this is now entirely different from the defect supercell). Also, the choice of matching orientation
-    # for the bulk supercell (and thus defect site) can become arbitrary in these situations, where there
-    # are many possible defect cell translations etc which match the bulk cell... Also difficulties with
-    # handling this for finite-size corrections.
+    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells ).
+    # Such supercells are re-oriented to match upon parsing (``orient_defect_supercell_like_bulk``, in
+    # ``DefectParser.from_paths``; with the electrostatic potential data for finite-size corrections
+    # treated accordingly), so this warning should only be seen there for supercells which could not be
+    # matched in this way. Note that the matching orientation (and thus defect site) is typically one of
+    # many equivalent choices in such cases.
 
     return missing_bulk_site_indices, additional_defect_site_indices
 

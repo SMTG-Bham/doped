@@ -42,6 +42,7 @@ from doped.utils import (
     get_mp_context,
     pool_manager,
 )
+from doped.utils.configurations import orient_defect_supercell_like_bulk
 from doped.utils.efficiency import StructureMatcher_scan_stol, _parse_site_species_str
 from doped.utils.parsing import (
     _CALC_OUTPUT_MASK,
@@ -67,6 +68,7 @@ from doped.utils.parsing import (
     get_locpot,
     get_matching_site,
     get_procar,
+    get_transformed_planar_averages,
     get_vasprun,
     guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
@@ -2423,6 +2425,21 @@ class DefectParser:
 
         # parse structural info and Defect object:
         defect_supercell = defect_vr.final_structure.copy()
+        if (oriented := orient_defect_supercell_like_bulk(defect_supercell, bulk_supercell)) is not None:
+            defect_supercell, matrix, translation = oriented  # mismatching supercell definitions
+            defect_vr.final_structure = defect_supercell.copy()  # used for all structure info below
+            calculation_metadata["defect_supercell_transformation"] = {
+                "matrix": matrix.tolist(),
+                "translation": translation.tolist(),
+            }
+            warnings.warn(
+                "The defect supercell does not match the cell definition (lattice vectors and/or atomic "
+                "basis) of the bulk supercell, but is equivalent by a rotation and/or translation, and "
+                "so has been re-oriented to match the bulk supercell for parsing. The defect supercell "
+                "and site coordinates of the parsed `DefectEntry` thus differ from those of the defect "
+                "calculation outputs, by the transformation in "
+                "`DefectEntry.calculation_metadata['defect_supercell_transformation']`."
+            )
         (
             defect,
             defect_site,
@@ -2650,7 +2667,16 @@ class DefectParser:
                 dir_type="defect",
             )
         defect_locpot = get_locpot(defect_locpot_path)
-        defect_locpot_dict = {str(k): defect_locpot.get_average_along_axis(k) for k in [0, 1, 2]}
+        transformation = self.defect_entry.calculation_metadata.get("defect_supercell_transformation")
+        if transformation:  # defect supercell was re-oriented to match the bulk, so transform LOCPOT too:
+            defect_locpot_dict = get_transformed_planar_averages(
+                defect_locpot.data["total"],
+                transformation["matrix"],
+                transformation["translation"],
+                lengths=[len(v) for _k, v in sorted((int(k), v) for k, v in bulk_locpot_dict.items())],
+            )
+        else:
+            defect_locpot_dict = {str(k): defect_locpot.get_average_along_axis(k) for k in [0, 1, 2]}
 
         self.defect_entry.calculation_metadata.update(
             {

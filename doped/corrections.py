@@ -65,6 +65,7 @@ from doped.utils.parsing import (
     get_half_max_face_distance,
     get_locpot,
     get_site_mappings,
+    get_transformed_planar_averages,
 )
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
@@ -460,6 +461,18 @@ def get_freysoldt_correction(
 
     defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
     bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
+
+    metadata = getattr(defect_entry, "calculation_metadata", {})
+    transformation = metadata.get("defect_supercell_transformation")
+    if transformation and isinstance(defect_locpot, Locpot):  # defect supercell re-oriented to match bulk
+        defect_locpot = get_transformed_planar_averages(
+            defect_locpot.data["total"],
+            transformation["matrix"],
+            transformation["translation"],
+            lengths=bulk_locpot.dim
+            if isinstance(bulk_locpot, Locpot)
+            else [len(v) for _k, v in sorted((int(k), v) for k, v in bulk_locpot.items())],
+        )
 
     lattice = (
         _get_defect_supercell(defect_entry).lattice

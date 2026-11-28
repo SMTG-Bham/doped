@@ -482,6 +482,149 @@ def orient_s2_like_s1(
     return struct2_really_like_struct1
 
 
+def orient_defect_supercell_like_bulk(
+    defect_supercell: Structure, bulk_supercell: Structure, displacement_tol: float = 0.5
+) -> tuple[Structure, np.ndarray, np.ndarray] | None:
+    """
+    Re-orient ``defect_supercell`` to match the cell definition (lattice
+    vectors and atomic basis) of ``bulk_supercell``, if they are mismatching.
+
+    This handles the case of defect and bulk supercells which are equivalent
+    by a rotation (of the lattice vectors and/or of the crystal within the
+    cell) and/or a translation (i.e. different origin) -- as can occur when the
+    bulk and defect supercells are generated separately -- which otherwise
+    breaks defect site identification and finite-size charge corrections.
+
+    The transformation is determined with ``get_transformation_from_s2_to_s1``
+    (i.e. |StructureMatcher|), using the defect supercell without any atoms
+    which are surplus to the bulk composition (those nearest the defect
+    position, from ``guess_defect_position``), as this requires one structure
+    to be a subset of the other. The matching orientation is typically one of
+    many equivalent choices (by the symmetry of the bulk supercell), of which
+    that which changes the defect supercell the `least` is taken (no rotation
+    if possible, then proper over improper and smaller-angle rotations, then
+    the shortest translation).
+    The supercells are taken to match if there are no significant atomic
+    displacements throughout the cell, using
+    ``check_atom_mapping_far_from_defect``.
+
+    The site order of ``defect_supercell`` is preserved, so per-site data (e.g.
+    atomic site potentials or orbital projections) remain valid for the
+    re-oriented supercell.
+
+    Args:
+        defect_supercell (|Structure|):
+            The defect supercell structure.
+        bulk_supercell (|Structure|):
+            The bulk supercell structure.
+        displacement_tol (float):
+            Displacement tolerance (in Å) for atoms in the defect supercell
+            from their sites in the bulk supercell, used to determine if the
+            supercells match (see ``check_atom_mapping_far_from_defect``).
+            Default is 0.5 Å.
+
+    Returns:
+        tuple[Structure, np.ndarray, np.ndarray] | None:
+            The re-oriented defect supercell (with the bulk supercell lattice),
+            and the integer ``matrix`` and fractional ``translation`` of the
+            transformation, for which the re-oriented fractional coordinates
+            are ``defect_supercell.frac_coords @ matrix + translation``.
+            ``None`` if the supercells already match, or if no matching
+            orientation could be found.
+    """
+    from doped.analysis import guess_defect_position  # avoid circular imports
+    from doped.utils.symmetry import are_equivalent_lattices, get_sga, remove_translation_drift
+
+    bulk_lattice = bulk_supercell.lattice
+
+    def matches_bulk(structure: Structure) -> bool:
+        # any reference position will do for a global mismatch; two (origin and cell midpoint) are used so
+        # that at least one of them is far from the defect:
+        return any(
+            check_atom_mapping_far_from_defect(
+                structure, bulk_supercell, coords, displacement_tol=displacement_tol, warning=False
+            )
+            for coords in (np.zeros(3), np.full(3, 0.5))
+        )
+
+    if defect_supercell.lattice == bulk_lattice and matches_bulk(defect_supercell):
+        return None  # already matching, nothing to do
+
+    if np.allclose(defect_supercell.lattice.parameters, bulk_lattice.parameters, rtol=1e-4):
+        same_basis = _structure_from_sites_and_coords(
+            bulk_lattice, defect_supercell.sites, defect_supercell.frac_coords, keep_labels=True
+        )
+        if matches_bulk(same_basis):  # same cell definition, just in a rotated Cartesian frame
+            return same_basis, np.eye(3, dtype=int), np.zeros(3)
+
+    if not are_equivalent_lattices(defect_supercell.lattice, bulk_lattice, ltol=1e-4, atol=0.01):
+        return None  # different cells
+
+    surplus = {  # atoms surplus to the bulk composition; removed so that the remainder is a subset of bulk
+        elt: int(n_surplus)
+        for elt in defect_supercell.composition.elements
+        if (n_surplus := defect_supercell.composition[elt] - bulk_supercell.composition[elt]) > 0
+    }
+    subset = defect_supercell.copy()
+    if surplus:
+        defect_frac_coords = defect_supercell.lattice.get_fractional_coords(
+            guess_defect_position(defect_supercell)
+        )
+        nearest_idxs = np.argsort(
+            defect_supercell.lattice.get_all_distances(defect_frac_coords, defect_supercell.frac_coords)[0]
+        )
+        subset.remove_sites(
+            [
+                idx
+                for elt, n_surplus in surplus.items()
+                for idx in [i for i in nearest_idxs if defect_supercell[i].specie == elt][:n_surplus]
+            ]
+        )
+
+    trans = get_transformation_from_s2_to_s1(bulk_supercell, subset, allow_subset=True)
+    if not trans:
+        return None
+
+    # |StructureMatcher| returns an arbitrary one of the (typically many) equivalent orientations, by the
+    # symmetry of the bulk supercell. Here we take that which changes the input defect supercell the
+    # least; no rotation if possible, then proper over improper and smaller-angle rotations, then the
+    # shortest translation (with matrix elements and rounded translations as the final tie-breakers, to
+    # give the same choice regardless of that returned by |StructureMatcher|):
+    symm_ops = get_sga(bulk_supercell).get_symmetry_operations()  # for fractional (column) coordinates
+    rotations = np.array([symm_op.rotation_matrix.T for symm_op in symm_ops])
+    matrices = np.rint(np.linalg.inv(trans[0]) @ rotations).astype(int)  # (N_ops, 3, 3)
+    translations = trans[1] @ rotations + np.array([symm_op.translation_vector for symm_op in symm_ops])
+    translations -= np.round(translations)
+    preferred_idx = np.lexsort(  # (last key is the primary sort key)
+        (
+            *np.round(translations, 3).T[::-1],
+            np.round(np.linalg.norm(translations @ bulk_lattice.matrix, axis=1), 2),
+            *matrices.reshape(-1, 9).T[::-1],
+            -np.trace(matrices, axis1=1, axis2=2),
+            np.linalg.det(matrices) < 0,
+            np.any(matrices != np.eye(3), axis=(1, 2)),
+        )
+    )[0]
+    matrix, translation = matrices[preferred_idx], translations[preferred_idx]
+
+    def reorient(translation: np.ndarray) -> Structure:
+        return _structure_from_sites_and_coords(
+            bulk_lattice,
+            defect_supercell.sites,
+            _to_unit_cell(bulk_lattice, np.round(defect_supercell.frac_coords @ matrix + translation, 10)),
+            keep_labels=True,
+        )
+
+    # remove any rigid translation of the host atoms from their bulk sites (|StructureMatcher| minimises
+    # the mean displacement of all matched sites, including those of the defect):
+    translation += remove_translation_drift(reorient(translation), bulk_supercell, np.zeros(3))[1]
+    oriented_defect_supercell = reorient(translation)
+    if not matches_bulk(oriented_defect_supercell):
+        return None
+
+    return oriented_defect_supercell, matrix, translation
+
+
 def get_dQ(
     struct1: Structure,
     struct2: Structure,

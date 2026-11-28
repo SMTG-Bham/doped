@@ -56,8 +56,17 @@ differences in electrostatic potential between the bulk and defect supercells. `
 mis-matching bulk and defect supercells, but this can occur from accidental combination of outputs from
 old and newer versions, or separate manual calculations of bulk supercells etc.
 
-The easiest solution is to generate the bulk supercell which corresponds to the defect supercell
-definitions:
+When the supercells are equivalent in this way (i.e. by a translation and/or rotation), ``doped``
+automatically re-orients the defect supercell to match the bulk supercell when parsing (see
+:func:`~doped.utils.configurations.orient_defect_supercell_like_bulk`), along with the electrostatic
+potential data used for the charge corrections, and notes this with a warning. The defect supercell and
+site coordinates in the parsed |DefectEntry| are then those of the re-oriented supercell (rather than of
+the defect calculation outputs), with the transformation saved in
+``DefectEntry.calculation_metadata["defect_supercell_transformation"]``.
+
+If the above warning is still shown, then the supercells could not be matched in this way (e.g. due to
+differing lattice parameters, or different tilings of the primitive cell within the supercell). The easiest
+solution is then to generate the bulk supercell which corresponds to the defect supercell definitions:
 
 .. code:: python
 
