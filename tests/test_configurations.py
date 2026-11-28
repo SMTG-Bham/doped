@@ -725,9 +725,8 @@ class TestGetPathStructures(ConfigurationsTestCase):
         of interpolated structures.
 
         In ``disp_dict_1``, ``ΔQ(struct1, disp_dict_1[delQ_d])`` should equal
-        ``|d| * ΔQ(struct1, struct2)``, and in ``disp_dict_2``,
-        ``ΔQ(struct2, disp_dict_2[delQ_d])`` should equal
-        ``|d| * ΔQ(struct1, struct2)``.
+        ``|d| * ΔQ(struct1, struct2)``, and in ``disp_dict_2``, ``ΔQ(struct2,
+        disp_dict_2[delQ_d])`` should equal ``|d| * ΔQ(struct1, struct2)``.
         """
         displacements = [-0.5, 0.0, 0.5, 1.0]
         result = get_path_structures(

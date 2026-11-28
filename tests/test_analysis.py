@@ -1723,28 +1723,30 @@ class DefectsParsingTestCase(unittest.TestCase):
         Note that we have manually edited the LOCPOTs in the examples
         folders to reduce space, using the following code:
 
-        from pymatgen.io.vasp.outputs import Locpot
-        import numpy as np
+        .. code-block:: python
 
-        filename = "..."
-        locpot = Locpot.from_file(filename)
-        locpot.is_spin_polarized = False
+            from pymatgen.io.vasp.outputs import Locpot
+            import numpy as np
 
-        def blockwise_average_ND(a, factors):
-           # from https://stackoverflow.com/questions/37532184/
-           # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
-            # `a` is the N-dim input array
-            # `factors` is the blocksize on which averaging is to be performed
+            filename = "..."
+            locpot = Locpot.from_file(filename)
+            locpot.is_spin_polarized = False
 
-            factors = np.asanyarray(factors)
-            sh = np.column_stack([a.shape//factors, factors]).ravel()
-            b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
+            def blockwise_average_ND(a, factors):
+                # from https://stackoverflow.com/questions/37532184/
+                # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
+                # `a` is the N-dim input array
+                # `factors` is the blocksize on which averaging is to be performed
 
-            return b
+                factors = np.asanyarray(factors)
+                sh = np.column_stack([a.shape//factors, factors]).ravel()
+                b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
 
-        locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
-        locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
-        locpot.write_file(filename)
+                return b
+
+            locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
+            locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
+            locpot.write_file(filename)
         """
         defect_path = f"{self.CdTe_EXAMPLE_DIR}/v_Cd_-2/vasp_ncl"
         fake_aniso_dielectric = [1, 2, 3]
@@ -2569,9 +2571,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         Test parsing of extrinsic F in YTOS interstitial and Kumagai-Oba (eFNV)
         correction.
 
-        Also tests output of eigenvalue analysis for a defect & bulk
-        calculated with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2``
-        or with SOC).
+        Also tests output of eigenvalue analysis for a defect & bulk calculated
+        with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2`` or with
+        SOC).
         """
         defect_path = f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/"
 

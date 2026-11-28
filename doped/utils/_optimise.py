@@ -54,10 +54,10 @@ def _landscape_smoothness_scale(
     (significantly): kT for full thermodynamic equilibrium, kT_anneal for
     frozen-defect anneal+quench protocols (total defect concentrations set at
     the annealing temperature), and kT_quench once species re-equilibrate
-    against the reservoir at the quenched temperature (``free_defects``).
-    Any future/unrecognised quenching protocol should use
-    ``kB * min(all temperatures in the protocol)`` as a conservative
-    fallback (the pattern followed here).
+    against the reservoir at the quenched temperature (``free_defects``). Any
+    future/unrecognised quenching protocol should use ``kB * min(all
+    temperatures in the protocol)`` as a conservative fallback (the pattern
+    followed here).
 
     Charge state re-population upon quenching (with total defect concentrations
     fixed) does not sharpen `total` concentration landscapes below kT_anneal

@@ -833,10 +833,11 @@ def _get_orientation_preserving_primitive(
     """
     Get the orientation-preserving primitive cell of ``structure`` (via
     ``spglib`` with ``no_idealize=True``, keeping the original Cartesian
-    orientation and origin), along with the integer primitive-to-supercell.
+    orientation and origin), along with the integer primitive-to-supercell
+    transformation matrix ``M``.
 
-    transformation matrix ``M`` (such that:
-    ``structure.lattice.matrix = M @ primitive.lattice.matrix``).
+    ``M`` is defined such that
+    ``structure.lattice.matrix = M @ primitive.lattice.matrix``.
 
     Returns ``None`` if ``structure`` is already primitive or ``spglib``
     primitive cell determination fails.
@@ -2391,8 +2392,8 @@ def get_BCS_conventional_structure(
             ``tqdm`` progress bar object, to update progress. Default is
             ``None``.
         return_wyckoff_dict (bool):
-            Whether to return the Wyckoff label dict (as
-            ``{Wyckoff label: coordinates}``).
+            Whether to return the Wyckoff label dict (as ``{Wyckoff label:
+            coordinates}``).
 
     Returns:
         tuple[Structure, np.ndarray] | tuple[Structure, np.ndarray, dict[str, np.ndarray]]:
@@ -3021,9 +3022,9 @@ def _candidate_rotations_from_cluster(
             centre; that offset appears as nonzero ``t``, so image partners can
             sit up to ``~t_max`` farther from the origin than their anchors.
             Used to prune same-species image candidates;
-            ``dists[j] <= dists[anchor] + t_max + symprec``. If the origin
-            were exact, ``t_max`` could be ~0 (noise covered by ``symprec``).
-            Set by ``local_point_symmetry`` to its candidate translation bound.
+            ``dists[j] <= dists[anchor] + t_max + symprec``. If the origin were
+            exact, ``t_max`` could be ~0 (noise covered by ``symprec``). Set by
+            ``local_point_symmetry`` to its candidate translation bound.
             Default is 3.0 Å.
         min_leg (float):
             Minimum anchor-triangle leg length (in Å), ensuring a
@@ -3286,10 +3287,10 @@ def _ops_profile(rotations: Iterable[np.ndarray]) -> tuple:
 
     Returns:
         tuple:
-            Sorted tuple of ``((det, trace), count)`` pairs. E.g. for the
-            Td point group (``-43m``, order 24):
-            ``(((-1, -1), 6), ((-1, 1), 6), ((1, -1), 3), ((1, 0), 8),
-            ((1, 3), 1))`` (6 S4, 6 sigma_d, 3 C2, 8 C3, 1 E operations).
+            Sorted tuple of ``((det, trace), count)`` pairs. E.g. for the Td
+            point group (``-43m``, order 24): ``(((-1, -1), 6), ((-1, 1), 6),
+            ((1, -1), 3), ((1, 0), 8), ((1, 3), 1))`` (6 S4, 6 sigma_d, 3 C2, 8
+            C3, 1 E operations).
     """
     counts: dict[tuple[int, int], int] = {}
     for rotation in rotations:

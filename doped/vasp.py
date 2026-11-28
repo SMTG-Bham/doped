@@ -1993,10 +1993,9 @@ class DefectRelaxSet(MSONable):
         By default, does not generate ``POSCAR`` (input structure) files, as
         these should be taken from the ``CONTCAR``\s of ``vasp_std``
         relaxations (originally from structure-searching relaxations), or
-        directly from |ShakeNBreak| calculations (via
-        ``snb-groundstate -d vasp_ncl``) if only Γ-point reciprocal space
-        sampling is required. If ``POSCAR`` files are desired, set
-        ``poscar=True``.
+        directly from |ShakeNBreak| calculations (via ``snb-groundstate -d
+        vasp_ncl``) if only Γ-point reciprocal space sampling is required. If
+        ``POSCAR`` files are desired, set ``poscar=True``.
 
         If ``DefectRelaxSet.soc`` is False, then this returns ``None`` and a
         warning. If the ``soc`` parameter is not set when initializing
@@ -2443,8 +2442,8 @@ class DefectsSet(MSONable):
                 ``INCAR``\s or |RelaxSet.yaml|, |DefectSet.yaml| and
                 |HSESet.yaml| (applied by default, unless ``LHFCALC = False``),
                 to see what the default ``INCAR`` settings are. Note that any
-                flags which aren't numbers or ``True/False`` need to be input as
-                strings with quotation marks (e.g. ``{"ALGO": "All"}``).
+                flags which aren't numbers or ``True/False`` need to be input
+                as strings with quotation marks (e.g. ``{"ALGO": "All"}``).
                 ``MAGMOM`` keys should be element symbols (e.g. ``{"Fe": 5}``).
                 Also used for the singlepoint (``vasp_ncl``/bulk) calculations,
                 bar the |SinglePointSet.yaml| and ``LSORBIT`` tags, while
@@ -2512,8 +2511,8 @@ class DefectsSet(MSONable):
                 ``to_json()``), so that defect generation provenance is
                 retained where possible.
             json_name (PathLike):
-                Default filename for saving this |DefectsSet| to ``JSON``
-                (i.e. ``{Chemical Formula}_DefectsSet.json.gz``), used by
+                Default filename for saving this |DefectsSet| to ``JSON`` (i.e.
+                ``{Chemical Formula}_DefectsSet.json.gz``), used by
                 ``to_json()`` and ``write_files()``.
 
             Input parameters are also set as attributes.
@@ -2593,8 +2592,8 @@ class DefectsSet(MSONable):
         dictionary of |DefectEntry| objects.
 
         Also returns the name of the JSON file and object to serialise when
-        writing the VASP input to files. This is the |DefectsGenerator| object if
-        ``defect_entries`` is a |DefectsGenerator| object, otherwise the
+        writing the VASP input to files. This is the |DefectsGenerator| object
+        if ``defect_entries`` is a |DefectsGenerator| object, otherwise the
         dictionary of |DefectEntry| objects.
 
         Args:

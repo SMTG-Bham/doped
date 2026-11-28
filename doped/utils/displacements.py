@@ -1146,8 +1146,8 @@ def _get_bulk_struct_with_defect(defect_entry: DefectEntry) -> tuple:
     ``Interstitial``, adds relaxed site to bulk structure. If ``Substitution``,
     replaces (unrelaxed) defect site in bulk structure with the relaxed site.
 
-    Returns tuple of
-    ``(bulk_sc_with_defect, defect_sc_with_defect, defect_site_index)``.
+    Returns tuple of ``(bulk_sc_with_defect, defect_sc_with_defect,
+    defect_site_index)``.
     """
     defect_type = defect_entry.defect.defect_type.name
     if defect_type not in {"Vacancy", "Interstitial", "Substitution"}:

@@ -362,8 +362,9 @@ def get_freysoldt_correction(
     (alignment) term.
 
     The defect coordinates are taken as the relaxed defect site by default
-    (``DefectEntry.defect_supercell_site``) -- which is the bulk site for vacancies,
-    but this can be overridden with the ``defect_frac_coords`` keyword argument.
+    (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
+    vacancies, but this can be overridden with the ``defect_frac_coords``
+    keyword argument.
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -387,17 +388,17 @@ def get_freysoldt_correction(
         defect_locpot:
             Path to the output VASP LOCPOT file from the defect supercell
             calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form:
-            ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
-            If ``None``, will try to use ``defect_locpot_dict`` from the
-            ``defect_entry`` ``calculation_metadata`` if available.
+            or a dictionary of the planar-averaged potential in the form: ``{i:
+            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
+            will try to use ``defect_locpot_dict`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
         bulk_locpot:
             Path to the output ``VASP`` ``LOCPOT`` file from the bulk supercell
             calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form:
-            ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
-            If ``None``, will try to use ``bulk_locpot_dict`` from the
-            ``defect_entry`` ``calculation_metadata`` if available.
+            or a dictionary of the planar-averaged potential in the form: ``{i:
+            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
+            will try to use ``bulk_locpot_dict`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
         plot (bool):
             Whether to plot the FNV electrostatic potential plots (for
             manually checking the behaviour of the charge correction here).

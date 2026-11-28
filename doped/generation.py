@@ -1172,13 +1172,13 @@ def get_ideal_supercell_matrix(
             matrix. (Default = False)
         ideal_threshold (float):
             Threshold for increasing supercell size (beyond that which
-            satisfies ``min_image_distance`` and `min_atoms``) to achieve an
+            satisfies ``min_image_distance`` and ``min_atoms``) to achieve an
             ideal supercell matrix (i.e. a diagonal expansion of the primitive
             or conventional cell). Supercells up to
             ``1 + perfect_cell_threshold`` times larger (rounded up) are
             trialled, and will instead be returned if they yield an ideal
-            transformation matrix.
-            (Default = 0.1; i.e. 10% larger than the minimum size)
+            transformation matrix. (Default = 0.1; i.e. 10% larger than the
+            minimum size)
         verbose (bool):
             Whether to print out extra information about the supercell search.
             (Default = False)
@@ -1445,8 +1445,8 @@ class DefectsGenerator(MSONable):
                   (where ``{defect}_elements`` is a list of element symbol
                   strings). Setting ``{defect}_elements`` to an empty list will
                   skip defect generation for that defect type entirely.
-                - ``{defect}_charge_states`` to specify the charge states to use
-                  for all defects of that type (as a list of integers).
+                - ``{defect}_charge_states`` to specify the charge states to
+                  use for all defects of that type (as a list of integers).
                 - ``neutral_only`` to only generate neutral charge states.
                 - ``symprec`` for ``get_sga_and_symprec()``,
                   ``get_primitive_structure``, defect object initialisation
@@ -2840,8 +2840,8 @@ def get_interstitial_sites(
       (highest symmetry, then furthest from host atoms) site they match.
     - From each group, pick the site with the highest symmetry and furthest
       distance from the host atoms, if its ``min_dist`` is no more than
-      no more than ``symm_pref_dist_factor`` (0.85 by default) times the largest
-      possible ``min_dist`` (distanceto the host atoms).
+      ``symm_pref_dist_factor`` (0.85 by default) times the largest possible
+      ``min_dist`` (distance to the host atoms).
     - If ``include_bond_centres`` is ``True``, add bond-centre sites (see
       ``get_bond_centre_sites``), excluding any within ``min_dist`` of host
       atoms or coinciding with the sites above (i.e. within the distance

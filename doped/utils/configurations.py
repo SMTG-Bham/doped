@@ -44,7 +44,8 @@ def get_transformation_from_s2_to_s1(
         struct1 (|Structure|):
             Reference structure
         struct2 (|Structure|):
-            |Structure| to transform to be as similar as possible to ``struct1``.
+            |Structure| to transform to be as similar as possible to
+            ``struct1``.
         **sm_kwargs:
             Additional keyword arguments to pass to ``StructureMatcher()``
             (e.g. ``ignored_species``, ``comparator`` etc).
@@ -146,7 +147,8 @@ def apply_s2_to_s1_transformation(
         struct1 (|Structure|):
             Reference structure.
         struct2 (|Structure|):
-            |Structure| to transform to be as similar as possible to ``struct1``.
+            |Structure| to transform to be as similar as possible to
+            ``struct1``.
         supercell_matrix (np.ndarray):
             Supercell matrix for the transformation.
         trans_vector (np.ndarray):
@@ -841,10 +843,10 @@ def get_path_structures(
               desired); thus re-orientation is skipped and a different warning
               is raised.
         verbose (bool):
-            If ``True`` and re-orientation is performed, ``orient_s2_like_s1()``
-            prints information about the mass-weighted displacement (ΔQ in
-            amu^(1/2)Å) between ``struct1`` and ``struct2`` (pre and post
-            re-orientation). Default: ``False``
+            If ``True`` and re-orientation is performed,
+            ``orient_s2_like_s1()`` prints information about the mass-weighted
+            displacement (ΔQ in amu^(1/2)Å) between ``struct1`` and ``struct2``
+            (pre and post re-orientation). Default: ``False``
         **sm_kwargs:
             Additional keyword arguments to forward to ``orient_s2_like_s1()``
             (and hence |StructureMatcher| / |StructureMatcher_scan_stol|),
@@ -1073,10 +1075,10 @@ def write_path_structures(
               desired); thus re-orientation is skipped and a different warning
               is raised.
         verbose (bool):
-            If ``True`` and re-orientation is performed, ``orient_s2_like_s1()``
-            prints information about the mass-weighted displacement (ΔQ in
-            amu^(1/2)Å) between ``struct1`` and ``struct2`` (pre and post
-            re-orientation). Default: ``False``
+            If ``True`` and re-orientation is performed,
+            ``orient_s2_like_s1()`` prints information about the mass-weighted
+            displacement (ΔQ in amu^(1/2)Å) between ``struct1`` and ``struct2``
+            (pre and post re-orientation). Default: ``False``
         **sm_kwargs:
             Additional keyword arguments to forward to ``orient_s2_like_s1()``
             (and hence |StructureMatcher| / |StructureMatcher_scan_stol|),

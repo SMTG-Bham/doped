@@ -457,10 +457,10 @@ def _determine_subfolder(
             Top-level folder names to consider. If ``None`` (default),
             considers all top-level folder names.
         subfolder_priority (list[str]):
-            Priority order for subfolder names.  Defaults to
-            ``_SUBFOLDER_PRIORITY``
-            (``["vasp_ncl", "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``)
-            where folder names are compared case-insensitively.
+            Priority order for subfolder names. Defaults to
+            ``_SUBFOLDER_PRIORITY`` (``["vasp_ncl", "singlepoint", "final",
+            "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``) where folder
+            names are compared case-insensitively.
 
     Returns:
         str:
@@ -493,10 +493,10 @@ def _find_calc_outputs(
         output_path (PathLike):
             Root directory to search.
         subfolder (PathLike | None):
-            Explicit subfolder name (e.g. ``"vasp_std"``).  If
-            ``None``, auto-detected using ``_SUBFOLDER_PRIORITY``
-            (``["vasp_ncl", "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std", "vasp_gam"]``)
-            where folder names are compared case-insensitively.
+            Explicit subfolder name (e.g. ``"vasp_std"``). If ``None``,
+            auto-detected using ``_SUBFOLDER_PRIORITY`` (``["vasp_ncl",
+            "singlepoint", "final", "relax", "vasp_std", "vasp_nkred_std",
+            "vasp_gam"]``) where folder names are compared case-insensitively.
 
     Returns:
         tuple[pd.DataFrame, list[str], str]:
@@ -921,11 +921,11 @@ def get_point_defect_types_and_site_indices(
 
     Returns:
         list[tuple[str, int | None, int | None]]:
-            The point defects found, as
-            ``(defect_type, bulk_site_index, defect_site_index)`` tuples, where
-            ``defect_type`` is ``"vacancy"``, ``"substitution"`` or
-            ``"interstitial"``, and the bulk / defect site index is ``None``
-            for interstitials / vacancies respectively.
+            The point defects found, as ``(defect_type, bulk_site_index,
+            defect_site_index)`` tuples, where ``defect_type`` is
+            ``"vacancy"``, ``"substitution"`` or ``"interstitial"``, and the
+            bulk / defect site index is ``None`` for interstitials / vacancies
+            respectively.
     """
     missing_idxs, additional_idxs = get_defect_site_indices(
         defect_supercell,
@@ -2071,9 +2071,9 @@ def _resolve_incar_str_value(tag: str, val: str | float) -> str:
     ``INCAR`` comment (``VASP`` writes these into the ``vasprun.xml`` value,
     e.g. ``"Accurate  !
 
-    precision level"``) and expanding ``VASP``
-    leading-character abbreviations (e.g. ``PREC = A`` -> ``"accurate"``) where
-    the allowed values for ``tag`` make this unambiguous.
+    precision level"``) and expanding ``VASP`` leading-character abbreviations
+    (e.g. ``PREC = A`` -> ``"accurate"``) where the allowed values for ``tag``
+    make this unambiguous.
     """
     val_str = next(iter(str(val).split()), "").lower()  # first token; drops any ``INCAR`` comment
     allowed_values = _prefix_matchable_incar_values(tag) if val_str else ()  # "" prefixes everything
@@ -2770,7 +2770,8 @@ def get_dimer_bonds(structure: Structure, rtol: float = 1.05) -> dict[str, list[
     length.
 
     Args:
-        structure (|Structure|): The structure to get the dimer bond lengths for.
+        structure (|Structure|): The structure to get the dimer bond lengths
+            for.
         rtol (float):
             The relative tolerance to use for classifying bonds as dimer bonds,
             where distances < ``rtol * get_dimer_bond_length(elt, elt)`` are

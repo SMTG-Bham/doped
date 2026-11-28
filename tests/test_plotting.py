@@ -7,11 +7,14 @@ tests much of the plotting functionality.
 
 The plotting tests are split into two ``TestCase`` classes:
 
-- ``DefectTransitionLevelPlotsTestCase``: tests ``DefectThermodynamics.plot_transition_levels``
-- ``DefectFormationEnergiesPlotsTestCase``: tests ``DefectThermodynamics.plot`` (formation energy diagrams)
+- ``DefectTransitionLevelPlotsTestCase``: tests
+  ``DefectThermodynamics.plot_transition_levels``
+- ``DefectFormationEnergiesPlotsTestCase``: tests ``DefectThermodynamics.plot``
+  (formation energy diagrams)
 
-Both build on ``DefectThermodynamicsSetupMixin`` (from ``test_thermodynamics``), only loading/defining
-extra objects (in ``setUpClass``) where the mixin does not already provide them.
+Both build on ``DefectThermodynamicsSetupMixin`` (from
+``test_thermodynamics``), only loading/defining extra objects (in
+``setUpClass``) where the mixin does not already provide them.
 """
 
 import colorsys

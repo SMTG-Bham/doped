@@ -392,14 +392,14 @@ class DefectStencilingTest(unittest.TestCase):
         Tests stenciling from the original 13.0 x 13.0 x 14.9 Å 81-atom Se
         supercell to a 20.5 x 20.0 x 20.3 Å 234-atom Se supercell.
 
-        234-atom supercell was generated from
-        ``DefectsGenerator(prim_Se, supercell_gen_kwargs={"min_dist":20})``.
-        These supercells were explicitly tested by performing hybrid DFT
-        relaxations and comparing to directly-generated defects (see
-        https://doi.org/10.1039/D4EE04647A). Note: previously we got
-        non-tile-matching supercells for this 20Å target_supercell (raising
-        "Note that the atomic position basis..." warnings), but updated
-        pre-stenciling re-orientation now returns tile-matching supercells.
+        234-atom supercell was generated from ``DefectsGenerator(prim_Se,
+        supercell_gen_kwargs={"min_dist":20})``. These supercells were
+        explicitly tested by performing hybrid DFT relaxations and comparing to
+        directly-generated defects (see https://doi.org/10.1039/D4EE04647A).
+        Note: previously we got non-tile-matching supercells for this 20Å
+        target_supercell (raising "Note that the atomic position basis..."
+        warnings), but updated pre-stenciling re-orientation now returns
+        tile-matching supercells.
         """
         # Note: Direct structure comparisons are the most sensitive tests here, and can break with
         # updated edge-site handling -- which may be fine if _validate_stenciled_supercell passes.
@@ -492,8 +492,8 @@ class DefectStencilingTest(unittest.TestCase):
         to ``get_defect_in_supercell`` for Se defects stenciled to the same 20Å
         supercell.
 
-        234-atom supercell was generated from
-        ``DefectsGenerator(prim_Se, supercell_gen_kwargs={"min_dist":20})``.
+        234-atom supercell was generated from ``DefectsGenerator(prim_Se,
+        supercell_gen_kwargs={"min_dist":20})``.
         """
         defect_entry = self.Se_intrinsic_thermo.defect_entries["Se_i_C2_-2"]
         expanded_defect_supercell, corresponding_bulk = get_defect_in_supercell(

@@ -997,14 +997,13 @@ def _get_min_image_distances_from_matrices(matrices: np.ndarray) -> np.ndarray:
     Get the minimum image distances for a batch of lattice matrices at once,
     with fully vectorised ``numpy`` enumeration.
 
-    Exact equivalent of
-    ``_get_min_image_distance_from_matrix(..., normalised=True)`` for each
-    matrix (but orders of magnitude faster than looping over ``pymatgen``'s
-    ``get_points_in_sphere``): all lattice vectors within the max possible min
-    image distance (``2^(1/6)`` for unit volume) are enumerated, using the
-    standard reciprocal-lattice bounding box to determine the required integer
-    coefficient ranges, and grouping matrices by required range for batched
-    computation.
+    Exact equivalent of ``_get_min_image_distance_from_matrix(...,
+    normalised=True)`` for each matrix (but orders of magnitude faster than
+    looping over ``pymatgen``'s ``get_points_in_sphere``): all lattice vectors
+    within the max possible min image distance (``2^(1/6)`` for unit volume)
+    are enumerated, using the standard reciprocal-lattice bounding box to
+    determine the required integer coefficient ranges, and grouping matrices by
+    required range for batched computation.
 
     Args:
         matrices (np.ndarray):
@@ -1125,7 +1124,8 @@ def get_pmg_cubic_supercell_dict(struct: Structure, uc_range: tuple = (1, 200)) 
 
     Returns:
         dict:
-        ``{Number of Unit Cells: {"P": transformation matrix, "min_dist": minimum image distance}}``
+        ``{Number of Unit Cells: {"P": transformation matrix, "min_dist":
+        minimum image distance}}``
     """
     pmg_supercell_dict = {}
     prim_min_dist = get_min_image_distance(struct)
