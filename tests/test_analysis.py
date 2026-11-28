@@ -2973,7 +2973,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             i in str(w[-1].message)
             for i in [
                 "The dielectric constant (`dielectric`) is needed to compute finite-size charge correct",
-                "Formation energies and transition levels of charged defects will likely be very inacc",
+                "Formation energies and transition levels of charged defects will likely be inacc",
             ]
         )
 

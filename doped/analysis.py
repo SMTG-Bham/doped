@@ -2763,7 +2763,7 @@ class DefectParser:
         ``DefectParser`` object. By default, the
         ``DefectParser.defect_entry.name`` attribute (later used to label
         defects in plots) is set to the defect_path folder name (if it is a
-        recognised defect name), else it is set to the default `doped`` name
+        recognised defect name), else it is set to the default ``doped`` name
         for that defect (using the estimated `unrelaxed` defect structure, for
         the point group and neighbour distances).
 

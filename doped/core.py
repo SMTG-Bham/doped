@@ -2555,11 +2555,11 @@ class Defect(core.Defect):
                 (Default = False)
             ideal_threshold (float):
                 Threshold for increasing supercell size (beyond that which
-                satisfies ``min_image_distance`` and `min_atoms``) to achieve
+                satisfies ``min_image_distance`` and ``min_atoms``) to achieve
                 an ideal supercell matrix (i.e. a diagonal expansion of the
                 primitive or conventional cell). Supercells up to
-                ``1 + perfect_cell_threshold`` times larger (rounded up) are
-                trialled, and will instead be returned if they yield an ideal
+                ``1 + ideal_threshold`` times larger (rounded up) are trialled,
+                and will instead be returned if they yield an ideal
                 transformation matrix (if ``sc_mat`` is ``None``).
                 (Default = 0.1; i.e. 10% larger than the minimum size)
             min_length (float):

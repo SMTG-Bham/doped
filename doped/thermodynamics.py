@@ -5662,8 +5662,8 @@ class FermiSolver(MSONable):
     def py_sc_fermi_dos(self) -> "DOS | None":
         """
         ``py-sc-fermi`` ``DOS`` object derived from
-        ``self.defect_thermodynamics.bulk_dos``, for use with the ``py-sc-
-        fermi`` backend (``None`` if not activated).
+        ``self.defect_thermodynamics.bulk_dos``, for the ``py-sc-fermi``
+        backend (``None`` if not activated).
 
         Re-derived automatically if ``self.defect_thermodynamics.bulk_dos`` is
         reassigned.
@@ -8805,8 +8805,8 @@ def _get_py_sc_fermi_dos_from_fermi_dos(
 ) -> "DOS":
     """
     Given an input ``pymatgen`` ``FermiDos`` object, return a corresponding
-    ``py-sc-fermi`` ``DOS`` object (which can then be used with the ``py-sc-
-    fermi`` ``FermiSolver`` backend).
+    ``py-sc-fermi`` ``DOS`` object (for use with the ``py-sc-fermi``
+    ``FermiSolver`` backend).
 
     Args:
         fermi_dos (FermiDos):

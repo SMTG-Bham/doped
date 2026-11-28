@@ -803,11 +803,13 @@ class DefectStencilingTest(unittest.TestCase):
         from doped.utils.stenciling import get_defect_in_supercell
 
         CdTe_prim = Structure.from_file("examples/CdTe/relaxed_primitive_POSCAR")
-        defect_gen = DefectsGenerator(CdTe_prim,supercell_gen_kwargs={'min_image_distance': 10})
+        defect_gen = DefectsGenerator(CdTe_prim, supercell_gen_kwargs={"min_image_distance": 10})
         defect_gen.generate_complex_chains(["v_Cd", "v_Cd"], chain_length=2, max_separation=5.0)
 
-        complex_de = defect_gen['v_Cd-4.62-v_Cd-C2v_+2']
-        template_supercell = DefectsGenerator(CdTe_prim,supercell_gen_kwargs={'min_image_distance': 20}).bulk_supercell
+        complex_de = defect_gen["v_Cd-4.62-v_Cd-C2v_0"]
+        template_supercell = DefectsGenerator(
+            CdTe_prim, supercell_gen_kwargs={"min_image_distance": 20}
+        ).bulk_supercell
 
         stencilled_complex, bulk = get_defect_in_supercell(
             complex_de,
@@ -815,7 +817,10 @@ class DefectStencilingTest(unittest.TestCase):
         )
 
         def get_vacancy_indices(defect_supercell, bulk_supercell, tol=0.5):
-            """Indices of bulk sites with no defect-supercell atom within ``tol`` Å."""
+            """
+            Indices of bulk sites with no defect-supercell atom within ``tol``
+            Å.
+            """
             dists = bulk_supercell.lattice.get_all_distances(
                 bulk_supercell.frac_coords, defect_supercell.frac_coords
             )
@@ -828,7 +833,7 @@ class DefectStencilingTest(unittest.TestCase):
         assert len(stencilled_complex) == len(template_supercell) - 2
 
         # check two missing sites are both Cd
-        vac_indices, dists = get_vacancy_indices(stencilled_complex, bulk)
+        vac_indices, _dists = get_vacancy_indices(stencilled_complex, bulk)
         assert [bulk[i].specie.symbol for i in vac_indices] == ["Cd", "Cd"]
 
         # vacancy separation matches the original complex
@@ -841,4 +846,3 @@ class DefectStencilingTest(unittest.TestCase):
         assert StructureMatcher_scan_stol(
             template_supercell, bulk, "fit", max_stol=0.02, primitive_cell=True
         )
-
