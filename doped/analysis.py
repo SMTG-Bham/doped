@@ -317,7 +317,7 @@ def defect_sites_from_structures(
         len(defect_supercell), len(bulk_supercell)
     ):
         # over 25% of sites identified as point defects, suggesting mismatching supercell definitions
-        # (warned in ``get_defect_type_and_site_indices``), so fall back to the single point defect case:
+        # (warned in ``get_defect_site_indices``), so fall back to the single point defect case:
         warnings.warn(
             f"{len(point_defects)} point defects were identified with ``site_tol`` = {site_tol} (over 25% "
             f"of the supercell sites), suggesting mismatching defect and bulk supercell definitions (see "
@@ -854,6 +854,32 @@ def defect_from_structures(
         guessed_initial_defect_structure,
         unrelaxed_defect_structure,
     )
+
+
+def _needs_charge_correction(defect_entry: DefectEntry, tolerance: float | None = None) -> bool:
+    """
+    Whether finite-size charge corrections apply to ``defect_entry``; i.e. for
+    charged defects, and neutral defect complexes with charged constituents
+    (``DefectEntry.constituent_charge_states``).
+
+    If ``tolerance`` (in eV) is set, neutral complexes are only included if
+    their correction could exceed it; i.e. if their unscreened correction (for
+    a dielectric constant of 1; the upper bound) does, which is not the case
+    for e.g. very large supercells.
+    """
+    if defect_entry.charge_state:
+        return True
+    with contextlib.suppress(Exception), warnings.catch_warnings():  # e.g. undetermined oxidation states
+        warnings.simplefilter("ignore")
+        if not any(defect_entry.constituent_charge_states or []):
+            return False
+        if tolerance is None:
+            return True
+        from doped.corrections import get_kumagai_correction  # avoid circular import
+
+        unscreened_correction = get_kumagai_correction(defect_entry, dielectric=1, verbose=False)
+        return abs(unscreened_correction.correction_energy) > tolerance
+    return False
 
 
 def defect_and_info_from_structures(
@@ -1553,10 +1579,11 @@ class DefectsParser:
             )
 
         # check if any charged defects present, no dielectric but skip_corrections not set to False:
-        charged_defects_present = any(
-            defect_entry.charge_state != 0 for defect_entry in parsed_defect_entries
-        )
-        if charged_defects_present and self.dielectric is None and not skip_corrections:
+        if (
+            self.dielectric is None
+            and not skip_corrections
+            and any(_needs_charge_correction(i, self.error_tolerance) for i in parsed_defect_entries)
+        ):
             warnings.warn(
                 "The dielectric constant (`dielectric`) is needed to compute finite-size charge "
                 "corrections, but none was provided, so charge corrections have been skipped "
@@ -2983,20 +3010,25 @@ class DefectParser:
         if dielectric is not None:
             dp.defect_entry.calculation_metadata["dielectric"] = _get_dielectric_tensor(dielectric).copy()
 
-        elif not skip_corrections and charge_state != 0:
-            warnings.warn(
-                "The dielectric constant (`dielectric`) is needed to compute finite-size charge "
-                "corrections, but none was provided, so charge corrections will be skipped "
-                "(`skip_corrections = True`). Formation energies and transition levels of charged "
-                "defects will likely be very inaccurate without charge corrections!"
-            )
+        elif not skip_corrections:
+            # warn for charged defects, and neutral defect complexes with charged constituents whose
+            # correction could exceed ``error_tolerance`` (not for e.g. very large supercells):
+            if _needs_charge_correction(defect_entry, error_tolerance):
+                warnings.warn(
+                    "The dielectric constant (`dielectric`) is needed to compute finite-size charge "
+                    "corrections, but none was provided, so charge corrections will be skipped "
+                    "(`skip_corrections = True`). Formation energies and transition levels of charged "
+                    "defects will likely be inaccurate without charge corrections!"
+                )
             skip_corrections = True
 
-        if not skip_corrections and defect_entry.charge_state != 0:
-            # no finite-size charge corrections by default for neutral defects
-            skip_corrections = dp._check_and_load_appropriate_charge_correction_data()
+        if not skip_corrections:  # parse the (site) potentials, for all charge states...
+            with warnings.catch_warnings():
+                if not defect_entry.charge_state:  # ...which are not required for neutral defects (for
+                    warnings.simplefilter("ignore")  # which there is no potential alignment term)
+                dp._check_and_load_appropriate_charge_correction_data()
 
-        if not skip_corrections and defect_entry.charge_state != 0:
+        if not skip_corrections and _needs_charge_correction(defect_entry):  # charged (constituents)
             dp.apply_corrections()
 
         return dp
@@ -3029,25 +3061,28 @@ class DefectParser:
         if efnv_data_available:
             try:
                 self.load_eFNV_data()
-                return False
+                return
             except Exception as exc:
                 kumagai_exc = exc
 
-        if not fnv_data_available:
+        if not fnv_data_available:  # only the point charge term of the correction is then applied
             if kumagai_exc is None:
                 warnings.warn(
-                    "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. "
-                    "These are needed to perform the finite-size charge corrections. "
-                    "Charge corrections will not be applied for this defect."
+                    "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. These are "
+                    "needed to compute the potential alignment term of the finite-size charge "
+                    "corrections, so only the point charge term will be applied for this defect (usually "
+                    "the larger term, but the correction may still be inaccurate, depending on the "
+                    "supercell size and shape, and the dielectric screening)."
                 )
             else:
                 warnings.warn(
                     f"`OUTCAR` files (needed to compute the Kumagai (eFNV) charge correction) in the "
                     f"defect or bulk folder were unable to be parsed, giving the following error message:"
                     f"\n{kumagai_exc}\n"
-                    f"-> Charge corrections will not be applied for this defect."
+                    f"-> Only the point charge term of the charge correction will be applied for this "
+                    f"defect."
                 )
-            return True
+            return
 
         try:
             self.load_FNV_data()
@@ -3061,11 +3096,9 @@ class DefectParser:
             warnings.warn(
                 f"{kumagai_exc_message} this error message when attempting to parse defect & bulk "
                 f"`LOCPOT` files to compute the Freysoldt (FNV) charge correction:"
-                f"\n{freysoldt_exc}\n-> Charge corrections will not be applied for this defect."
+                f"\n{freysoldt_exc}\n"
+                f"-> Only the point charge term of the charge correction will be applied for this defect."
             )
-            return True
-
-        return False
 
     def load_FNV_data(self, bulk_locpot_dict: dict | None = None):
         """
@@ -3093,10 +3126,6 @@ class DefectParser:
         Returns:
             ``bulk_locpot_dict`` for reuse in parsing other defect entries.
         """
-        if not self.defect_entry.charge_state:
-            # no charge correction if charge is zero
-            return None
-
         bulk_locpot_dict = (
             bulk_locpot_dict
             or self.kwargs.get("bulk_locpot_dict", None)
@@ -3151,10 +3180,6 @@ class DefectParser:
         Returns:
             ``bulk_site_potentials`` to reuse in parsing other defect entries.
         """
-        if not self.defect_entry.charge_state:
-            # don't need to load outcars if charge is zero
-            return None
-
         bulk_site_potentials = bulk_site_potentials or self.kwargs.get("bulk_site_potentials", None)
 
         if bulk_site_potentials is None:
@@ -3442,9 +3467,6 @@ class DefectParser:
             )
 
     def _apply_corrections(self):
-        if not self.defect_entry.charge_state:  # no charge correction if charge is zero
-            return
-
         # try run Kumagai (eFNV) correction if required info available:
         if (
             self.defect_entry.calculation_metadata.get("bulk_site_potentials", None) is not None
@@ -3457,25 +3479,12 @@ class DefectParser:
         ) and self.defect_entry.calculation_metadata.get("defect_locpot_dict"):
             self.defect_entry.get_freysoldt_correction(verbose=False, error_tolerance=self.error_tolerance)
 
-        else:
-            raise ValueError(
-                "No charge correction performed! Missing required metadata in "
-                "defect_entry.calculation_metadata ('bulk/defect_site_potentials' for Kumagai ("
-                "eFNV) correction, or 'bulk/defect_locpot_dict' for Freysoldt (FNV) correction) -- these "
-                "are loaded with either the load_eFNV_data() or load_FNV_data() methods for "
-                "DefectParser."
-            )
-
-        if (
-            self.defect_entry.charge_state != 0
-            and (not self.defect_entry.corrections or sum(self.defect_entry.corrections.values())) == 0
-        ):
-            warnings.warn(
-                f"No charge correction computed for {self.defect_entry.name} with charge"
-                f" {self.defect_entry.charge_state:+}, indicating problems with the required data for "
-                f"the charge correction (i.e. dielectric constant, LOCPOT files for Freysoldt "
-                f"correction, OUTCAR (with ICORELEVEL = 0) for Kumagai correction etc)."
-            )
+        else:  # no potentials; point charge term only (which is the full correction for neutral complexes)
+            with warnings.catch_warnings():  # (already warned when attempting to parse the potentials)
+                warnings.filterwarnings("ignore", message="The site potentials")
+                self.defect_entry.get_kumagai_correction(
+                    verbose=False, error_tolerance=self.error_tolerance
+                )
 
     def __repr__(self):
         """
