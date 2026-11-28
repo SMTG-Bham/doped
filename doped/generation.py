@@ -1222,6 +1222,49 @@ def _get_charge_states(
     }
 
 
+def _get_most_probable_splits(constituent_probabilities: Sequence[dict[int, float]]) -> dict[int, tuple]:
+    """
+    Get the most probable split of each possible total charge state of a defect
+    complex over its constituent point defects.
+
+    Constituents are added one at a time, keeping the best split of those added
+    so far for each total charge they can sum to. As the probabilities just
+    multiply, this gives the same (globally best) splits as enumerating every
+    combination of constituent charges. Splits are ranked by highest
+    probability (the product of the constituent charge state probabilities),
+    then least charge separation (sum of squared constituent charges).
+
+    Args:
+        constituent_probabilities (Sequence[dict[int, float]]):
+            Charge states and corresponding probabilities
+            (``{charge state: probability}``) of each constituent.
+
+    Returns:
+        dict[int, tuple]:
+            Most probable split of each total charge state, as ``{total charge
+            state: (probability, sum of squared charges, constituent charges
+            of the first such split, number of such (tied) splits, summed
+            constituent charges of the tied splits)}``.
+    """
+    best: dict[int, tuple] = {0: (1.0, 0, (), 1, np.zeros(0))}
+    for probabilities in constituent_probabilities:
+        combined: dict[int, tuple] = {}
+        for (total, (probability, sum_sq, charges, n_tied, sums)), (q, p) in product(
+            best.items(), probabilities.items()
+        ):
+            new = (probability * p, sum_sq + q**2, (*charges, q), n_tied, np.append(sums, n_tied * q))
+            old = combined.get(total + q, (-1, 0))  # (-1 if no split for this total charge yet)
+            tied = math.isclose(new[0], old[0], rel_tol=1e-9)  # equally probable
+            new_rank, old_rank = ((0 if tied else -s[0], s[1]) for s in (new, old))
+            if new_rank < old_rank:
+                combined[total + q] = new
+            elif new_rank == old_rank:  # tied splits
+                combined[total + q] = (*old[:3], old[3] + n_tied, old[4] + new[4])
+        best = combined
+
+    return best
+
+
 def _guess_complex_charge_states(
     defect_complex: DefectComplex, probability_threshold: float = 0.0075
 ) -> tuple[list[int], list[dict]]:
@@ -1275,22 +1318,12 @@ def _guess_complex_charge_states(
         probabilities[0] = 1.0
         constituent_probabilities.append(probabilities)
 
-    # most probable decomposition of each total charge state over the constituents, adding one constituent
-    # at a time for efficiency (as for the charge split in ``_get_constituent_charge_states``);
+    # most probable decomposition of each total charge state over the constituents, with the charge
+    # magnitude factor of the total charge state, as for point defects (neutral: probability of 1);
     # {total charge state: (probability, decomposition)}:
-    distribution: dict[int, tuple[float, tuple[int, ...]]] = {0: (1.0, ())}
-    for probabilities in constituent_probabilities:
-        combined: dict[int, tuple[float, tuple[int, ...]]] = {}
-        for (total, (probability, combo)), (charge_state, factor) in product(
-            distribution.items(), probabilities.items()
-        ):
-            if probability * factor > combined.get(total + charge_state, (0.0, ()))[0]:
-                combined[total + charge_state] = (probability * factor, (*combo, charge_state))
-        distribution = combined
-
-    # charge magnitude factor of the total charge state, as for point defects (neutral: probability of 1):
     distribution = {
-        q: (p * _defect_vs_host_charge_probability(q), combo) for q, (p, combo) in distribution.items()
+        q: (p * _defect_vs_host_charge_probability(q), combo)
+        for q, (p, _sum_sq, combo, *_tied) in _get_most_probable_splits(constituent_probabilities).items()
     }
     charge_state_list = [q for q, (p, _combo) in distribution.items() if p > probability_threshold]
     # set charge_state_range to min/max of range, ensuring range is extended to 0, as for point
@@ -1370,39 +1403,21 @@ def _get_constituent_charge_states(defect_complex: DefectComplex, charge_state: 
             raised if the oxidation state probabilities cannot be determined
             (e.g. if oxidation states are not assigned).
     """
-    # constituents are added one at a time (as in ``_guess_complex_charge_states``), keeping the best split
-    # of those added so far for each total charge they can sum to; only the full complex must sum to
-    # ``charge_state`` (looked up at the end). As the probabilities just multiply, this gives the same
-    # (globally best) split as enumerating every combination of constituent charges. Splits are ranked by
-    # highest probability, then least charge separation (sum of squared charges);
-    # {total charge: (*rank, charges of the first such split, number of such (tied) splits, their sum)}:
-    best: dict[int, tuple] = {0: (1.0, 0, (), 1, np.zeros(0))}
     orig_oxi_states = [  # (checks vacancy oxi state validity first)
         get_defect_site_orig_oxi_state(defect) for defect in defect_complex.defects
     ]
     host_species = defect_complex.structure.types_of_species  # (unique, in order of appearance)
-    max_host_oxi_magnitude = round(max(abs(specie.oxi_state) for specie in host_species))
-    for defect, orig_oxi in zip(defect_complex.defects, orig_oxi_states, strict=True):
-        combined: dict[int, tuple] = {}
-        for (total, (probability, sum_sq, charges, n_tied, sums)), (oxi, p) in product(
-            best.items(), _get_possible_oxi_states(defect, split=True).items()
-        ):
-            if p <= 1e-7:  # negligible (vacancy charges > two beyond neutral / one beyond fully-ionised)
-                continue
-            q = oxi - orig_oxi
-            # host-relative charge factor, as in charge state guessing:
-            vs_host = _defect_vs_host_charge_probability(q, max_host_oxi_magnitude)
-            new_sums = np.append(sums, n_tied * q)
-            new = (probability * p * vs_host, sum_sq + q**2, (*charges, q), n_tied, new_sums)
-            old = combined.get(total + q, (-1, 0))  # (-1 if no split for this total charge yet)
-            tied = math.isclose(new[0], old[0], rel_tol=1e-9)  # equally probable
-            new_rank, old_rank = ((0 if tied else -s[0], s[1]) for s in (new, old))
-            if new_rank < old_rank:
-                combined[total + q] = new
-            elif new_rank == old_rank:  # tied splits
-                combined[total + q] = (*old[:3], old[3] + n_tied, old[4] + new[4])
-        best = combined
-
+    max_host_oxi = round(max(abs(specie.oxi_state) for specie in host_species))
+    best = _get_most_probable_splits(
+        [
+            {  # with the host-relative charge factor, as in charge state guessing:
+                oxi - orig_oxi: p * _defect_vs_host_charge_probability(oxi - orig_oxi, max_host_oxi)
+                for oxi, p in _get_possible_oxi_states(defect, split=True).items()
+                if p > 1e-7  # else negligible (vacancies > two beyond neutral / one beyond fully-ionised)
+            }
+            for defect, orig_oxi in zip(defect_complex.defects, orig_oxi_states, strict=True)
+        ]
+    )
     if charge_state not in best:
         return None
     *_rank, charges, n_tied, sums = best[charge_state]
@@ -1433,7 +1448,11 @@ def guess_defect_charge_states(
     probabilities above ``probability_threshold``, the most probable charge
     state is included, and if the resulting charge state range is only {0}
     (e.g. for elemental systems) or the defect is a homovalent substitution
-    then (-1, 0, +1) at minimum is included.
+    then (-1, 0, +1) at minimum is included. Note that for metallic systems,
+    typically only neutral defects should be considered (charged defect
+    supercells not being meaningful, with any added charge just delocalised
+    over the host states at the Fermi level), for which ``neutral_only=True``
+    can be used with |DefectsGenerator|.
 
     For substitutions and interstitials, the oxidation state probabilities are
     those of the corresponding defect element (as given by their prevalence in
@@ -1614,12 +1633,11 @@ def get_ideal_supercell_matrix(
             matrix. (Default = False)
         ideal_threshold (float):
             Threshold for increasing supercell size (beyond that which
-            satisfies ``min_image_distance`` and `min_atoms``) to achieve an
+            satisfies ``min_image_distance`` and ``min_atoms``) to achieve an
             ideal supercell matrix (i.e. a diagonal expansion of the primitive
-            or conventional cell). Supercells up to
-            ``1 + perfect_cell_threshold`` times larger (rounded up) are
-            trialled, and will instead be returned if they yield an ideal
-            transformation matrix.
+            or conventional cell). Supercells up to ``1 + ideal_threshold``
+            times larger (rounded up) are trialled, and will instead be
+            returned if they yield an ideal transformation matrix.
             (Default = 0.1; i.e. 10% larger than the minimum size)
         verbose (bool):
             Whether to print out extra information about the supercell search.
@@ -2027,7 +2045,10 @@ class DefectsGenerator(MSONable):
                   skip defect generation for that defect type entirely.
                 - ``{defect}_charge_states`` to specify the charge states to use
                   for all defects of that type (as a list of integers).
-                - ``neutral_only`` to only generate neutral charge states.
+                - ``neutral_only`` to only generate neutral charge states;
+                  recommended for metallic systems, where charged defect
+                  supercells are not meaningful (any added charge just being
+                  delocalised over the host states at the Fermi level).
                 - ``symprec`` for ``get_sga_and_symprec()``,
                   ``get_primitive_structure``, defect object initialisation
                   etc. Default is ``0.01``.
