@@ -15,22 +15,64 @@ from numpy.typing import ArrayLike
 from pymatgen.core.structure import Composition, Lattice, PeriodicSite, SiteCollection, Structure
 from pymatgen.core.structure_matcher import get_linear_assignment_solution, pbc_shortest_vectors
 from pymatgen.optimization.neighbors import find_points_in_spheres
-from pymatgen.util.coord import all_distances
+from pymatgen.util.coord import all_distances, lattice_points_in_supercell
 from pymatgen.util.typing import SpeciesLike
+from scipy.optimize import linear_sum_assignment
 from scipy.spatial import KDTree
 
 from doped.utils import _warn_parameter_order
 from doped.utils.efficiency import _parse_site_species_str, get_element_indices
 
 
-def get_defect_type_and_composition_diff(
+def get_composition_diff(
+    composition_1: Structure | Composition, composition_2: Structure | Composition
+) -> dict[str, int]:
+    """
+    Get the difference in composition between two |Structure|/|Composition|s.
+
+    Used in ``doped`` to get the composition differences between defect and
+    bulk supercells.
+
+    Args:
+        composition_1 (|Structure| | |Composition|):
+            The defect structure or composition.
+        composition_2 (|Structure| | |Composition|):
+            The bulk structure or composition.
+
+    Returns:
+        dict[str, int]:
+            The (non-zero) differences in the number of atoms of each element
+            in ``composition_1`` relative to ``composition_2`` (e.g.
+            ``{"Cd": -1, "Te": 1}`` for a ``Te_Cd`` antisite).
+    """
+    comp_1_dict = (
+        composition_1.composition if isinstance(composition_1, Structure) else composition_1
+    ).get_el_amt_dict()
+    comp_2_dict = (
+        composition_2.composition if isinstance(composition_2, Structure) else composition_2
+    ).get_el_amt_dict()
+    return {
+        element: diff
+        for element in comp_1_dict | comp_2_dict
+        if (diff := int(comp_1_dict.get(element, 0) - comp_2_dict.get(element, 0))) != 0
+    }
+
+
+def guess_defect_type_from_composition_diff(
     defect: Structure | Composition,
     bulk: Structure | Composition,
     _parameter_order_warn: bool = True,
-) -> tuple[str, dict]:
+) -> str:
     """
-    Get the difference in composition between a bulk structure and a defect
-    structure.
+    Guess the defect type from the difference in composition between a defect
+    structure and a bulk structure (see ``get_composition_diff``).
+
+    Note that the composition difference alone cannot distinguish e.g. a
+    substitution from a separated vacancy + interstitial pair; see
+    ``get_point_defect_types_and_site_indices`` for the point defects
+    identified by site matching. This function assumes a point defect (i.e.
+    substitution rather than vacancy + interstitial pair) where possible,
+    otherwise a defect complex ("complex").
 
     Args:
         defect (|Structure| | |Composition|):
@@ -39,24 +81,13 @@ def get_defect_type_and_composition_diff(
             The bulk structure or composition.
 
     Returns:
-        tuple[str, dict[str, int]]:
-            The defect type (``interstitial``, ``vacancy``, ``substitution`` or
-            ``complex``) and the composition difference between the bulk and
-            defect structures as a dictionary.
+        str:
+            The guessed defect type (``interstitial``, ``vacancy``,
+            ``substitution`` or ``complex``).
     """
     if _parameter_order_warn:
-        _warn_parameter_order("get_defect_type_and_composition_diff")  # TODO: Remove in doped v4.1
-    bulk_comp = bulk.composition if isinstance(bulk, Structure) else bulk
-    defect_comp = defect.composition if isinstance(defect, Structure) else defect
-
-    bulk_comp_dict = bulk_comp.get_el_amt_dict()
-    defect_comp_dict = defect_comp.get_el_amt_dict()
-
-    composition_diff = {
-        element: int(defect_amount - bulk_comp_dict.get(element, 0))
-        for element, defect_amount in defect_comp_dict.items()
-        if int(defect_amount - bulk_comp_dict.get(element, 0)) != 0
-    }
+        _warn_parameter_order("guess_defect_type_from_composition_diff")  # TODO: Remove in doped v4.1
+    composition_diff = get_composition_diff(defect, bulk)
 
     if len(composition_diff) == 1 and next(iter(composition_diff.values())) == 1:
         defect_type = "interstitial"
@@ -69,12 +100,11 @@ def get_defect_type_and_composition_diff(
 
     if len(composition_diff) > 5:  # likely a mistake, warn user:
         warnings.warn(
-            f"The composition difference between the bulk ({bulk_comp_dict}) and defect "
-            f"({defect_comp_dict}) structures is quite large, suggesting either a large complex defect "
-            f"or a mistake in the inputs. Beware!"
+            f"The composition difference between the defect and bulk structures ({composition_diff}) is "
+            f"quite large, suggesting either a large complex defect or a mistake in the inputs. Beware!"
         )
 
-    return defect_type, composition_diff
+    return defect_type
 
 
 def _is_split_interstitial(
@@ -123,28 +153,59 @@ def _is_split_interstitial(
     )
 
 
-def get_defect_type_and_site_indices(
+def _get_site_dist_tols(
+    bulk_supercell: Structure,
+    site_tol: float | None,
+    abs_tol: bool,
+    site_indices: list[int] | np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    Get the distance tolerance for site matching of each bulk site (or only
+    ``site_indices``), as used in ``get_defect_site_indices``.
+
+    This is ``inf`` if ``site_tol`` is ``None`` (then only unmatched sites are
+    considered defect sites), otherwise ``site_tol`` x the shortest bond length
+    of the site (to any species, floored at 1 Å), or ``site_tol`` in Å if
+    ``abs_tol``.
+    """
+    indices = (
+        np.arange(len(bulk_supercell)) if site_indices is None else np.asarray(site_indices, dtype=int)
+    )
+    site_dist_tols = np.full(len(indices), np.inf if site_tol is None else site_tol, dtype=float)
+    if site_tol is not None and not abs_tol:
+        dists = bulk_supercell.lattice.get_all_distances(
+            bulk_supercell.frac_coords[indices], bulk_supercell.frac_coords
+        )
+        dists[np.arange(len(indices)), indices] = np.inf  # exclude self-distances
+        site_dist_tols *= np.maximum(dists.min(axis=1), 1)  # shortest bond lengths, floored at 1 Å
+    return site_dist_tols
+
+
+def get_defect_site_indices(
     defect_supercell: Structure,
     bulk_supercell: Structure,
     site_tol: float | None = None,  # TODO: Change to 0.4 and add complex defect handling
     abs_tol: bool = False,
     use_oxi_states: bool = False,
     rms: bool = False,
-) -> tuple[str, list[int], list[int]]:
+) -> tuple[list[int], list[int]]:
     """
-    Get the defect type, and indices of defect sites in the bulk (vacancies /
-    substitutions) and defect (interstitials / substitutions) supercells.
+    Get the indices of defect sites in the bulk (vacancies / substitutions) and
+    defect (interstitials / substitutions) supercells.
 
     Defect sites are determined by matching sites in the bulk and defect
     structures (by element and distances), according to ``site_tol``. If
     ``site_tol`` is set, split interstitials are also identified (see
     ``_is_split_interstitial``), with the bulk site returned as a missing site
     (even if the split-interstitial atoms are within the distance tolerance)
-    and both atoms as additional defect sites.
+    and both atoms as additional defect sites. See
+    ``get_point_defect_types_and_site_indices`` for the point defects (and
+    their types) which these sites correspond to.
 
     Note that this assumes consistent cell definitions (lattice vectors and
     bases) for the input defect and bulk supercells, and does not perform any
-    structural re-orientations.
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
 
     Args:
         defect_supercell (|Structure|):
@@ -178,9 +239,6 @@ def get_defect_type_and_site_indices(
             sites.
 
     Returns:
-        defect_type (str):
-            The type of defect as a string (``interstitial``, ``vacancy``,
-            ``substitution`` or ``complex``).
         missing_bulk_site_indices (list[int]):
             Indices of sites in the bulk structure that do not match any site
             in the defect structure (according to ``site_tol`` choice).
@@ -191,11 +249,12 @@ def get_defect_type_and_site_indices(
     bulk_composition = bulk_supercell.composition
     defect_composition = defect_supercell.composition
 
-    defect_type, comp_diff = get_defect_type_and_composition_diff(
+    defect_type = guess_defect_type_from_composition_diff(
         defect_composition, bulk_composition, _parameter_order_warn=False
     )  # internal call with correct (defect, bulk) ordering; don't warn
 
     if site_tol is None and defect_type == "complex":
+        comp_diff = get_composition_diff(defect_composition, bulk_composition)
         raise ValueError(
             f"Based on the composition difference between defect and bulk structures ({comp_diff}), "
             f"the defect is a complex defect, but ``site_tol`` is set to ``None`` which enforces the "
@@ -222,13 +281,7 @@ def get_defect_type_and_site_indices(
     additional_defect_site_indices = []
     missing_bulk_site_indices = []
 
-    # distance tolerance for each bulk site; ``inf`` if ``site_tol`` is ``None`` (then only unmatched sites
-    # are defect sites), otherwise ``site_tol`` x site's shortest bond or ``site_tol`` in Å if ``abs_tol``
-    site_dist_tols = np.full(len(bulk_supercell), np.inf if site_tol is None else site_tol, dtype=float)
-    if site_tol is not None and not abs_tol:
-        bulk_dists = bulk_supercell.distance_matrix
-        np.fill_diagonal(bulk_dists, np.inf)  # exclude self-distances
-        site_dist_tols *= np.maximum(bulk_dists.min(axis=1), 1)  # shortest bond lengths, floored at 1 Å
+    site_dist_tols = _get_site_dist_tols(bulk_supercell, site_tol, abs_tol)
 
     for elt_symbol in elt_symbols:
         bulk_species_fcoords, bulk_species_indices = get_coords_and_idx_of_species(
@@ -278,12 +331,13 @@ def get_defect_type_and_site_indices(
     # Sanity checks; reasonable number of defects detected, and matching lattice definitions:
     n_defect_sites = max(len(missing_bulk_site_indices), len(additional_defect_site_indices))
     if not n_defect_sites:
+        comp_diff = get_composition_diff(defect_composition, bulk_composition)
         warnings.warn(
             f"No defect sites could be identified from the defect and bulk supercells (composition "
             f"difference: {comp_diff}) with ``site_tol`` = {site_tol}, suggesting that ``site_tol`` is "
             f"too large, or that the defect and bulk supercells are equivalent."
         )
-        return defect_type, missing_bulk_site_indices, additional_defect_site_indices
+        return missing_bulk_site_indices, additional_defect_site_indices
 
     if n_defect_sites > 0.1 * len(bulk_supercell):  # >10% of sites flagged; likely spurious
         warnings.warn(
@@ -305,19 +359,126 @@ def get_defect_type_and_site_indices(
     # Note: This function checks (and warns, if necessary) for large mismatches between defect and bulk
     # supercells, where a common case is a symmetry-equivalent bulk supercell but with a different
     # basis/definition for the atomic positions (discussion:
-    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells )
-    # In theory, we could use orient_s2_like_s1 with allow_subset to shift the defect cell to match the
-    # (different definition) bulk cell, tracking the site matches, and accounting for the site matches
-    # properly with the charge corrections. But, beyond being a lot of work to allow the unnecessary (and
-    # usually easily fixed) case of mismatching supercells, which can also lead to other issues, it would
-    # require different definitions of 'defect supercell sites' (e.g. for a vacancy with a mismatching
-    # supercell definition, the supercell site should be the exact atom site in the bulk supercell, but
-    # this is now entirely different from the defect supercell). Also, the choice of matching orientation
-    # for the bulk supercell (and thus defect site) can become arbitrary in these situations, where there
-    # are many possible defect cell translations etc which match the bulk cell... Also difficulties with
-    # handling this for finite-size corrections.
+    # doped.readthedocs.io/en/latest/Troubleshooting.html#mis-matching-bulk-and-defect-supercells ).
+    # Such supercells are re-oriented to match upon parsing (``orient_defect_supercell_like_bulk``, in
+    # ``DefectParser.from_paths``; with the electrostatic potential data for finite-size corrections
+    # treated accordingly), so this warning should only be seen there for supercells which could not be
+    # matched in this way. Note that the matching orientation (and thus defect site) is typically one of
+    # many equivalent choices in such cases.
 
-    return defect_type, missing_bulk_site_indices, additional_defect_site_indices
+    return missing_bulk_site_indices, additional_defect_site_indices
+
+
+def get_point_defect_types_and_site_indices(
+    defect_supercell: Structure,
+    bulk_supercell: Structure,
+    site_tol: float | None = 0.4,
+    abs_tol: bool = False,
+    use_oxi_states: bool = False,
+    rms: bool = False,
+) -> list[tuple[str, int | None, int | None]]:
+    """
+    Determine the point defects present in the defect supercell, as their types
+    and indices of the defect sites in the bulk (vacancies / substitutions) and
+    defect (interstitials / substitutions) supercells.
+
+    Defect sites are determined with ``get_defect_site_indices`` (matching
+    sites in the bulk and defect structures by element and distance, according
+    to ``site_tol``, and identifying split interstitials). Missing bulk sites
+    are then paired with additional defect sites of a `different` species
+    within the site's distance tolerance as substitutions, with the remaining
+    missing bulk sites and additional defect sites giving vacancies and
+    interstitials respectively. Multiple point defects thus correspond to a
+    defect complex (e.g. a split vacancy, as a vacancy + interstitial +
+    vacancy).
+
+    Note that this assumes consistent cell definitions (lattice vectors and
+    bases) for the input defect and bulk supercells, and does not perform any
+    structural re-orientations (for which ``orient_defect_supercell_like_bulk``
+    can be used).
+
+    Args:
+        defect_supercell (|Structure|):
+            The defect supercell structure.
+        bulk_supercell (|Structure|):
+            The bulk supercell structure.
+        site_tol (float | None):
+            The (fractional) tolerance for matching sites between the defect
+            and bulk structures. If ``abs_tol`` is ``False`` (default), then
+            the distance threshold for matching each bulk site is set to the
+            product of ``site_tol`` and the shortest bond length of that site
+            in the bulk structure (i.e. its distance to the nearest other site,
+            of any species; floored at 1 Å), otherwise the value is used
+            directly (as a length in Å). If ``None``, a single point defect is
+            assumed, with its type determined by the composition difference
+            and its site as the site of largest mismatch. Default is 0.4.
+        abs_tol (bool):
+            Whether to use ``site_tol`` as an absolute distance tolerance (in
+            Å) instead of a fractional tolerance (in terms of the shortest bond
+            length of each bulk site). Default is ``False``.
+        use_oxi_states (bool):
+            Whether to use the oxidation states of the sites in the bulk and
+            defect structures when considering matching sites (such that e.g.
+            ``Fe3+`` and ``Fe2+`` would be considered different species).
+            Default is ``False``.
+        rms (bool):
+            Site mapping (using linear assignment) -- used to determine defect
+            sites -- will be that which minimises either the summed `squared`
+            distances (i.e. the RMS displacement; if ``rms`` is ``True``) or
+            the summed distances (if ``False``, default) between all paired
+            sites.
+
+    Returns:
+        list[tuple[str, int | None, int | None]]:
+            The point defects found, as ``(defect_type, bulk_site_index,
+            defect_site_index)`` tuples, where ``defect_type`` is
+            ``"vacancy"``, ``"substitution"`` or ``"interstitial"``, and the
+            bulk / defect site index is ``None`` for interstitials / vacancies
+            respectively.
+    """
+    missing_idxs, additional_idxs = get_defect_site_indices(
+        defect_supercell,
+        bulk_supercell,
+        site_tol=site_tol,
+        abs_tol=abs_tol,
+        use_oxi_states=use_oxi_states,
+        rms=rms,
+    )
+    if site_tol is None:  # single point defect, typed by the composition difference
+        return [
+            (
+                guess_defect_type_from_composition_diff(
+                    defect_supercell, bulk_supercell, _parameter_order_warn=False
+                ),
+                missing_idxs[0] if missing_idxs else None,
+                additional_idxs[0] if additional_idxs else None,
+            )
+        ]
+
+    pairs: list[tuple[int, int]] = []  # (missing bulk site, additional defect site) substitution pairs
+    if missing_idxs and additional_idxs:
+        dists = bulk_supercell.lattice.get_all_distances(
+            bulk_supercell.frac_coords[missing_idxs], defect_supercell.frac_coords[additional_idxs]
+        )
+        bulk_species, defect_species = (
+            [_parse_site_species_str(structure[i], wout_charge=not use_oxi_states) for i in idxs]
+            for structure, idxs in ((bulk_supercell, missing_idxs), (defect_supercell, additional_idxs))
+        )
+        site_dist_tols = _get_site_dist_tols(bulk_supercell, site_tol, abs_tol, site_indices=missing_idxs)
+        valid = (dists <= site_dist_tols[:, None]) & (
+            np.array(bulk_species)[:, None] != np.array(defect_species)[None, :]
+        )  # substituting species differs from the bulk site species, and within the site's tolerance
+        rows, cols = linear_sum_assignment(np.where(valid, dists**2 if rms else dists, 1e6))
+        pairs = [
+            (missing_idxs[r], additional_idxs[c]) for r, c in zip(rows, cols, strict=True) if valid[r, c]
+        ]
+
+    paired_missing, paired_additional = ({pair[i] for pair in pairs} for i in (0, 1))
+    return [
+        *(("substitution", bulk_idx, defect_idx) for bulk_idx, defect_idx in pairs),
+        *(("vacancy", idx, None) for idx in missing_idxs if idx not in paired_missing),
+        *(("interstitial", None, idx) for idx in additional_idxs if idx not in paired_additional),
+    ]
 
 
 def get_coords_and_idx_of_species(
@@ -490,6 +651,54 @@ def _create_unrelaxed_defect_structure(
     return unrelaxed_defect_structure
 
 
+def _get_interstitial_frac_coords_via_primitive(
+    bulk_supercell: Structure, symprec: float = 0.01, **interstitial_gen_kwargs
+) -> np.ndarray:
+    """
+    Get the fractional coordinates of all candidate interstitial sites in
+    ``bulk_supercell`` (from ``get_interstitial_sites``).
+
+    The candidate sites are generated in the primitive cell of
+    ``bulk_supercell`` and then unfolded to the supercell, which is faster.
+
+    Args:
+        bulk_supercell (|Structure|):
+            Bulk supercell structure.
+        symprec (float):
+            Symmetry precision (in Å) for determining the primitive cell, also
+            used as the distance tolerance for mapping ``bulk_supercell`` onto
+            it. (Default: 0.01)
+        **interstitial_gen_kwargs:
+            Keyword arguments for ``get_interstitial_sites``.
+
+    Returns:
+        np.ndarray:
+            ``(N, 3)`` array of candidate interstitial fractional coordinates
+            in ``bulk_supercell``.
+    """
+    from doped.generation import get_interstitial_sites
+    from doped.utils.symmetry import _get_supercell_to_prim_fold_map, get_primitive_structure
+
+    primitive = get_primitive_structure(bulk_supercell, symprec=symprec)
+    fold_map = (  # ``None`` if already primitive, or if no strict supercell -> primitive map is found
+        _get_supercell_to_prim_fold_map(bulk_supercell, primitive, symprec=symprec)
+        if len(primitive) < len(bulk_supercell)
+        else None
+    )
+    host = bulk_supercell if fold_map is None else primitive
+    equiv_fpos = np.array(
+        [fpos for *_, equiv in get_interstitial_sites(host, **interstitial_gen_kwargs) for fpos in equiv]
+    )
+    if fold_map is None:
+        return equiv_fpos
+
+    # invert the fold map (supercell -> primitive frac coords: ``f @ M + t``), and add the primitive
+    # lattice points within the supercell to get all images of each site in the supercell:
+    M, translation = fold_map
+    cosets = lattice_points_in_supercell(M)
+    return ((equiv_fpos - translation) @ np.linalg.inv(M) + cosets[:, None]).reshape(-1, 3) % 1
+
+
 def _guess_initial_defect_structure(
     unrelaxed_defect_structure: Structure,
     bulk_supercell: Structure,
@@ -519,17 +728,15 @@ def _guess_initial_defect_structure(
     if defect_type != "interstitial":
         return guessed_initial_defect_structure, defect_site_in_bulk
 
-    from doped.generation import _H_INTERSTITIAL_GEN_KWARGS, get_interstitial_sites
+    # (if defect_site_index was out of range interstitial will have been added at end)
+    defect_site_index = min(cast("int", defect_site_index), len(guessed_initial_defect_structure) - 1)
+    from doped.generation import _H_INTERSTITIAL_GEN_KWARGS
 
     # get closest candidate interstitial site in bulk supercell (based on default interstitial gen
     # settings) to the relaxed interstitial site, as this is likely the _initial_ interstitial site
     int_site = guessed_initial_defect_structure.pop(defect_site_index)
     int_gen_kwargs: dict[str, Any] = _H_INTERSTITIAL_GEN_KWARGS if int_site.species_string == "H" else {}
-    all_equiv_fpos = [  # all candidate interstitial frac coords in the bulk supercell
-        fpos
-        for *_, equiv_fpos in get_interstitial_sites(bulk_supercell, **int_gen_kwargs)
-        for fpos in equiv_fpos
-    ]
+    all_equiv_fpos = _get_interstitial_frac_coords_via_primitive(bulk_supercell, **int_gen_kwargs)
     closest_cand_int_fcoords = all_equiv_fpos[  # closest candidate interstitial frac coords
         np.argmin(bulk_supercell.lattice.get_all_distances(defect_site.frac_coords, all_equiv_fpos))
     ]
@@ -873,7 +1080,10 @@ def _get_site_mapping_from_coords_and_indices(
             if lattice is None
             else np.sqrt(pbc_shortest_vectors(lattice, subset_coords, superset_coords, return_d2=True)[1])
         )
-        site_matches, _ = get_linear_assignment_solution(dists**2 if rms else dists)
+        # summed distances are degenerate for collinear sites (I -> V vs I -> k -> V, with k on the I-V
+        # line; common in unrelaxed structures), so add a tiny concave term to favour fewer moved sites:
+        cost = dists**2 if rms else (dists + 1e-6 * np.sqrt(dists))
+        site_matches, _ = get_linear_assignment_solution(cost)
         matched_dists = dists[np.arange(len(site_matches)), site_matches]
 
     # convert to native Python types:
@@ -1187,7 +1397,8 @@ def get_dimer_bonds(structure: Structure, rtol: float = 1.05) -> dict[str, list[
     length.
 
     Args:
-        structure (|Structure|): The structure to get the dimer bond lengths for.
+        structure (|Structure|): The structure to get the dimer bond lengths
+            for.
         rtol (float):
             The relative tolerance to use for classifying bonds as dimer bonds,
             where distances < ``rtol * get_dimer_bond_length(elt, elt)`` are

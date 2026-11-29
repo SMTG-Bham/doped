@@ -5,7 +5,7 @@ Utility code and functions for generating & analysing defect supercells.
 import warnings
 from collections.abc import Sequence
 from functools import lru_cache
-from itertools import combinations, permutations, product
+from itertools import combinations, permutations
 from typing import Any, cast
 
 import numpy as np
@@ -136,7 +136,7 @@ def _get_min_image_distance_from_matrix(
     if min_dist <= 0:
         raise ValueError(
             "Minimum image distance less than or equal to zero! This is possibly due to a co-planar / "
-            "non-orthogonal lattice. Please check your inputs!"
+            "linearly dependent lattice. Please check your inputs!"
         )
 
     return round(min_dist, 4)  # round to 4 decimal places to avoid issues with tiny numerical differences
@@ -221,6 +221,11 @@ def _get_unwrapped_complex_frac_coords(
     if n_sites < 2:
         return list(frac_coords)
 
+    # unwrap the sites in a canonical order (sorted by their coordinates in the unit cell), so that the
+    # result (including the choice between equidistant periodic images) does not depend on the input order:
+    order = np.lexsort((np.round(frac_coords, 6) % 1).T[::-1])
+    frac_coords = frac_coords[order]
+
     # u_ij is the shortest vector from constituent i to any periodic image of constituent j (the 'minimum
     # image' of j, with u_ij in the Wigner-Seitz cell). The complex minimum image distance (CMID) is the
     # shortest distance from any constituent to a constituent of a neighbouring periodic copy of the
@@ -283,29 +288,41 @@ def _get_unwrapped_complex_frac_coords(
 
         if len(groups) > 1:
             # spread (n * variance) bounds pair separations, |r_i - r_j|^2 <= 2 * spread, so for the group
-            # centroids c_m & c_n, a lowering offset l has |c_m + l - c_n| <= sqrt(2 * spread) & thus
-            # |l| <= 2 * sqrt(2 * spread):
+            # centroids c_m & c_0 (group 0 fixed), a lowering offset l of group m has |c_m + l - c_0| <=
+            # sqrt(2 * spread) & thus |l| <= 2 * sqrt(2 * spread); search all such arrangements, unless too
+            # many (then keep the above unwrapping):
             cart = lattice.get_cartesian_coords(frac_coords + translations)
             spread = float(((cart - cart.mean(axis=0)) ** 2).sum())
             *_, shift_ints = lattice.get_points_in_sphere(  # 1.01 factor for rounding issues
                 np.array([[0, 0, 0]]), [0, 0, 0], r=2 * (2 * spread) ** 0.5 * 1.01, zip_results=False
             )
             shifts = np.array(shift_ints, dtype=int)  # (M, 3)
-            _MAX_COMPLEX_ARRANGEMENTS = 200000  # max group arrangements to search when minimising variance
-            if len(shifts) ** (len(groups) - 1) <= _MAX_COMPLEX_ARRANGEMENTS:  # else keep above unwrapping
-                arrangements = np.array(list(product(range(len(shifts)), repeat=len(groups) - 1)))
+            centroids = np.array([cart[grp].mean(axis=0) for grp in groups])
+            dists = np.linalg.norm(centroids[1:, None] + shifts @ lattice.matrix - centroids[0], axis=-1)
+            candidates = [np.flatnonzero(row <= (2 * spread) ** 0.5 * 1.01) for row in dists]
+            # max group arrangements to search for minimising the variance (3M: ~0.5-1 s on a MacBook):
+            _MAX_COMPLEX_ARRANGEMENTS = 3_000_000
+            dims = [len(c) for c in candidates]
+            if np.prod(dims, dtype=float) <= _MAX_COMPLEX_ARRANGEMENTS:
                 sizes = np.array([grp.sum() for grp in groups])
-                centroids = np.array([cart[grp].mean(axis=0) for grp in groups])
-                block_centroids = np.repeat(centroids[None], len(arrangements), axis=0)  # (N, K, 3)
-                block_centroids[:, 1:] += (shifts @ lattice.matrix)[arrangements]
-                # spread = sum over groups k of (spread(k) + n_k * |c_k - c|^2), with spread(k) fixed:
-                centres = np.average(block_centroids, axis=1, weights=sizes)  # (N, 3)
-                spreads = (sizes * ((block_centroids - centres[:, None]) ** 2).sum(axis=-1)).sum(axis=1)
-                for grp, index in zip(groups[1:], arrangements[spreads.argmin()], strict=True):
-                    translations[grp] += shifts[index]
+                candidate_vecs = [(shifts @ lattice.matrix)[c] for c in candidates]  # (n_k, 3) per group
+                spreads = np.empty(int(np.prod(dims)))  # arrangements in ``itertools.product`` order
+                for start in range(0, len(spreads), 200_000):  # in chunks, to limit memory usage
+                    idxs = np.unravel_index(np.arange(start, min(start + 200_000, len(spreads))), dims)
+                    block_centroids = np.repeat(centroids[None], len(idxs[0]), axis=0)  # (N, K, 3)
+                    for k, (vecs, idx) in enumerate(zip(candidate_vecs, idxs, strict=True), start=1):
+                        block_centroids[:, k] += vecs[idx]
+                    # spread = sum over groups k of (spread(k) + n_k * |c_k - c|^2), with spread(k) fixed:
+                    centres = np.average(block_centroids, axis=1, weights=sizes)  # (N, 3)
+                    spreads[start : start + len(idxs[0])] = (
+                        sizes * ((block_centroids - centres[:, None]) ** 2).sum(axis=-1)
+                    ).sum(axis=1)
+                best = np.flatnonzero(spreads <= spreads.min() + 1e-6)[0]  # first of (near-)equal minima
+                for grp, c, idx in zip(groups[1:], candidates, np.unravel_index(best, dims), strict=True):
+                    translations[grp] += shifts[c[idx]]
                 reduced = np.all(translations - translations[:, None] == w, axis=-1) & intersite
 
-    unwrapped_fc = list(frac_coords + translations)
+    unwrapped_fc = list((frac_coords + translations)[np.argsort(order)])  # back in the input order
     if not reduced[intersite].all():  # no unambiguous unwrapping exists
         cmid = min(  # use ``initial`` as may have no (un)reduced pairs; e.g. exact Wigner-Seitz cell ties
             d_min,
@@ -318,8 +335,9 @@ def _get_unwrapped_complex_frac_coords(
             f"A defect complex separation is not a minimum image of the supercell (complex span: "
             f"{span:.2f} Å, complex minimum image distance: {cmid:.2f} Å), so the unwrapping of this "
             f"complex may be ambiguous - the supercell is likely too small for this complex. "
-            f"The unwrapping which maximises the complex minimum image distance, and then minimises the "
-            f"variance of the constituent positions, has been chosen - although this may not be unique."
+            f"The unwrapping which maximises the complex minimum image distance (and then minimises the "
+            f"variance of the constituent positions, unless there are too many possible arrangements) "
+            f"has been chosen - although this may not be unique."
         )
 
     return unwrapped_fc
@@ -585,7 +603,7 @@ def _argmin_p_matrix_sort(P_batch: np.ndarray, cell: np.ndarray, eff: float) -> 
     ``_P_matrix_sort_func(P, cell, eff)``, without a Python loop (vectorised).
     """
     P_batch = np.asarray(P_batch)
-    transformed = P_batch @ cell
+    transformed = np.einsum("nik,kj->nij", P_batch, cell, optimize=True)
     norms = np.linalg.norm(transformed, axis=2)
     d = norms / eff - 1.0
     cubic_metric = np.round(np.sum(d * d, axis=1), 4)
@@ -717,8 +735,8 @@ def _get_candidate_P_arrays(
     # any P in valid_P that are all negative, flip the sign of the matrix:
     valid_P[np.all(valid_P <= 0, axis=(1, 2))] *= -1
 
-    # get unique lattices before computing metrics (batched matmul, uses BLAS rather than ``np.einsum``):
-    cell_matrices = valid_P @ norm_cell
+    # optimised matmul:
+    cell_matrices = np.einsum("nik,kj->nij", valid_P, norm_cell, optimize=True)
 
     lengths_angles = _vectorized_lengths_and_angles_from_matrices(cell_matrices)
     # for each row in lengths_angles, get the product multiplied by the sum, as a hash:
@@ -992,14 +1010,13 @@ def _get_min_image_distances_from_matrices(matrices: np.ndarray) -> np.ndarray:
     Get the minimum image distances for a batch of lattice matrices at once,
     with fully vectorised ``numpy`` enumeration.
 
-    Exact equivalent of
-    ``_get_min_image_distance_from_matrix(..., normalised=True)`` for each
-    matrix (but orders of magnitude faster than looping over ``pymatgen``'s
-    ``get_points_in_sphere``): all lattice vectors within the max possible min
-    image distance (``2^(1/6)`` for unit volume) are enumerated, using the
-    standard reciprocal-lattice bounding box to determine the required integer
-    coefficient ranges, and grouping matrices by required range for batched
-    computation.
+    Exact equivalent of ``_get_min_image_distance_from_matrix(...,
+    normalised=True)`` for each matrix (but orders of magnitude faster than
+    looping over ``pymatgen``'s ``get_points_in_sphere``): all lattice vectors
+    within the max possible min image distance (``2^(1/6)`` for unit volume)
+    are enumerated, using the standard reciprocal-lattice bounding box to
+    determine the required integer coefficient ranges, and grouping matrices by
+    required range for batched computation.
 
     Args:
         matrices (np.ndarray):
@@ -1027,7 +1044,9 @@ def _get_min_image_distances_from_matrices(matrices: np.ndarray) -> np.ndarray:
         # ``inverse[i]`` is the index of ``naxes[i]``'s match in ``unique_triples`` (``np.unique`` output)
         for chunk in np.array_split(group_indices, max(1, len(group_indices) * len(coeffs) // int(4e6))):
             # chunked to bound peak memory usage (~100 MB) for large candidate sets / ranges
-            vectors = coeffs @ matrices[chunk]  # (M, C, 3) possible lattice vectors, batched matmul
+            vectors = np.einsum(  # (M, C, 3) lattice vectors
+                "ck,nkj->ncj", coeffs, matrices[chunk], optimize=True
+            )
             sq_dists = np.einsum("kij,kij->ki", vectors, vectors)  # (M, C) squared vector lengths
             min_image_dists[chunk] = np.sqrt(sq_dists.min(axis=1))
 
@@ -1120,7 +1139,8 @@ def get_pmg_cubic_supercell_dict(struct: Structure, uc_range: tuple = (1, 200)) 
 
     Returns:
         dict:
-        ``{Number of Unit Cells: {"P": transformation matrix, "min_dist": minimum image distance}}``
+            ``{Number of Unit Cells: {"P": transformation matrix, "min_dist":
+            minimum image distance}}``
     """
     pmg_supercell_dict = {}
     prim_min_dist = get_min_image_distance(struct)

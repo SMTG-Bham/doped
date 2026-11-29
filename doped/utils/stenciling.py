@@ -28,9 +28,10 @@ from doped.utils.efficiency import (
 from doped.utils.mappings import (
     _get_closest_coords,
     check_atom_mapping_far_from_defect,
+    get_composition_diff,
     get_coords_and_idx_of_species,
-    get_defect_type_and_composition_diff,
     get_half_max_face_distance,
+    get_point_defect_types_and_site_indices,
     get_site_mappings,
 )
 from doped.utils.supercells import _largest_cube_length_from_matrix, min_dist
@@ -277,9 +278,9 @@ def get_defect_in_supercell(
             orig_bulk_supercell, orig_def_to_centre, frac_coords=True
         )
 
-        # get big_supercell, which is an expanded version of trans_orig_supercell so that _each_ lattice
-        # vector is now bigger than the _largest_ lattice vector in target_supercell (so that
-        # target_supercell is fully encompassed by big_supercell):
+        # get big_supercell, which is an expanded version of trans_orig_supercell so that the distance
+        # between each pair of opposite cell faces is now at least the _largest_ dimension of
+        # target_supercell (so that target_supercell is fully encompassed by big_supercell):
         superset_matrix = _get_superset_matrix_and_supercells(trans_orig_supercell, target_supercell)
 
         # add "X" marker (fake species) to defect site in trans_orig_supercell"
@@ -438,7 +439,7 @@ def get_defect_in_supercell(
             oriented_new_defect_supercell = _orient_to_match_target(
                 new_defect_supercell,
                 target_supercell,
-                trans,
+                (*trans[:2], []),  # no site mapping here; ``trans[2]`` indexes the `bulk` supercell sites
                 new_lattice=oriented_new_bulk_supercell.lattice,
             )
         else:
@@ -532,18 +533,89 @@ def get_defect_in_supercell(
                 f"distances."
             )
 
-    assert (
-        get_defect_type_and_composition_diff(
-            orig_supercell, orig_bulk_supercell, _parameter_order_warn=False
-        )[1]
-        == get_defect_type_and_composition_diff(
-            oriented_new_defect_supercell, oriented_new_bulk_supercell, _parameter_order_warn=False
-        )[1]
+    assert get_composition_diff(orig_supercell, orig_bulk_supercell) == get_composition_diff(
+        oriented_new_defect_supercell, oriented_new_bulk_supercell
     ), (
         f"Output composition ({oriented_new_defect_supercell.composition}) does not match expected "
         f"stenciled defect composition, indicating fatal issues with stenciling here!"
     )
+
+    # check that the same defect sites (and separations) are identified in the original and stenciled
+    # supercells; can differ if e.g. a defect complex does not fit within ``target_supercell``:
+    orig_sites, orig_dists = _get_defect_site_labels_and_distances(  # centre_frac_coords so (original)...
+        orig_supercell, orig_bulk_supercell, centre_frac_coords=orig_defect_frac_coords
+    )  # ...separations are between images closest to the centre (can differ for extended complexes)
+    new_sites, new_dists = _get_defect_site_labels_and_distances(
+        oriented_new_defect_supercell, oriented_new_bulk_supercell
+    )
+    if orig_sites != new_sites or not np.allclose(orig_dists, new_dists, rtol=0, atol=0.1):
+        warnings.warn(
+            f"The defect sites identified in the stenciled supercell ({', '.join(new_sites)}; with "
+            f"inter-site distances {np.round(new_dists, 2).tolist()} Å) differ from those in the original "
+            f"supercell ({', '.join(orig_sites)}; {np.round(orig_dists, 2).tolist()} Å). This typically "
+            f"means that the defect (complex) does not fit within ``target_supercell`` (e.g. with its "
+            f"constituent sites now closer to periodic images of each other), in which case the stenciled "
+            f"supercell does not correspond to the same defect. Please check the output structure!"
+        )
+
     return oriented_new_defect_supercell, oriented_new_bulk_supercell
+
+
+def _get_defect_site_labels_and_distances(
+    defect_supercell: Structure,
+    bulk_supercell: Structure,
+    centre_frac_coords: np.ndarray | Sequence[float] | None = None,
+) -> tuple[list[str], np.ndarray]:
+    """
+    Get labels for the point defects in ``defect_supercell`` (identified by
+    site-matching with ``bulk_supercell``; see
+    ``get_point_defect_types_and_site_indices``), and the distances between
+    their sites.
+
+    Used to check that the same defect sites are present before and after
+    stenciling in ``get_defect_in_supercell``.
+
+    Args:
+        defect_supercell (|Structure|):
+            The defect supercell structure.
+        bulk_supercell (|Structure|):
+            The corresponding bulk supercell structure.
+        centre_frac_coords (np.ndarray | Sequence[float] | None):
+            Fractional coordinates of the defect (centroid) position. If given,
+            the distances are taken between the periodic images of the sites
+            which are closest to this position, rather than the minimum image
+            distances between the sites (which can be shorter for defect
+            complexes extending over more than half the supercell). Default is
+            ``None``.
+
+    Returns:
+        tuple[list[str], np.ndarray]:
+            The sorted labels of the point defects (``v_X`` for vacancies,
+            ``Y_X`` for substitutions and ``Y_i`` for interstitials), and the
+            sorted distances between their sites, in Å; the (relaxed) atom site
+            for substitutions and interstitials, and the vacated bulk site for
+            vacancies.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # just the point defects here; no supercell mismatch warnings etc
+        point_defects = get_point_defect_types_and_site_indices(defect_supercell, bulk_supercell)
+
+    labels, sites = [], []
+    for defect_type, bulk_idx, defect_idx in point_defects:
+        site = bulk_supercell[bulk_idx] if defect_type == "vacancy" else defect_supercell[defect_idx]
+        defect_symbol = "v" if defect_type == "vacancy" else site.specie.symbol
+        host_symbol = "i" if defect_type == "interstitial" else bulk_supercell[bulk_idx].specie.symbol
+        labels.append(f"{defect_symbol}_{host_symbol}")
+        sites.append(site)
+
+    frac_coords = np.array([site.frac_coords for site in sites]).reshape(-1, 3)
+    if centre_frac_coords is None:  # minimum image distances
+        distances = bulk_supercell.lattice.get_all_distances(frac_coords, frac_coords)
+    else:  # distances between the periodic images of the sites which are closest to the given position
+        vectors = pbc_shortest_vectors(bulk_supercell.lattice, centre_frac_coords, frac_coords)[0]
+        distances = np.linalg.norm(vectors[:, None] - vectors, axis=-1)
+
+    return sorted(labels), np.sort(distances[np.triu_indices(len(labels), k=1)])
 
 
 def _scan_symm_ops_to_place_site_closest_to_frac_coords(
@@ -575,15 +647,19 @@ def _scan_symm_ops_to_place_site_closest_to_frac_coords(
     target_frac_coords = [0.5, 0.5, 0.5] if target_frac_coords is None else target_frac_coords
 
     # get transformed site for each possible ``symm_op``
-    symm_op_pos_dict = {}
-    for i, symm_op in enumerate(symm_ops):  # should check if frac or cartesian is faster
+    positions = []
+    for symm_op in symm_ops:
         symm_opped_site = apply_symm_op_to_site(symm_op, site, fractional=True, rotate_lattice=False)
         symm_opped_site.to_unit_cell(in_place=True)  # faster with in_place
-        symm_op_pos_dict[i] = symm_opped_site.frac_coords
+        positions.append(symm_opped_site.frac_coords)
 
-    # get symm_op which puts defect closest to target_frac_coords:
-    closest_site = min(symm_op_pos_dict.items(), key=lambda x: np.linalg.norm(x[1] - target_frac_coords))
-    return symm_ops[closest_site[0]]
+    # get symm_op which puts defect closest to target_frac_coords, breaking ties (within numerical noise;
+    # e.g. symmetry-equivalent sites) by lowest (x, y, z) position then first operation, for determinism:
+    keys = np.column_stack([np.linalg.norm(np.array(positions) - target_frac_coords, axis=1), positions])
+    tied = np.arange(len(keys))
+    for key in keys.T:
+        tied = tied[key[tied] - key[tied].min() < 1e-5]
+    return symm_ops[tied[0]]
 
 
 def stencil_target_cell_from_big_cell(
@@ -1079,7 +1155,9 @@ def _remove_overlapping_sites(
     Remove sites in ``candidate_new_supercell_sites`` which overlap (within 50%
     of the bulk bond length) either with each other (in which case the site
     which is furthest from any other site in ``candidate_new_supercell_sites``
-    or ``def_new_supercell_sites_to_check`` is kept) or with sites in
+    or ``def_new_supercell_sites_to_check`` is kept, with ties broken by
+    keeping that closest to the defect / stencil centre, then that with the
+    lowest fractional coordinates) or with sites in
     ``def_new_supercell_sites_to_check``.
 
     Args:
@@ -1139,6 +1217,9 @@ def _remove_overlapping_sites(
         if def_frac_coords.size
         else np.full(n, np.inf)
     )
+    # tie-breakers (see below): distance to the stencil centre (i.e. the defect), then frac coords:
+    centre_dists = np.linalg.norm(lattice.get_cartesian_coords(cand_frac_coords - 0.5), axis=1)
+    tie_keys = np.column_stack([centre_dists, cand_frac_coords])
 
     def _check_other_sites(idx):
         for other_idx in range(n):
@@ -1159,7 +1240,13 @@ def _remove_overlapping_sites(
                     np.min(cand_cand_dists[other_idx, pair_mask], initial=np.inf),
                     min_cand_def_dists[other_idx],
                 )
-                overlapping_site_indices.add(idx if min_d_idx <= min_d_other else other_idx)
+                # overlapping candidates are often periodic images of the same site (offset only by the
+                # lattice mismatch), with equal ``min_d`` up to numerical noise. So compare with a
+                # tolerance, breaking ties by removing the site furthest from the defect (whose distance to
+                # it would change in the new cell), then that with the highest fractional coordinates:
+                keys = [(-min_d_idx, -min_d_other), *zip(tie_keys[idx], tie_keys[other_idx], strict=True)]
+                remove_idx = next((a > b for a, b in keys if abs(float(a) - float(b)) > 1e-5), False)
+                overlapping_site_indices.add(idx if remove_idx else other_idx)
 
     for idx in range(n):
         if pbar is not None:
@@ -1295,9 +1382,14 @@ def _get_superset_matrix_and_supercells(
     target_supercell: Structure,
 ) -> np.ndarray:
     """
-    Given a structure and a target supercell, return the transformation
-    ('superset') matrix which makes all lattice vectors for the structure
-    larger than or equal to the largest lattice vector in ``target_supercell``.
+    Given a structure and a target supercell, return the (diagonal)
+    transformation ('superset') matrix which expands the structure to fully
+    encompass ``target_supercell``, regardless of orientation.
+
+    For this, the distances between opposite cell faces of the expanded
+    structure (which are shorter than the lattice vectors for non-orthogonal
+    cells) must be at least the largest dimension of ``target_supercell`` (i.e.
+    the diameter of its encompassing sphere).
 
     Args:
         structure (|Structure|):
@@ -1308,14 +1400,15 @@ def _get_superset_matrix_and_supercells(
 
     Returns:
         superset_matrix (np.ndarray):
-            Transformation matrix to make all lattice vectors for ``structure``
-            larger than or equal to the largest lattice vector in
-            ``target_supercell``.
+            Multiples of the lattice vectors of ``structure`` which give a
+            supercell that fully encompasses ``target_supercell``.
     """
     min_cell_length = _get_all_encompassing_cube_length(target_supercell.lattice)
 
-    # get supercell matrix which makes all lattice vectors for orig_supercell larger than min_cell_length:
-    return np.ceil(min_cell_length / structure.lattice.abc)
+    # get supercell matrix which makes all face-to-face distances of orig_supercell (= 1 / reciprocal
+    # lattice vector lengths; shorter than the lattice vectors for non-orthogonal cells) larger than
+    # min_cell_length:
+    return np.ceil(min_cell_length * np.linalg.norm(structure.lattice.inv_matrix, axis=0))
     # could possibly use non-diagonal supercells to make this more efficient in some cases, but a lot of
     # work, shouldn't really contribute much to slowdowns, and only relevant in some rare cases (?)
 

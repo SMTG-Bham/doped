@@ -317,7 +317,7 @@ class DeprecationShimsTestCase(unittest.TestCase):
 
         for name, module in [
             ("get_vasprun", doped.io.vasp.outputs),
-            ("get_defect_type_and_composition_diff", doped.utils.mappings),
+            ("get_site_mappings", doped.utils.mappings),
         ]:
             with pytest.warns(DeprecationWarning, match=f"{name} has moved to {module.__name__}"):
                 assert getattr(doped.utils.parsing, name) is getattr(module, name)

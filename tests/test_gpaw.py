@@ -367,9 +367,10 @@ class GPAWTest(unittest.TestCase):
             json_filename=False,
         )
         corrections = {k: e.corrections["kumagai_charge_correction"] for k, e in dp.defect_dict.items()}
-        # defect region radius reduced to sample the 3 furthest sites (2D slab), with Ewald sums evaluated
-        # in the eps^-1/2-scaled frame (converged w.r.t. ``accuracy``, unlike in the original frame here):
-        expected_corrections = {"v_C_+1": -0.88637699, "C_i_C3v_+4": -41.31807622, "N_C_-2": 5.56857059}
+        # defect region radius reduced to sample the minimum number of inequivalent sites (4-7 sites here;
+        # 2D slab), with Ewald sums evaluated in the eps^-1/2-scaled frame (converged w.r.t. ``accuracy``,
+        # unlike in the original frame here):
+        expected_corrections = {"v_C_+1": -0.98029169, "C_i_C3v_+4": -41.13482700, "N_C_-2": 5.56857059}
         assert corrections == pytest.approx(expected_corrections, abs=1e-3)
 
 
@@ -596,6 +597,51 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
             f"{name}: {entry.calculation_metadata['mismatching_gpaw_parameters']}" in mismatch_warnings[0]
             for name, entry in dp.defect_dict.items()
         )
+
+    def test_reoriented_supercells(self):
+        """
+        Defect supercells are re-oriented to match a bulk supercell with an
+        equivalent but different cell definition (here with the origin shifted
+        by half a lattice vector), with the eFNV and FNV charge corrections
+        (the latter from the accordingly-transformed planar-averaged
+        potentials) then matching those with the matching bulk supercell.
+        """
+        bulk_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "MgO_bulk_shifted"
+        bulk_structure = self.entries[0].bulk_entry.structure
+        shifted_bulk = Structure(
+            bulk_structure.lattice,
+            bulk_structure.species,
+            bulk_structure.frac_coords + np.array([0.5, 0, 0]),
+        )
+        _run_phase_calculation(shifted_bulk, bulk_path, _gpaw_workflow_settings())
+        dp, _, warnings = _run_func_and_capture_stdout_warnings(
+            DefectsParser,
+            output_path=self.dp.output_path,
+            bulk_path=bulk_path,
+            calculator="gpaw",
+            dielectric=8.8963,
+            json_filename=False,
+        )
+        assert any("re-oriented to match the bulk supercell" in str(w.message) for w in warnings)
+
+        def fnv_correction(entry):  # with the planar-averaged potentials loaded from the calculations
+            correction, _, _ = _run_func_and_capture_stdout_warnings(  # (warns of large error estimates)
+                copy.deepcopy(entry).get_freysoldt_correction,
+                verbose=False,
+                **{
+                    f"{label}_planar_averaged_potentials": entry.calculation_metadata[f"{label}_path"]
+                    for label in ("defect", "bulk")
+                },
+            )
+            return correction.correction_energy
+
+        for name in ("v_Mg_-2", "Mg_i_Td_+2"):
+            entry, ref_entry = dp.defect_dict[name], self.dp.defect_dict[name]
+            assert "defect_supercell_transformation" in entry.calculation_metadata
+            assert "defect_supercell_transformation" not in ref_entry.calculation_metadata
+            assert entry.defect_supercell.species == ref_entry.defect_supercell.species  # same site order
+            assert entry.get_ediff() == pytest.approx(ref_entry.get_ediff(), abs=1e-3)  # with eFNV
+            assert fnv_correction(entry) == pytest.approx(fnv_correction(ref_entry), abs=1e-3)
 
     def test_warnings(self):
         _check_warnings(  # (small supercell warnings)

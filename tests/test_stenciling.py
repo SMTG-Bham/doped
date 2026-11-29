@@ -30,7 +30,8 @@ from doped.utils.efficiency import (
 )
 from doped.utils.mappings import (
     check_atom_mapping_far_from_defect,
-    get_defect_type_and_composition_diff,
+    get_composition_diff,
+    get_point_defect_types_and_site_indices,
     get_site_mappings,
 )
 from doped.utils.stenciling import get_defect_in_supercell
@@ -212,13 +213,8 @@ def _validate_stenciled_supercell(
     )
 
     # 2. Composition check: defect type and composition difference are correct
-    defect_type, comp_diff = get_defect_type_and_composition_diff(
-        stenciled_supercell, target_supercell, _parameter_order_warn=False
-    )
-    orig_defect_type, orig_comp_diff = get_defect_type_and_composition_diff(
-        orig_supercell, defect_entry.bulk_supercell, _parameter_order_warn=False
-    )
-    assert defect_type == orig_defect_type, f"Defect type mismatch: {defect_type} != {orig_defect_type}"
+    comp_diff = get_composition_diff(stenciled_supercell, target_supercell)
+    orig_comp_diff = get_composition_diff(orig_supercell, defect_entry.bulk_supercell)
     assert comp_diff == orig_comp_diff, f"Composition diff mismatch: {comp_diff} != {orig_comp_diff}"
 
     # 3. Min bond length preservation: stenciled min dist >= original * tolerance
@@ -317,7 +313,7 @@ class DefectStencilingTest(unittest.TestCase):
         cls.single_MgO_dp = DefectParser.from_paths(
             defect_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/Mg_O_+2/vasp_std"),
             bulk_path=os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results/MgO_bulk/vasp_std"),
-            dielectric=8.8963,
+            dielectric=9.9934,
         )
 
     def _run_stenciling_loop(
@@ -396,14 +392,14 @@ class DefectStencilingTest(unittest.TestCase):
         Tests stenciling from the original 13.0 x 13.0 x 14.9 Å 81-atom Se
         supercell to a 20.5 x 20.0 x 20.3 Å 234-atom Se supercell.
 
-        234-atom supercell was generated from
-        ``DefectsGenerator(prim_Se, supercell_gen_kwargs={"min_dist":20})``.
-        These supercells were explicitly tested by performing hybrid DFT
-        relaxations and comparing to directly-generated defects (see
-        https://doi.org/10.1039/D4EE04647A). Note: previously we got
-        non-tile-matching supercells for this 20Å target_supercell (raising
-        "Note that the atomic position basis..." warnings), but updated
-        pre-stenciling re-orientation now returns tile-matching supercells.
+        234-atom supercell was generated from ``DefectsGenerator(prim_Se,
+        supercell_gen_kwargs={"min_dist":20})``. These supercells were
+        explicitly tested by performing hybrid DFT relaxations and comparing to
+        directly-generated defects (see https://doi.org/10.1039/D4EE04647A).
+        Note: previously we got non-tile-matching supercells for this 20Å
+        target_supercell (raising "Note that the atomic position basis..."
+        warnings), but updated pre-stenciling re-orientation now returns
+        tile-matching supercells.
         """
         # Note: Direct structure comparisons are the most sensitive tests here, and can break with
         # updated edge-site handling -- which may be fine if _validate_stenciled_supercell passes.
@@ -496,8 +492,8 @@ class DefectStencilingTest(unittest.TestCase):
         to ``get_defect_in_supercell`` for Se defects stenciled to the same 20Å
         supercell.
 
-        234-atom supercell was generated from
-        ``DefectsGenerator(prim_Se, supercell_gen_kwargs={"min_dist":20})``.
+        234-atom supercell was generated from ``DefectsGenerator(prim_Se,
+        supercell_gen_kwargs={"min_dist":20})``.
         """
         defect_entry = self.Se_intrinsic_thermo.defect_entries["Se_i_C2_-2"]
         expanded_defect_supercell, corresponding_bulk = get_defect_in_supercell(
@@ -754,6 +750,74 @@ class DefectStencilingTest(unittest.TestCase):
                 atol=1e-6,
             )  # retained relaxation independent of initial orientations (as we scan over all candidate
             # orientations in ``_get_max_retained_relaxation_symm_op``
+
+    def test_complex_stenciling(self):
+        """
+        Test stenciling of defect complexes, here pairs of Cd vacancies (or a
+        Cd vacancy and a Te-on-Cd antisite) in CdTe, with the complex midpoint
+        given as the defect position.
+
+        Previously failed with an ``IndexError`` for complexes with two or more
+        net vacancies, and when the expanded original supercell did not fully
+        encompass the target supercell (here for the 60° 54-atom supercell).
+        Also tests that the warning is raised for complexes which do not fit
+        within the target supercell, and not for one which fits within the
+        target supercell but not the original supercell.
+        """
+        from doped.generation import get_ideal_supercell_matrix
+
+        prim_CdTe = Structure.from_file(os.path.join(EXAMPLE_DIR, "CdTe/relaxed_primitive_POSCAR"))
+        supercells = {  # 54, 78 and 180 atoms, with minimum image distances of 13.9, 15.3 and 20.2 Å
+            min_dist: prim_CdTe * get_ideal_supercell_matrix(prim_CdTe, min_image_distance=min_dist)
+            for min_dist in [10, 15, 20]
+        }
+
+        def _complex_input(bulk, separation, antisite=False):  # (defect, bulk, complex midpoint) input
+            idx = bulk.indices_from_symbol("Cd")[0]
+            other_site = next(  # (periodic image of a) Cd site at the given separation from the first
+                site
+                for site in bulk.get_neighbors(bulk[idx], separation + 0.01)
+                if site.specie.symbol == "Cd" and abs(site.nn_distance - separation) < 0.01
+            )
+            midpoint = bulk.lattice.get_fractional_coords((bulk[idx].coords + other_site.coords) / 2)
+            defect_supercell = bulk.copy()
+            if antisite:  # v_Cd + Te_Cd, otherwise v_Cd + v_Cd
+                defect_supercell.replace(other_site.index, "Te")
+            defect_supercell.remove_sites([idx] if antisite else [idx, other_site.index])
+            return defect_supercell, bulk, midpoint
+
+        for bulk_supercell, target_supercell, separation in [
+            (supercells[10], supercells[15], 4.62),  # 54 -> 78 atoms; previously ``IndexError``
+            (supercells[10], supercells[20], 6.54),  # 54 -> 180 atoms; previously not fully encompassed
+            (supercells[20], supercells[15], 8.01),  # 180 -> 78 atoms; largest separation which fits
+            (supercells[10], supercells[20], 9.25),  # 54 -> 180 atoms; only fits in the target supercell
+        ]:
+            with warnings.catch_warnings(record=True) as w:
+                stenciled_supercell, corresponding_bulk = get_defect_in_supercell(
+                    _complex_input(bulk_supercell, separation), target_supercell
+                )
+            _print_warning_info(w)
+            for message in ["Note that the", "The defect sites identified"]:  # no stenciling warnings
+                assert not any(message in str(warning.message) for warning in w)
+            assert len(stenciled_supercell) == len(target_supercell) - 2
+            assert len(corresponding_bulk) == len(target_supercell)
+            defects = get_point_defect_types_and_site_indices(stenciled_supercell, corresponding_bulk)
+            assert [defect_type for defect_type, *_ in defects] == ["vacancy", "vacancy"]
+            vacancy_idxs = [bulk_idx for _, bulk_idx, _ in defects]
+            assert [corresponding_bulk[i].specie.symbol for i in vacancy_idxs] == ["Cd", "Cd"]
+            assert np.isclose(corresponding_bulk.get_distance(*vacancy_idxs), separation, atol=0.01)
+
+        # 9.25 Å separation is greater than half the minimum image distance of the 54-atom cell (13.9 Å),
+        # where the point defects end up 4.62 Å from each other's periodic images (in any orientation):
+        for antisite, point_defects_info in [(False, "v_Cd, v_Cd"), (True, "Te_Cd, v_Cd")]:
+            with warnings.catch_warnings(record=True) as w:
+                get_defect_in_supercell(_complex_input(supercells[20], 9.25, antisite), supercells[10])
+            _print_warning_info(w)
+            messages = [str(i.message) for i in w if "The defect sites identified" in str(i.message)]
+            assert len(messages) == 1
+            assert f"({point_defects_info}; with inter-site distances [4.62] Å)" in messages[0]
+            assert f"({point_defects_info}; [9.25] Å)" in messages[0]
+            assert "does not fit within ``target_supercell``" in messages[0]
 
     def test_new_lattice_apply_s2_to_s1_transformation(self):
         """

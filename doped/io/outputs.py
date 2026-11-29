@@ -190,6 +190,19 @@ class CalculationOutputs(MSONable):
             return computed_entry
         return ComputedStructureEntry(self.structure, self.energy)
 
+    def set_structure(self, structure: Structure) -> None:
+        """
+        Set the calculation ``structure`` (e.g. to a re-oriented supercell; see
+        ``orient_defect_supercell_like_bulk``), also updating the calculator
+        objects in ``raw`` (e.g. the VASP |Vasprun| and its computed entry),
+        which otherwise keep the original structure.
+        """
+        self.structure = structure
+        if (raw_vr := self.raw.get("vasprun")) is not None:  # VASP-specific by design; a no-op
+            # for other backends (and for outputs parsed without keeping the raw objects):
+            raw_vr.final_structure = structure.copy()
+            self.raw["computed_entry"] = raw_vr.get_computed_entry()
+
     def spin_degeneracy(self, charge_state: int | None = None) -> int:
         """
         Get the spin degeneracy (multiplicity) of this calculation.

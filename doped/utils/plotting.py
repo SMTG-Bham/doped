@@ -683,9 +683,8 @@ def get_defect_colors_and_linestyles(
             it would give only a single colour group. An explicitly-set
             ``color_grouping`` is used as-is.
         colormap (str, dict, None):
-            Colormap or dict of
-            ``{defect type, extrinsic element or group name: colour}`` user
-            overrides -- see ``get_defect_type_palette``.
+            Colormap or dict of ``{defect type, extrinsic element or group
+            name: colour}`` user overrides -- see ``get_defect_type_palette``.
         linestyles (str):
             Base linestyle for the lines. Default is ``"-"``.
         group_palette (dict):
@@ -1722,10 +1721,10 @@ def _get_formation_energy_lines(
     """
     Compute formation energy vs Fermi level line data for plotting.
 
-    Returns a tuple of ``(xy, y_range_vals)``,
-    ``(all_lines_xy, all_entries_y_range_vals, all_line_groups)`` and ``ymin``,
-    where ``xy`` holds the stable (ground-state) formation energy lines per
-    defect, ``all_lines_xy`` holds the lines for `every` charge state (with
+    Returns a tuple of ``(xy, y_range_vals)``, ``(all_lines_xy,
+    all_entries_y_range_vals, all_line_groups)`` and ``ymin``, where ``xy``
+    holds the stable (ground-state) formation energy lines per defect,
+    ``all_lines_xy`` holds the lines for `every` charge state (with
     ``all_line_groups`` mapping each of these line keys to its defect group
     name), and the ``y_range_vals`` lists give the y-values at the x-limits
     (for axis scaling).
@@ -1951,12 +1950,12 @@ def formation_energy_plot(
             https://matplotlib.org/stable/users/explain/colors/colormaps or
             from https://www.fabiocrameri.ch/colourmaps -- append 'S' if using
             a sequential colormap from the latter), a ``Colormap`` /
-            ``ListedColormap`` object, or a dict of
-            ``{defect type, extrinsic element or group name: colour}`` user
-            overrides (e.g. ``{"Te_i": "tab:pink"}`` or ``{"F": "tab:green"}``;
-            non-specified defects filled from the default palette).
-            If ``None`` (default), uses the ``doped`` default palette
-            (``PETROFF10_EXTENDED_40``; ``petroff10``; see
+            ``ListedColormap`` object, or a dict of ``{defect type, extrinsic
+            element or group name: colour}`` user overrides (e.g.
+            ``{"Te_i": "tab:pink"}`` or ``{"F": "tab:green"}``; non-specified
+            defects filled from the default palette). If ``None`` (default),
+            uses the ``doped`` default palette (``PETROFF10_EXTENDED_40``;
+            ``petroff10``; see
             https://matplotlib.org/stable/gallery/style_sheets/petroff10 and
             https://arxiv.org/abs/2107.02270 -- extended to 40
             maximally-distinct colours with the ``glasbey`` algorithm; cycled
@@ -3356,8 +3355,8 @@ def _possible_label_positions_from_bbox_intersections(
 
     Returns:
         np.ndarray:
-            The possible label positions, with shape
-            ``(N_lines, positions_per_line, 2)``.
+            The possible label positions, with shape ``(N_lines,
+            positions_per_line, 2)``.
     """
     points = np.array([pts[:2] for pts in intersections], dtype=float).reshape(-1, 2, 2)  # first 2 points
     first_pt_factor = np.arange(positions_per_line, 0, -1) / (positions_per_line + 1)  # (positions,)
@@ -3381,8 +3380,8 @@ def _find_best_label_positions(
 
     Args:
         poss_label_positions (np.ndarray):
-            The possible label positions, with shape
-            ``(N_lines, positions_per_line, 2)``.
+            The possible label positions, with shape ``(N_lines,
+            positions_per_line, 2)``.
         x_range (float):
             The range of the x-axis to use for normalisation. Default is 1.
         y_range (float):

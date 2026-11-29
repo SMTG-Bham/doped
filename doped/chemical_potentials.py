@@ -28,7 +28,6 @@ from matplotlib.ticker import AutoMinorLocator
 from matplotlib.tri import Triangulation
 from monty.json import MontyDecoder, MSONable
 from monty.serialization import dumpfn, loadfn
-from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester, MPRestError
 from numpy.typing import NDArray
 from pymatgen.analysis.chempot_diagram import ChemicalPotentialDiagram
 from pymatgen.analysis.phase_diagram import PDEntry, PhaseDiagram
@@ -43,6 +42,7 @@ from pymatgen.io.vasp.outputs import UnconvergedVASPWarning
 from pymatgen.util.coord import pbc_diff
 from pymatgen.util.string import latexify, latexify_spacegroup
 from pymatgen.util.typing import PathLike
+from requests.exceptions import RequestException
 from scipy.spatial import ConvexHull, Delaunay
 from tqdm import tqdm
 
@@ -60,6 +60,9 @@ from doped.utils.plotting import (
     get_colormap,
 )
 from doped.utils.symmetry import _custom_round, _round_floats, get_clean_structure, get_primitive_structure
+
+if TYPE_CHECKING:  # ``mp_api`` is slow to import, so is only imported in the functions which use it
+    from mp_api.client.mprester import MPRester
 
 # globally ignore:
 _ignore_pmg_warnings()
@@ -118,7 +121,7 @@ supplied ``kwargs`` take precedence over these.
 
 def _attach_summary_data_to_entries(
     entries: list[ComputedEntry],
-    mpr: MPRester,
+    mpr: "MPRester",
     summary_data: Iterable[str] = MPRESTER_SUMMARY_DATA,
 ) -> None:
     """
@@ -153,7 +156,7 @@ def _get_magnetic_ordering(magmoms: Iterable[float | None]) -> str:
     return ("NM", "FM", "AFM/FiM")[len(signs)]
 
 
-def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: MPRester) -> None:
+def _attach_r2SCAN_magnetic_data_to_entries(entries: list[ComputedEntry], mpr: "MPRester") -> None:
     r"""
     Attach magnetic data of Materials Project (MP) r2SCAN calculations to their
     ``entries``, in-place.
@@ -540,6 +543,8 @@ def get_entries_in_chemsys(
     """
     kwargs = {**default_get_entries_kwargs, **kwargs}  # User-supplied kwargs win over the defaults
 
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
+
     with MPRester(api_key) as mpr:  # get all entries in the chemical system:
         MP_full_pd_entries = mpr.get_entries_in_chemsys(elements=chemsys, **kwargs)
         _sanitise_entry_data_keys(MP_full_pd_entries)  # Element keys in mixed thermo doc entry data
@@ -618,6 +623,9 @@ def get_entries(
             List of |ComputedStructureEntry| objects for the input chemical
             system.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA, MPRester
+
     # default the thermo type to match ``get_entries_in_chemsys()`` handling; unlike
     # ``MPRester.get_entries_in_chemsys`` (currently); plain ``MPRester.get_entries`` applies no
     # ``thermo_types`` default, and so would otherwise return multiple (inconsistent) thermo types:
@@ -647,6 +655,9 @@ def _check_MP_API_key(api_key: str | None = None) -> str | None:
     Check that the Materials Project (MP) API key is valid, throwing an
     informative error if not.
 
+    Connection issues when querying the MP API (e.g. network problems or API
+    rate limits) are re-raised as is, as these do not relate to the API key.
+
     Args:
         api_key (str):
             Materials Project (MP) API key, needed to access the MP database
@@ -660,10 +671,16 @@ def _check_MP_API_key(api_key: str | None = None) -> str | None:
         str | None:
             The Materials Project (MP) API key, if valid.
     """
+    # ``mp_api`` can be slow to import; only imported if used:
+    from mp_api.client.mprester import MPRester, MPRestError
+
     try:
         with MPRester(api_key) as mpr:
             mpr.get_entry_by_material_id("mp-1")  # check if API key is valid
     except MPRestError as mp_exc:
+        if isinstance(mp_exc.__context__, RequestException):  # connection issue (network, rate limits...)
+            raise
+
         raise ValueError(
             f"The supplied API key (either ``api_key={api_key}``, the ``MP_API_KEY`` environment "
             f"variable, or 'PMG_MAPI_KEY' in ``~/.pmgrc.yaml`` or ``~/.config/.pmgrc.yaml``; in order of "
@@ -731,6 +748,8 @@ def get_MP_summary_dicts(
         summary_search_kwargs["material_ids"] = [entry.data["material_id"] for entry in entries]
     elif chemsys is not None:  # convert to ``MPRester.summary.search`` chemsys format:
         summary_search_kwargs["chemsys"] = _get_all_chemsyses(chemsys)
+
+    from mp_api.client.mprester import MPRester  # ``mp_api`` can be slow to import; only imported if used
 
     with MPRester(api_key) as mpr:  # ``SummaryDoc`` -> JSON-safe dict via ``model_dump(mode="json")``
         MP_doc_dicts = {
@@ -1310,9 +1329,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
         the MP default since ``mp-api`` 0.46.5), where the MP mixing scheme
         gives one corrected energy per material on a single mixed phase diagram
         (hull). Other thermo types (e.g. GGA/GGA+U-only or r2SCAN-only data)
-        can be queried by passing e.g.
-        ``additional_criteria={"thermo_types": ["GGA_GGA+U"]}`` via
-        ``**kwargs``.
+        can be queried by passing e.g. ``additional_criteria={"thermo_types":
+        ["GGA_GGA+U"]}`` via ``**kwargs``.
 
         Often ``energy_above_hull`` can be lowered (e.g. to ``0``) to reduce
         the number of calculations while retaining good accuracy relative to
@@ -1353,13 +1371,12 @@ class CompetingPhases(_EntriesMixin, MSONable):
         Args:
             composition (str, |Composition|, |Structure|):
                 Composition of the host material (e.g. ``'LiFePO4'``, or
-                ``Composition('LiFePO4')``, or
-                ``Composition({"Li":1, "Fe":1, "P":1, "O":4})``).
-                Alternatively a ``pymatgen`` |Structure| object for the
-                host material can be supplied (recommended), in which case
-                the primitive structure (retaining any magnetic ordering, if
-                ``magmom`` site properties are present) will be used as the
-                only host composition phase, reducing the number of
+                ``Composition('LiFePO4')``, or ``Composition({"Li":1, "Fe":1,
+                "P":1, "O":4})``). Alternatively a ``pymatgen`` |Structure|
+                object for the host material can be supplied (recommended), in
+                which case the primitive structure (retaining any magnetic
+                ordering, if ``magmom`` site properties are present) will be
+                used as the only host composition phase, reducing the number of
                 calculations.
             energy_above_hull (float):
                 Maximum energy above hull (in eV/atom) of Materials Project
@@ -1448,14 +1465,14 @@ class CompetingPhases(_EntriesMixin, MSONable):
             **kwargs:
                 Additional keyword arguments to pass to the Materials Project
                 API ``get_entries_in_chemsys()`` query used to pull competing
-                phase entries -- e.g.
-                ``additional_criteria={"thermo_types": ["GGA_GGA+U"]}`` to
-                query only GGA/GGA+U data, rather than the default mixed
-                GGA/GGA+U/r2SCAN phase diagrams (``"GGA_GGA+U_R2SCAN"``).
-                Under the mixed default, any further ``additional_criteria``
-                (e.g. ``{"is_stable": True}``) are applied by ``mp-api`` as a
-                post-hoc filter on the (common energy scale) chemical system
-                entries (see :func:`get_entries_in_chemsys`).
+                phase entries -- e.g. ``additional_criteria={"thermo_types":
+                ["GGA_GGA+U"]}`` to query only GGA/GGA+U data, rather than the
+                default mixed GGA/GGA+U/r2SCAN phase diagrams
+                (``"GGA_GGA+U_R2SCAN"``). Under the mixed default, any further
+                ``additional_criteria`` (e.g. ``{"is_stable": True}``) are
+                applied by ``mp-api`` as a post-hoc filter on the (common
+                energy scale) chemical system entries (see
+                :func:`get_entries_in_chemsys`).
 
         Key Attributes:
             entries (list[|ComputedEntry|]):
@@ -1579,6 +1596,9 @@ class CompetingPhases(_EntriesMixin, MSONable):
             if set(entry.composition.elements) <= intrinsic_el_set
             and entry.data.get("energy_above_hull", 0) <= self.energy_above_hull
         ]
+        # ``mp_api`` can be slow to import; only imported if used:
+        from mp_api.client.mprester import DEFAULT_THERMOTYPE_CRITERIA
+
         # record the effective ``mp-api`` thermo-type criteria (for reference/serialisation). Copies avoid
         # mutating the caller's dict or aliasing the ``mp-api`` module-level list:
         self._get_entries_kwargs["additional_criteria"] = {
@@ -2306,8 +2326,8 @@ class ChemicalPotentialGrid(MSONable):
                 format of ``chempots["limits_wrt_el_refs"]`` from the ``doped``
                 ``chempots`` dict) where the keys are the limit names (e.g.
                 "Cd-CdTe", "Cd-rich" etc) and the values are dictionaries of a
-                single chemical potential limit in the format:
-                ``{element symbol: chemical potential}``.
+                single chemical potential limit in the format: ``{element
+                symbol: chemical potential}``.
 
                 If ``chempots`` in the ``doped`` format is supplied, then the
                 chemical potentials `with respect to the elemental reference
@@ -2337,9 +2357,9 @@ class ChemicalPotentialGrid(MSONable):
 
         Args:
             vertices (pd.DataFrame):
-                A ``DataFrame`` of the chemical potential limits (i.e. vertices).
-                The columns should be the chemical potentials of the elements,
-                and the rows should be the limits.
+                A ``DataFrame`` of the chemical potential limits (i.e.
+                vertices). The columns should be the chemical potentials of the
+                elements, and the rows should be the limits.
 
         Returns:
             ChemicalPotentialGrid:
@@ -2541,8 +2561,9 @@ class ChemicalPotentialGrid(MSONable):
                 )
                 for i in range(n_dims)
             ]
-            grid = np.meshgrid(*grid_ranges, indexing="ij")  # Create N-dimensional grid
-            grid_points = np.vstack([g.ravel() for g in grid]).T  # Flatten the grid to points
+            # flattened N-D grid of points, without full-grid temporaries (for memory):
+            grid_points = np.stack(np.meshgrid(*grid_ranges, indexing="ij", copy=False), axis=-1)
+            grid_points = grid_points.reshape(-1, n_dims)
 
             # Delaunay triangulation to get points inside the convex hull
             grid_with_values = _griddata_linear_in_hull(
@@ -2554,10 +2575,11 @@ class ChemicalPotentialGrid(MSONable):
                 coords_hull, values_hull, n_points=n_points, resolution=resolution, max_points=max_points
             )  # resolution handling in ``_lattice_in_hull``
 
-        grid_df = pd.DataFrame(
-            grid_with_values,
+        grid_df = pd.DataFrame(  # round in-place & don't copy, to minimise memory for large grids
+            np.round(grid_with_values, decimal_places, out=grid_with_values),
             columns=[*list(independent_vars.columns), *list(dependent_vars.columns)],
-        ).round(decimal_places)
+            copy=False,
+        )
 
         if include_vertices:  # prepend the exact (unrounded) vertices, ensuring the chemical potential
             # limits are in the grid `exactly` (``drop_duplicates`` only drops exactly-equal rows):
@@ -2911,18 +2933,13 @@ def _lattice_in_hull(
     # more precision is needed in output predictions, can just scale ``n_points`` as needed). Can always
     # be implemented if needed
 
-    verts_per_simplex = vertices[simplices]  # shape (S, k_s+1, k); where S is the number of simplices
-
-    # Vectorised Cartesian coordinates (and interpolated values if dependent_var is provided):
-    # points_inside: (S, L, k) -> reshape -> (S*L, k)
-    points_inside = np.einsum("LK,SKk->SLk", bary_coords, verts_per_simplex).reshape(-1, k)  # K = k_s+1
-    if Y is None:
-        return points_inside
-
-    Y_2d = np.asarray(Y).reshape(len(Y), -1)  # (n, m); promotes (n,) -> (n, 1)
-    vals_per_simplex = Y_2d[simplices]  # (S, k_s+1, m)
-    Y_inside = np.einsum("LK,SKm->SLm", bary_coords, vals_per_simplex).reshape(-1, Y_2d.shape[1])
-    return np.hstack((points_inside, Y_inside))
+    # Vectorised Cartesian coordinates (and interpolated values if ``Y`` is provided), written directly
+    # into the output array to avoid output-sized temporaries: (S, L, k[+m]) -> reshape -> (S*L, k[+m]):
+    Y_2d = np.empty((len(vertices), 0)) if Y is None else np.asarray(Y).reshape(len(Y), -1)  # (n, m)
+    out = np.empty((len(simplices), len(bary_coords), k + Y_2d.shape[1]))  # S = number of simplices
+    np.einsum("LK,SKk->SLk", bary_coords, vertices[simplices], out=out[..., :k])  # K = k_s+1
+    np.einsum("LK,SKm->SLm", bary_coords, Y_2d[simplices], out=out[..., k:])  # (S, L, m)
+    return out.reshape(-1, out.shape[-1])
 
 
 def _griddata_linear_in_hull(
@@ -2972,7 +2989,9 @@ def _griddata_linear_in_hull(
         simplex_indices = np.where(np.all(bary >= -tol, axis=1), 0, -1)  # (L,)
     else:  # setup Delaunay triangulation
         delaunay_tri = Delaunay(X, qhull_options=qhull_options)
-        simplex_indices = delaunay_tri.find_simplex(xi, tol=tol)  # simplex indices; (L,) -> L is len(xi)
+        simplex_indices = np.concatenate(  # simplex indices; (L,) -> L is len(xi); chunked as ``find_...``
+            [delaunay_tri.find_simplex(c, tol=tol) for c in np.array_split(xi, len(xi) // 2**20 + 1)]
+        )  # ``...simplex`` copies its input (e.g. otherwise +4 GB for a 1e8-point 4D grid)
         simplices = delaunay_tri.simplices  # (S, k+1)
         transform = delaunay_tri.transform  # (S, k+1, k)
 
@@ -3096,8 +3115,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         Args:
             composition (str, |Composition|):
                 Composition of the host material (e.g. ``'LiFePO4'``, or
-                ``Composition('LiFePO4')``, or
-                ``Composition({"Li":1, "Fe":1, "P":1, "O":4})``).
+                ``Composition('LiFePO4')``, or ``Composition({"Li":1, "Fe":1,
+                "P":1, "O":4})``).
             entries (PathLike, list[PathLike], list[|ComputedEntry|], list[|ComputedStructureEntry|]):
                 Either a path to the base folder containing the calculation
                 outputs (e.g. ``"CompetingPhases"``; default), which is
@@ -3167,11 +3186,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 The bulk (host) composition.
             chempots (dict):
                 Dictionary of the chemical potential limits for the host
-                material, in the ``doped`` format (i.e.
-                ``{"limits": [{'limit': [chempot_dict]}], ...}``). This can be
-                directly used with the |DefectThermodynamics| plotting &
-                analysis methods, and saved to file with ``dumpfn`` from
-                ``monty.serialization``.
+                material, in the ``doped`` format (i.e. ``{"limits": [{'limit':
+                [chempot_dict]}], ...}``). This can be directly used with the
+                |DefectThermodynamics| plotting & analysis methods, and saved
+                to file with ``dumpfn`` from ``monty.serialization``.
             chempots_df (DataFrame):
                 ``DataFrame`` of the chemical potential limits for the host.
             intrinsic_chempots (dict):

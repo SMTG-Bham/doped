@@ -2034,10 +2034,9 @@ class DefectRelaxSet(MSONable):
         By default, does not generate ``POSCAR`` (input structure) files, as
         these should be taken from the ``CONTCAR``\s of ``vasp_std``
         relaxations (originally from structure-searching relaxations), or
-        directly from |ShakeNBreak| calculations (via
-        ``snb-groundstate -d vasp_ncl``) if only Γ-point reciprocal space
-        sampling is required. If ``POSCAR`` files are desired, set
-        ``positions=True``.
+        directly from |ShakeNBreak| calculations (via ``snb-groundstate -d
+        vasp_ncl``) if only Γ-point reciprocal space sampling is required. If
+        ``POSCAR`` files are desired, set ``positions=True``.
 
         If ``DefectRelaxSet.soc`` is False, then this returns ``None`` and a
         warning. If the ``soc`` parameter is not set when initializing
@@ -2487,8 +2486,8 @@ class DefectsSet(DefectsSetBase):
                 ``INCAR``\s or |RelaxSet.yaml|, |DefectSet.yaml| and
                 |HSESet.yaml| (applied by default, unless ``LHFCALC = False``),
                 to see what the default ``INCAR`` settings are. Note that any
-                flags which aren't numbers or ``True/False`` need to be input as
-                strings with quotation marks (e.g. ``{"ALGO": "All"}``).
+                flags which aren't numbers or ``True/False`` need to be input
+                as strings with quotation marks (e.g. ``{"ALGO": "All"}``).
                 ``MAGMOM`` keys should be element symbols (e.g. ``{"Fe": 5}``).
                 Also used for the singlepoint (``vasp_ncl``/bulk) calculations,
                 bar the |SinglePointSet.yaml| and ``LSORBIT`` tags, while
@@ -2556,8 +2555,8 @@ class DefectsSet(DefectsSetBase):
                 ``to_json()``), so that defect generation provenance is
                 retained where possible.
             json_name (PathLike):
-                Default filename for saving this |DefectsSet| to ``JSON``
-                (i.e. ``{Chemical Formula}_DefectsSet.json.gz``), used by
+                Default filename for saving this |DefectsSet| to ``JSON`` (i.e.
+                ``{Chemical Formula}_DefectsSet.json.gz``), used by
                 ``to_json()`` and ``write_files()``.
 
             Input parameters are also set as attributes.
@@ -2944,11 +2943,11 @@ def get_kpoint_convergence_sets(
             just results in each k-points choice between ``min`` and
             ``max`` being included.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``. Note that
-            any non-numerical or non-``True``/``False`` flags need to be
-            input as strings with quotation marks. See
-            |ConvergenceSet.yaml| for the default settings.
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |ConvergenceSet.yaml| for the default
+            settings.
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3088,13 +3087,13 @@ def get_relaxation_sets(
             material individually based on convergence testing to minimise
             cost.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-            Note that any non-numerical or non-``True``/``False`` flags
-            need to be input as strings with quotation marks.
-            See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-            ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-            and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+            default settings. ``KSPACING`` (if set) is used in place of
+            ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the Γ-only
+            molecules).
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3278,13 +3277,13 @@ def get_singlepoint_sets(
             31. The ``vasp_ncl`` executable is required to run ``VASP`` SOC
             calculations.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-            Note that any non-numerical or non-``True``/``False`` flags
-            need to be input as strings with quotation marks.
-            See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-            ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-            and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+            default settings. ``KSPACING`` (if set) is used in place of
+            ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the Γ-only
+            molecules).
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3505,11 +3504,11 @@ def write_kpoint_convergence_files(
             just results in each k-points choice between ``min`` and
             ``max`` being included.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``. Note that
-            any non-numerical or non-``True``/``False`` flags need to be
-            input as strings with quotation marks. See
-            |ConvergenceSet.yaml| for the default settings.
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |ConvergenceSet.yaml| for the default
+            settings.
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3610,13 +3609,13 @@ def write_relaxation_files(
             material individually based on convergence testing to minimise
             cost.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-            Note that any non-numerical or non-``True``/``False`` flags
-            need to be input as strings with quotation marks.
-            See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-            ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-            and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+            default settings. ``KSPACING`` (if set) is used in place of
+            ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the Γ-only
+            molecules).
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -3771,13 +3770,13 @@ def write_singlepoint_files(
             31. The ``vasp_ncl`` executable is required to run ``VASP`` SOC
             calculations.
         user_incar_settings (dict):
-            Override the default INCAR settings e.g.
-            ``{"EDIFF": 1e-5, "LDAU": False, "ALGO": "All"}``.
-            Note that any non-numerical or non-``True``/``False`` flags
-            need to be input as strings with quotation marks.
-            See |RelaxSet.yaml| and |HSESet.yaml| for the default settings.
-            ``KSPACING`` (if set) is used in place of ``kpoints_metals``
-            and ``kpoints_nonmetals`` (except for the Γ-only molecules).
+            Override the default INCAR settings e.g. ``{"EDIFF": 1e-5, "LDAU":
+            False, "ALGO": "All"}``. Note that any non-numerical or
+            non-``True``/``False`` flags need to be input as strings with
+            quotation marks. See |RelaxSet.yaml| and |HSESet.yaml| for the
+            default settings. ``KSPACING`` (if set) is used in place of
+            ``kpoints_metals`` and ``kpoints_nonmetals`` (except for the Γ-only
+            molecules).
         user_potcar_functional (str):
             ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
             whichever ``PBE`` ``POTCAR`` library is installed, resolved

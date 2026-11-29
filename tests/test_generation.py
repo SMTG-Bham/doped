@@ -950,6 +950,7 @@ Ag_i_C2_Ag2.01Se2.01Ag2.31   [+2,+1,0]          [0.341,0.500,0.500]  2b
 Ag_i_C2_Ag2.01Se2.01Ag2.33   [+2,+1,0]          [0.665,0.000,0.000]  2a
 Ag_i_C2_Ag2.02               [+2,+1,0]          [0.500,0.250,0.184]  2d
 Ag_i_C2_Ag2.03               [+2,+1,0]          [0.500,0.250,0.319]  2d
+Ag_i_C2_Ag2.37               [+2,+1,0]          [0.000,0.750,0.002]  2c
 Ag_i_C2_Ag2.45Ag3.05         [+2,+1,0]          [0.000,0.250,0.502]  2c
 Ag_i_C2_Ag2.45Se2.45         [+2,+1,0]          [0.899,0.000,0.000]  2a
 Ag_i_C2_Ag2.48               [+2,+1,0]          [0.091,0.500,0.500]  2b
@@ -961,6 +962,7 @@ Se_i_C2_Ag2.01Se2.01Ag2.31   [0,-1,-2]          [0.341,0.500,0.500]  2b
 Se_i_C2_Ag2.01Se2.01Ag2.33   [0,-1,-2]          [0.665,0.000,0.000]  2a
 Se_i_C2_Ag2.02               [0,-1,-2]          [0.500,0.250,0.184]  2d
 Se_i_C2_Ag2.03               [0,-1,-2]          [0.500,0.250,0.319]  2d
+Se_i_C2_Ag2.37               [0,-1,-2]          [0.000,0.750,0.002]  2c
 Se_i_C2_Ag2.45Ag3.05         [0,-1,-2]          [0.000,0.250,0.502]  2c
 Se_i_C2_Ag2.45Se2.45         [0,-1,-2]          [0.899,0.000,0.000]  2a
 Se_i_C2_Ag2.48               [0,-1,-2]          [0.091,0.500,0.500]  2b
@@ -2411,6 +2413,24 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         info_line = "Cd_i_C3v         [+2]                   [0.625,0.625,0.625]  16e"
         assert info_line in repr(CdTe_defect_gen)
 
+    def test_add_remove_charge_states_full_names(self):
+        """
+        Test that a full defect name without a charge state only matches that
+        defect in ``add_charge_states`` / ``remove_charge_states``, and not
+        other sites sharing a name prefix (``Cd_i_Td_Cd2.83`` vs
+        ``Cd_i_Td_Te2.83``; previously the final digits were taken as a charge
+        state).
+        """
+        CdTe_defect_gen, _output = self._generate_and_test_no_warnings(self.prim_cdte)
+        CdTe_defect_gen.add_charge_states("Cd_i_Td_Cd2.83", 5)
+        assert "Cd_i_Td_Cd2.83_+5" in CdTe_defect_gen.defect_entries
+        assert "Cd_i_Td_Te2.83_+5" not in CdTe_defect_gen.defect_entries
+
+        CdTe_defect_gen.remove_charge_states("Cd_i_Td_Te2.83", 0)
+        assert "Cd_i_Td_Te2.83_0" not in CdTe_defect_gen.defect_entries
+        assert "Cd_i_Td_Cd2.83_0" in CdTe_defect_gen.defect_entries
+        self._general_defect_gen_check(CdTe_defect_gen, charge_states_removed=True)
+
     def test_CdTe_no_generate_supercell_supercell_input(self):
         CdTe_defect_gen, _output = self._generate_and_test_no_warnings(
             self.CdTe_bulk_supercell, generate_supercell=False
@@ -3507,15 +3527,14 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         """
         Test generating defects in a mixed-valence system.
 
-        ``BVAnalyzer()`` still actually gets the oxidation states wrong
-        here (should be ``{"Sn4+":1, "Sn2+":4, "O2-":6}``), but it gets
-        Sn3+ and Sn2+, but at least it's closer, and the point of this
-        test is to check the ``doped`` functions at least behave as
-        expected with mixed valence systems). Note that for determining
-        inequivalent sites for defect generation, oxidation states are not
-        considered (as implemented in ``pymatgen-analysis-defects``), but the
-        charge states will reflect the assigned oxidation states for the
-        corresponding sites.
+        ``BVAnalyzer()`` still actually gets the oxidation states wrong here
+        (should be ``{"Sn4+":1, "Sn2+":4, "O2-":6}``), but it gets Sn3+ and
+        Sn2+, but at least it's closer, and the point of this test is to check
+        the ``doped`` functions at least behave as expected with mixed valence
+        systems). Note that for determining inequivalent sites for defect
+        generation, oxidation states are not considered (as implemented in
+        ``pymatgen-analysis-defects``), but the charge states will reflect the
+        assigned oxidation states for the corresponding sites.
         """
         # it's a low-symmetry system so don't bother auto-generating supercell, this functionality is
         # sufficiently tested:
@@ -3828,8 +3847,8 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
 
         Previously gave a rotated supercell (but same lattice definition, just
         rotated octahedra) due to falsely mis-matched integer transformation
-        matrices (and using ``find_mapping`` rather than ``find_all_mappings``),
-        but now fixed.
+        matrices (and using ``find_mapping`` rather than
+        ``find_all_mappings``), but now fixed.
         """
         defect_gen, _output = self._generate_and_test_no_warnings(
             self.cspbcl3_supercell, generate_supercell=False
@@ -3899,8 +3918,9 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         e.g. odd case is CoH12(BrO3)2 where ``SpacegroupAnalyzer``
         initialisation and symmetry dataset output proceeds without error, but
         then ``sga._get_symmetry()`` (used in various methods such as
-        ``sga.get_primitive_standard_structure()``) fails with the same ``symprec``.
-        Code in ``doped.utils.symmetry.get_sga`` now catches and handles this.
+        ``sga.get_primitive_standard_structure()``) fails with the same
+        ``symprec``. Code in ``doped.utils.symmetry.get_sga`` now catches and
+        handles this.
         """
         with warnings.catch_warnings(record=True) as w:
             warnings.resetwarnings()
@@ -3928,11 +3948,12 @@ Se_i_Td          [0,-1,-2]              [0.500,0.500,0.500]  4b"""
         Test defect generation in an odd structure where the minimum
         interatomic distance is very large (15 Å here).
 
-        Originally this failed due to code in ``get_neighbour_distances_and_symbols``
-        assuming interatomic distances < 5 Å. Fixed when this issue was flagged when
-        generating defects for all structures in the Materials Project in
-        https://arxiv.org/abs/2412.19330; then accidentally reverted... Now fixed
-        again and tested.
+        Originally this failed due to code in
+        ``get_neighbour_distances_and_symbols`` assuming interatomic distances
+        < 5 Å. Fixed when this issue was flagged when generating defects for
+        all structures in the Materials Project in
+        https://arxiv.org/abs/2412.19330; then accidentally reverted... Now
+        fixed again and tested.
         """
         spaced_struct = Structure(lattice=np.eye(3) * 15, species=["Sb"], coords=[[0, 0, 0]])
 
