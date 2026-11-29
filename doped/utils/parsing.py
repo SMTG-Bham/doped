@@ -1143,15 +1143,25 @@ def _create_unrelaxed_defect_structure(
     return unrelaxed_defect_structure
 
 
-def _get_interstitials_fc_via_prim(
+def _get_interstitial_frac_coords_via_primitive(
     bulk_supercell: Structure, symprec: float = 0.01, **interstitial_gen_kwargs
 ) -> np.ndarray:
     """
-    Temporary wrapper for get_interstitial_sites - tries to fold to primitive
-    and get interstitial sites there then transform back, like
-    get_all_equiv_sites, for efficiency. Because full get_interstitial_sites is
-    used now in parsing on supercells, unlike in generation (only on
-    primitive).
+    Get the fractional coordinates of all candidate interstitial sites in
+    ``bulk_supercell`` (from ``get_interstitial_sites``).
+
+    The candidate sites are generated in the primitive cell of
+    ``bulk_supercell`` and then unfolded to the supercell, which is faster.
+
+    Args:
+        bulk_supercell (|Structure|):
+            Bulk supercell structure.
+        symprec (float):
+            Symmetry precision (in Å) for determining the primitive cell, also
+            used as the distance tolerance for mapping ``bulk_supercell`` onto
+            it. (Default: 0.01)
+        **interstitial_gen_kwargs:
+            Keyword arguments for ``get_interstitial_sites``.
 
     Returns:
         np.ndarray:
@@ -1162,13 +1172,11 @@ def _get_interstitials_fc_via_prim(
     from doped.utils.symmetry import _get_supercell_to_prim_fold_map, get_primitive_structure
 
     primitive = get_primitive_structure(bulk_supercell, symprec=symprec)
-    fold_map = (
+    fold_map = (  # ``None`` if already primitive, or if no strict supercell -> primitive map is found
         _get_supercell_to_prim_fold_map(bulk_supercell, primitive, symprec=symprec)
         if len(primitive) < len(bulk_supercell)
         else None
-    )  # None -> no clean map or already prim
-
-    # try interstitials in prim if clean map works
+    )
     host = bulk_supercell if fold_map is None else primitive
     equiv_fpos = np.array(
         [fpos for *_, equiv in get_interstitial_sites(host, **interstitial_gen_kwargs) for fpos in equiv]
@@ -1176,7 +1184,8 @@ def _get_interstitials_fc_via_prim(
     if fold_map is None:
         return equiv_fpos
 
-    # unfold to supercell and add equiv points
+    # invert the fold map (supercell -> primitive frac coords: ``f @ M + t``), and add the primitive
+    # lattice points within the supercell to get all images of each site in the supercell:
     M, translation = fold_map
     cosets = lattice_points_in_supercell(M)
     return ((equiv_fpos - translation) @ np.linalg.inv(M) + cosets[:, None]).reshape(-1, 3) % 1
@@ -1219,7 +1228,7 @@ def _guess_initial_defect_structure(
     # settings) to the relaxed interstitial site, as this is likely the _initial_ interstitial site
     int_site = guessed_initial_defect_structure.pop(defect_site_index)
     int_gen_kwargs: dict[str, Any] = _H_INTERSTITIAL_GEN_KWARGS if int_site.species_string == "H" else {}
-    all_equiv_fpos = _get_interstitials_fc_via_prim(bulk_supercell, **int_gen_kwargs)
+    all_equiv_fpos = _get_interstitial_frac_coords_via_primitive(bulk_supercell, **int_gen_kwargs)
     closest_cand_int_fcoords = all_equiv_fpos[  # closest candidate interstitial frac coords
         np.argmin(bulk_supercell.lattice.get_all_distances(defect_site.frac_coords, all_equiv_fpos))
     ]
@@ -1284,7 +1293,7 @@ def _guess_initial_complex_structure(
     # get candidate interstitials (for H present or not)
     int_is_H = [site.species_string == "H" for site in interstitial_sites]
     candidate_fpos = {
-        is_H: _get_interstitials_fc_via_prim(
+        is_H: _get_interstitial_frac_coords_via_primitive(
             bulk_supercell, **(_H_INTERSTITIAL_GEN_KWARGS if is_H else {})
         )
         for is_H in set(int_is_H)
