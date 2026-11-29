@@ -153,7 +153,7 @@ calculation directory and stores the parsed entries in ``defect_dict``:
    parser = DefectsParser(
        output_path=".",
        bulk_path="MgO_bulk",
-       dielectric=8.8963,
+       dielectric=9.9934,
        calculator="gpaw",
    )
    defect_dict = parser.defect_dict

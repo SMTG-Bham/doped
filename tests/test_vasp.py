@@ -1325,8 +1325,8 @@ class DefectRelaxSetTest(unittest.TestCase):
             drs.write_std("test_dir", "vasp_std_poscar", potcar_spec=True, poscar=True, rattle=False)
         for filename in ["POSCAR", "INCAR", "KPOINTS"]:
             with (
-                open(f"test_dir/vasp_std/{filename}") as f,
-                open(f"test_dir/vasp_std_poscar/{filename}") as g,
+                open(f"test_dir/vasp_std/{filename}", encoding="utf-8") as f,
+                open(f"test_dir/vasp_std_poscar/{filename}", encoding="utf-8") as g,
             ):
                 assert f.read() == g.read()
 

@@ -8,7 +8,7 @@ from doped.chemical_potentials import CompetingPhasesAnalyzer
 from doped.parsing import DefectsParser
 from doped.thermodynamics import DefectThermodynamics
 
-DIELECTRIC = 8.8963
+DIELECTRIC = 9.9934
 
 
 def main():

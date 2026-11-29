@@ -233,15 +233,15 @@ class GPAWTest(unittest.TestCase):
         dp = DefectsParser(  # default ``processes``, so this also covers the multiprocessing path
             output_path=mgo_dir,
             bulk_path=bulk_dir,
-            dielectric=8.8963,
+            dielectric=9.9934,
             calculator="gpaw",
             json_filename=False,  # don't write a parsed-dict JSON into the test data directory
         )
         expected_corrections = {  # names from structure analysis, so the unrelaxed folder doesn't collide
-            "v_Mg_+1": -0.05491517,
-            "v_Mg_-2": 1.20301268,
-            "Mg_O_+1": 0.36016471,
-            "Mg_O_unrelaxed_+1": 0.39874949,
+            "v_Mg_+1": -0.07238328,
+            "v_Mg_-2": 1.13310384,
+            "Mg_O_+1": 0.34266304,
+            "Mg_O_unrelaxed_+1": 0.38129928,
         }
         corrections = {k: e.corrections["kumagai_charge_correction"] for k, e in dp.defect_dict.items()}
         assert corrections == pytest.approx(expected_corrections, abs=1e-3)
@@ -257,15 +257,15 @@ class GPAWTest(unittest.TestCase):
 
         # the single-defect parser (which parses the bulk itself) gives the same correction:
         entry = DefectParser.from_paths(
-            os.path.join(mgo_dir, "Mg_O_unrelaxed"), bulk_dir, dielectric=8.8963, calculator="gpaw"
+            os.path.join(mgo_dir, "Mg_O_unrelaxed"), bulk_dir, dielectric=9.9934, calculator="gpaw"
         ).defect_entry
-        assert entry.corrections["kumagai_charge_correction"] == pytest.approx(0.39874949, abs=1e-3)
+        assert entry.corrections["kumagai_charge_correction"] == pytest.approx(0.38129928, abs=1e-3)
         assert "eigenvalue_data" in entry.calculation_metadata  # also parsed by default here
 
         # FNV (eFNV is used by default when parsing), with the planar-averaged potentials loaded from the
         # calculation folders (only physically valid for ``v_Mg_-2`` here, as ``v_Mg_+1`` and ``Mg_O_+1``
         # have delocalised carriers, but all tracked as regression values):
-        expected_fnv = {"v_Mg_+1": -0.10899449, "v_Mg_-2": 1.27743123, "Mg_O_+1": 0.12075791}
+        expected_fnv = {"v_Mg_+1": -0.12709594, "v_Mg_-2": 1.20494505, "Mg_O_+1": 0.10265646}
         for name, expected in expected_fnv.items():
             entry = dp.defect_dict[name]
             entry.corrections.pop("kumagai_charge_correction")  # else warns of double-counting with eFNV
@@ -556,7 +556,7 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
         supercell = Structure.from_spacegroup("Fm-3m", np.eye(3) * 4.21, ["Mg", "O"], [[0] * 3, [0.5] * 3])
         tmp_path = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.names = ("v_O_0", "v_Mg_0", "v_Mg_-2", "Mg_i_Td_+2")
-        cls.dp, cls.warnings = _gpaw_defect_workflow(tmp_path, supercell, cls.names, dielectric=8.8963)
+        cls.dp, cls.warnings = _gpaw_defect_workflow(tmp_path, supercell, cls.names, dielectric=9.9934)
         cls.entries = [cls.dp.defect_dict[name] for name in cls.names]
         # mu_Mg + mu_O = E(MgO), at a moderately O-rich point within the MgO stability region for this
         # Gamma-only bulk energy (mu_O and mu_Mg 0.66 and 3.29 eV below the O2 and Mg metal energies from
@@ -579,7 +579,7 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
             output_path=self.dp.output_path,
             bulk_path=bulk_path,
             calculator="gpaw",
-            dielectric=8.8963,
+            dielectric=9.9934,
             json_filename=False,
         )
         assert set(dp.defect_dict) == set(self.names)
@@ -619,7 +619,7 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
             output_path=self.dp.output_path,
             bulk_path=bulk_path,
             calculator="gpaw",
-            dielectric=8.8963,
+            dielectric=9.9934,
             json_filename=False,
         )
         assert any("re-oriented to match the bulk supercell" in str(w.message) for w in warnings)
@@ -662,9 +662,9 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
     def test_band_gap_corrections_formation_energies(self):
         assert self.entries[0].calculation_metadata["band_gap"] == pytest.approx(3.654, abs=0.01)
         corrections = [entry.corrections.get("kumagai_charge_correction", 0) for entry in self.entries]
-        assert corrections == pytest.approx([0, 0, 7.324, 4.830], abs=0.01)
+        assert corrections == pytest.approx([0, 0, 7.192, 4.661], abs=0.01)
         formation_energies = [entry.formation_energy(chempots=self.chempots) for entry in self.entries]
-        assert formation_energies == pytest.approx([0.459, 2.710, 7.690, 8.375], abs=0.01)  # at the VBM
+        assert formation_energies == pytest.approx([0.459, 2.710, 7.558, 8.205], abs=0.01)  # at the VBM
 
     def test_geometries(self):
         # unrelaxed vacancies (6 nearest neighbours at a/2), and Td-symmetric relaxation around the
@@ -679,7 +679,7 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
     def test_formation_energy_plot(self):
         thermo = DefectThermodynamics(self.entries, chempots=self.chempots)
         ((transition_level, charges),) = thermo.transition_level_map["v_Mg"].items()
-        assert (transition_level, charges) == (pytest.approx(2.490, abs=0.01), [0, -2])  # in the gap
+        assert (transition_level, charges) == (pytest.approx(2.424, abs=0.01), [0, -2])  # in the gap
         fig, _, warnings = _run_func_and_capture_stdout_warnings(thermo.plot)
         _check_warnings(warnings, [])
         return fig
