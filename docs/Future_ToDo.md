@@ -58,6 +58,7 @@
 - 2D charge corrections (though field still in development realistically)
 - Eigenvalue corrections for the eigenvalue plots, like shown in 10.1103/PhysRevB.109.054106?
 - Use the projected eigenvalues and magnetisation to detect when localised charge is associated with d/f electrons (and/or is multi-polaronic), and warn the user that different choices of NUPDOWN, maybe MAGMOM, should be tested for these defect states? (Like for dimers)
+- Orbital symmetry analysis, and other quantum defect properties (magneto-optical, hyperfine, ZFS, TDMs...)
 
 ## Docs
 - LDOS plotting?

@@ -872,9 +872,10 @@ In the typical defect calculation workflow with ``doped`` (exemplified in the tu
   Additionally, for each defect folder generated, the corresponding |DefectEntry| object is written to a
   ``{DefectEntry.name}_DefectEntry.json.gz`` file in that folder by default, so that all information on the
   generated defect structure, charge state etc. is preserved alongside the calculation inputs.
-    - With ``relax_set_json = True``, the corresponding :class:`~doped.vasp.DefectRelaxSet` object is also
-      written to a ``{DefectEntry.name}_DefectRelaxSet.json.gz`` file in each defect folder, preserving the full
-      ``VASP`` input settings used.
+
+  - With ``relax_set_json = True``, the corresponding :class:`~doped.vasp.DefectRelaxSet` object is also
+    written to a ``{DefectEntry.name}_DefectRelaxSet.json.gz`` file in each defect folder, preserving the full
+    ``VASP`` input settings used.
 - The parsed defect entries dict (:attr:`~doped.analysis.DefectsParser.defect_dict`) when defect
   calculations are parsed with |DefectsParser| -- written to ``output_path``. The 
   JSON filename can be set with e.g. ``DefectsParser(json_filename="custom_name.json")``, but the default 

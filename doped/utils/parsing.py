@@ -520,7 +520,7 @@ def get_composition_diff(
     composition_1: Structure | Composition, composition_2: Structure | Composition
 ) -> dict[str, int]:
     """
-    Get the difference in composition between two |Structure|/|Composition|s.
+    Get the composition difference between |Structure|/|Composition| objects.
 
     Used in ``doped`` to get the composition differences between defect and
     bulk supercells.
