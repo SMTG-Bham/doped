@@ -413,6 +413,19 @@ class FiniteSizeChargeCorrectionTest(unittest.TestCase):
         unwrapped with a warning, rather than raising an error, and
         independently of the order of the sites.
         """
+        # exact Wigner-Seitz cell ties between all constituents (half-lattice-vector separations in an fcc
+        # cell), for which the lowest-variance arrangement (a regular tetrahedron) should be chosen:
+        a = 10.2
+        fcc_lattice = Lattice([[0, a / 2, a / 2], [a / 2, 0, a / 2], [a / 2, a / 2, 0]])
+        tet_frac_coords = np.array([[0.1, 0.1, 0.1], [0.6, 0.1, 0.1], [0.1, 0.6, 0.1], [0.1, 0.1, 0.6]])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # (not a minimum image of the supercell warning)
+            cart_coords = fcc_lattice.get_cartesian_coords(
+                _get_unwrapped_complex_frac_coords(fcc_lattice, tet_frac_coords)
+            )
+        pair_dists = np.linalg.norm(cart_coords[:, None] - cart_coords, axis=-1)[np.triu_indices(4, 1)]
+        assert np.allclose(pair_dists, a / 8**0.5)  # all 3.606 Å
+
         for frac_coords in [
             [[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0]],
             [[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0], [0.5, 0.5, 0]],

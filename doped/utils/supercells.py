@@ -5,7 +5,7 @@ Utility code and functions for generating & analysing defect supercells.
 import warnings
 from collections.abc import Sequence
 from functools import lru_cache
-from itertools import combinations, permutations, product
+from itertools import combinations, permutations
 from typing import Any, cast
 
 import numpy as np
@@ -288,26 +288,38 @@ def _get_unwrapped_complex_frac_coords(
 
         if len(groups) > 1:
             # spread (n * variance) bounds pair separations, |r_i - r_j|^2 <= 2 * spread, so for the group
-            # centroids c_m & c_n, a lowering offset l has |c_m + l - c_n| <= sqrt(2 * spread) & thus
-            # |l| <= 2 * sqrt(2 * spread):
+            # centroids c_m & c_0 (group 0 fixed), a lowering offset l of group m has |c_m + l - c_0| <=
+            # sqrt(2 * spread) & thus |l| <= 2 * sqrt(2 * spread); search all such arrangements, unless too
+            # many (then keep the above unwrapping):
             cart = lattice.get_cartesian_coords(frac_coords + translations)
             spread = float(((cart - cart.mean(axis=0)) ** 2).sum())
             *_, shift_ints = lattice.get_points_in_sphere(  # 1.01 factor for rounding issues
                 np.array([[0, 0, 0]]), [0, 0, 0], r=2 * (2 * spread) ** 0.5 * 1.01, zip_results=False
             )
             shifts = np.array(shift_ints, dtype=int)  # (M, 3)
-            _MAX_COMPLEX_ARRANGEMENTS = 200000  # max group arrangements to search when minimising variance
-            if len(shifts) ** (len(groups) - 1) <= _MAX_COMPLEX_ARRANGEMENTS:  # else keep above unwrapping
-                arrangements = np.array(list(product(range(len(shifts)), repeat=len(groups) - 1)))
+            centroids = np.array([cart[grp].mean(axis=0) for grp in groups])
+            dists = np.linalg.norm(centroids[1:, None] + shifts @ lattice.matrix - centroids[0], axis=-1)
+            candidates = [np.flatnonzero(row <= (2 * spread) ** 0.5 * 1.01) for row in dists]
+            # max group arrangements to search for minimising the variance (3M: ~0.5-1 s on a MacBook):
+            _MAX_COMPLEX_ARRANGEMENTS = 3_000_000
+            dims = [len(c) for c in candidates]
+            if np.prod(dims, dtype=float) <= _MAX_COMPLEX_ARRANGEMENTS:
                 sizes = np.array([grp.sum() for grp in groups])
-                centroids = np.array([cart[grp].mean(axis=0) for grp in groups])
-                block_centroids = np.repeat(centroids[None], len(arrangements), axis=0)  # (N, K, 3)
-                block_centroids[:, 1:] += (shifts @ lattice.matrix)[arrangements]
-                # spread = sum over groups k of (spread(k) + n_k * |c_k - c|^2), with spread(k) fixed:
-                centres = np.average(block_centroids, axis=1, weights=sizes)  # (N, 3)
-                spreads = (sizes * ((block_centroids - centres[:, None]) ** 2).sum(axis=-1)).sum(axis=1)
-                for grp, index in zip(groups[1:], arrangements[spreads.argmin()], strict=True):
-                    translations[grp] += shifts[index]
+                candidate_vecs = [(shifts @ lattice.matrix)[c] for c in candidates]  # (n_k, 3) per group
+                spreads = np.empty(int(np.prod(dims)))  # arrangements in ``itertools.product`` order
+                for start in range(0, len(spreads), 200_000):  # in chunks, to limit memory usage
+                    idxs = np.unravel_index(np.arange(start, min(start + 200_000, len(spreads))), dims)
+                    block_centroids = np.repeat(centroids[None], len(idxs[0]), axis=0)  # (N, K, 3)
+                    for k, (vecs, idx) in enumerate(zip(candidate_vecs, idxs, strict=True), start=1):
+                        block_centroids[:, k] += vecs[idx]
+                    # spread = sum over groups k of (spread(k) + n_k * |c_k - c|^2), with spread(k) fixed:
+                    centres = np.average(block_centroids, axis=1, weights=sizes)  # (N, 3)
+                    spreads[start : start + len(idxs[0])] = (
+                        sizes * ((block_centroids - centres[:, None]) ** 2).sum(axis=-1)
+                    ).sum(axis=1)
+                best = np.flatnonzero(spreads <= spreads.min() + 1e-6)[0]  # first of (near-)equal minima
+                for grp, c, idx in zip(groups[1:], candidates, np.unravel_index(best, dims), strict=True):
+                    translations[grp] += shifts[c[idx]]
                 reduced = np.all(translations - translations[:, None] == w, axis=-1) & intersite
 
     unwrapped_fc = list((frac_coords + translations)[np.argsort(order)])  # back in the input order
@@ -323,8 +335,9 @@ def _get_unwrapped_complex_frac_coords(
             f"A defect complex separation is not a minimum image of the supercell (complex span: "
             f"{span:.2f} Å, complex minimum image distance: {cmid:.2f} Å), so the unwrapping of this "
             f"complex may be ambiguous - the supercell is likely too small for this complex. "
-            f"The unwrapping which maximises the complex minimum image distance, and then minimises the "
-            f"variance of the constituent positions, has been chosen - although this may not be unique."
+            f"The unwrapping which maximises the complex minimum image distance (and then minimises the "
+            f"variance of the constituent positions, unless there are too many possible arrangements) "
+            f"has been chosen - although this may not be unique."
         )
 
     return unwrapped_fc
