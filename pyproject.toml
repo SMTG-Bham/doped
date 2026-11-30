@@ -73,6 +73,11 @@ analysis = [
     "nonrad",
     #"CarrierCapture.jl"
 ]
+aims = [
+    "pyfhiaims",
+    "ase",  # for ase.io.cube (used to parse FHI-aims hartree_potential cube files, for the FNV
+    # charge correction; see doped/io/aims/outputs.py)
+]
 
 [tool.setuptools.packages.find]
 exclude = ["examples*", "*testing", "tests*", "docs*"]
@@ -81,6 +86,7 @@ exclude = ["examples*", "*testing", "tests*", "docs*"]
 "doped" = ["py.typed"]
 "doped.io.vasp.VASP_sets" = ["*.yaml"]
 "doped.io.gpaw.GPAW_sets" = ["*.yaml"]
+"doped.io.aims.AIMS_sets" = ["*.yaml"]
 "doped.utils" = ["*.dat", "*.mplstyle"]
 
 [tool.ruff]
