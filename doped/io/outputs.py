@@ -155,6 +155,17 @@ class CalculationOutputs(MSONable):
                 dct[key] = {str(getattr(k, "value", k)): v for k, v in dct[key].items()}
         return dct
 
+    def __getstate__(self) -> dict:
+        """
+        Exclude ``raw`` when pickling (e.g. for ``multiprocessing``),
+        matching ``as_dict``; ``raw`` objects may be large and/or
+        unpicklable (e.g. open file handles, as with the ``aims`` backend's
+        ``AimsStdout`` objects).
+        """
+        state = self.__dict__.copy()
+        state["raw"] = {}
+        return state
+
     @classmethod
     def from_dict(cls, d: dict) -> "CalculationOutputs":
         """

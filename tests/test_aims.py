@@ -13,6 +13,7 @@ from monty.serialization import loadfn
 from pymatgen.core import SETTINGS, Lattice
 from pymatgen.core.entries import ComputedStructureEntry
 from pymatgen.electronic_structure.core import Spin
+from pymatgen.electronic_structure.dos import FermiDos
 from pymatgen.io.vasp.outputs import Vasprun
 from test_utils import EXAMPLE_DIR, data_dir, module_path, vasp_data_dir
 
@@ -26,10 +27,12 @@ from doped.generation import DefectsGenerator
 from doped.io import get_calculation_outputs as get_generic_calculation_outputs
 from doped.io.aims.inputs import DefectsSet
 from doped.io.aims.outputs import (
-    MULLIKEN_FILE, _check_control_in_vs_aims_output,
+    DOS_FILE, MULLIKEN_FILE, _check_control_in_vs_aims_output,
     _check_geometry_in_vs_aims_output, _parse_control_in_summary,
-    get_aims_output, get_atomic_magnetic_moments_from_aims_output,
-    get_calculation_outputs, get_magnetization_from_aims_output,
+    _parse_total_dos, get_aims_output,
+    get_atomic_magnetic_moments_from_aims_output,
+    get_band_edge_eigenvalues_from_aims_output, get_calculation_outputs,
+    get_fermi_dos, get_magnetization_from_aims_output,
     get_n_electrons_from_aims_output, get_neutral_n_electrons,
     get_site_potentials, spin_degeneracy_from_aims_output,
     total_charge_from_aims_output)
@@ -411,6 +414,54 @@ class MgOOutputsTest(unittest.TestCase):
         """None of the MgO test outputs have ``output mulliken`` results parsed."""
         with self.assertRaises(KeyError):
             get_atomic_magnetic_moments_from_aims_output(self.bulk_output)
+
+    def test_parse_total_dos(self):
+        """
+        ``_parse_total_dos`` splits a ``KS_DOS_total_raw.dat``-format file
+        into energies and (spin-channel-resolved) densities.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dos_file = Path(tmp_dir) / DOS_FILE
+            dos_file.write_text("# comment line\n-10.0  0.0\n-5.0   2.5\n0.0    10.0\n")
+            energies, densities = _parse_total_dos(dos_file, n_spins=1)
+            np.testing.assert_allclose(energies, [-10.0, -5.0, 0.0])
+            assert set(densities.keys()) == {Spin.up}
+            np.testing.assert_allclose(densities[Spin.up], [0.0, 2.5, 10.0])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:  # collinear spin-polarised: up then down column
+            dos_file = Path(tmp_dir) / DOS_FILE
+            dos_file.write_text("-10.0  0.0  0.1\n-5.0   2.5  1.5\n0.0    10.0 9.0\n")
+            energies, densities = _parse_total_dos(dos_file, n_spins=2)
+            np.testing.assert_allclose(energies, [-10.0, -5.0, 0.0])
+            assert set(densities.keys()) == {Spin.up, Spin.down}
+            np.testing.assert_allclose(densities[Spin.up], [0.0, 2.5, 10.0])
+            np.testing.assert_allclose(densities[Spin.down], [0.1, 1.5, 9.0])
+
+    def test_get_fermi_dos(self):
+        """
+        ``get_fermi_dos`` parses a bulk DOS calculation directory
+        (``aims.out`` plus ``KS_DOS_total_raw.dat``) to a ``FermiDos``,
+        cross-checked against independently-tested quantities
+        (``get_n_electrons_from_aims_output`` -- 2160, matching
+        ``test_get_n_electrons_from_aims_output`` above -- and the real
+        ``vbm``/``cbm``/``gap``/``fermi_energy`` parsed from the same
+        ``aims.out``), rather than hardcoded numbers from a single parser
+        run.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_dir = Path(tmp_dir)
+            (tmp_dir / "aims.out").symlink_to((self.bulk_dir / "aims.out").resolve())
+            (tmp_dir / DOS_FILE).write_text("-10.0  0.0\n-5.0   2.5\n0.0    10.0\n")
+            fdos, vbm, band_gap = get_fermi_dos(tmp_dir)
+
+        assert isinstance(fdos, FermiDos)
+        real_vbm, _real_cbm, real_gap = get_band_edge_eigenvalues_from_aims_output(self.bulk_output)
+        assert vbm == real_vbm
+        assert band_gap == real_gap
+        assert fdos.nelecs == get_n_electrons_from_aims_output(self.bulk_output) == 2160
+        assert fdos.efermi == self.bulk_output.get_image(-1).results["fermi_energy"]
+        np.testing.assert_allclose(fdos.energies, [-10.0, -5.0, 0.0])
+        np.testing.assert_allclose(fdos.densities[Spin.up], [0.0, 2.5, 10.0])
 
     def test_get_calculation_outputs(self):
         """

@@ -23,6 +23,7 @@ from pyfhiaims.geometry.geometry import AimsGeometry
 from pyfhiaims.outputs.stdout import AimsStdout
 from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.core import Spin
+from pymatgen.electronic_structure.dos import Dos, FermiDos
 from pymatgen.util.typing import PathLike
 
 from doped.io.aims.utils import (cube_header_angstrom_to_bohr,
@@ -57,11 +58,21 @@ eigenvalue output (written when ``output mulliken`` is set in
 Part of the ``doped.io`` backend protocol.
 """
 
+DOS_FILE = "KS_DOS_total_raw.dat"
+"""
+Filename of the total density of states, referenced to the internal zero
+(written when ``output dos`` is set in ``control.in``; see
+``get_fermi_dos``).
+
+Part of the ``doped.io`` backend protocol.
+"""
+
 FILE_PARSING_ACTIONS = {
     "aims.out": "parse the calculation energy, structure and metadata.",
     "hartree_potential": "compute planar-averaged electrostatic potentials for the FNV "
     "(Freysoldt) charge correction.",
     MULLIKEN_FILE: "parse orbital-projected eigenvalues.",
+    DOS_FILE: "parse the total density of states for Fermi level / carrier concentration analyses.",
 }
 """
 The (FHI-aims) calculation output file types parsed by ``doped``, and what
@@ -735,6 +746,84 @@ def get_atom_projected_dos(atom_proj_dos_dir: PathLike, atom_index: int, raw: bo
     n_l_channels = dos.shape[1] - 2
     dos.columns = ["energy", "total", *(f"l{l_num}" for l_num in range(n_l_channels))]
     return dos
+
+
+def _parse_total_dos(dos_file: PathLike, n_spins: int) -> tuple[np.ndarray, dict[Spin, np.ndarray]]:
+    """
+    Parse a ``KS_DOS_total_raw.dat`` file to energies and (spin-channel-
+    resolved) densities, for building a ``pymatgen`` ``Dos``.
+
+    FHI-aims writes one density column for spin-unpolarised calculations, or
+    two (spin-up, then spin-down) for collinear spin-polarised calculations
+    (see the FHI-aims manual, ``output dos``), matching ``n_spins`` (from
+    ``AimsStdout.header_summary["n_spins"]``).
+    """
+    dos_df = pd.read_csv(dos_file, comment="#", sep=r"\s+", header=None)
+    energies = dos_df[0].to_numpy()
+    spins = [Spin.up, Spin.down][:n_spins]
+    densities = {spin: dos_df[spin_index + 1].to_numpy() for spin_index, spin in enumerate(spins)}
+    return energies, densities
+
+
+def get_fermi_dos(dos_path: PathLike) -> tuple[FermiDos, float, float]:
+    """
+    Create a ``pymatgen`` ``FermiDos`` object from the outputs of a bulk DOS
+    calculation (an FHI-aims calculation directory containing ``aims.out``
+    and the ``KS_DOS_total_raw.dat`` file written when ``output dos`` is set
+    in ``control.in``), for calculating Fermi level positions and
+    defect/carrier concentrations.
+
+    Part of the ``doped.io`` backend protocol.
+
+    Usually this is a static calculation of the `primitive` bulk cell, with
+    denser `k`-point sampling than the defect supercell calculations
+    (especially for materials with disperse band edges), to ensure an
+    accurately-converged DOS and thus Fermi level. Consistent functional
+    settings should be used for the bulk DOS and defect supercell
+    calculations. See the |DOS Calculations| tips section.
+
+    The ``_raw`` (internal-zero-referenced) DOS file is used, rather than
+    the Fermi-level/VBM-referenced ``KS_DOS_total.dat``, for consistency with
+    the ``vbm``/``cbm``/``efermi`` values read from ``aims.out`` (see
+    ``get_band_edge_eigenvalues_from_aims_output``) -- for insulators, the
+    zero-point shift applied to the non-``_raw`` file is not well-defined
+    (per the FHI-aims manual).
+
+    Args:
+        dos_path (PathLike):
+            Path to the FHI-aims bulk DOS calculation directory (containing
+            ``aims.out(.gz)`` and ``KS_DOS_total_raw.dat``).
+
+    Returns:
+        tuple[FermiDos, float, float]:
+            The ``FermiDos`` object, along with the VBM eigenvalue and band
+            gap (in eV) from the DOS calculation -- used by ``doped`` to check
+            consistency with the bulk supercell calculation.
+    """
+    aims_out_path, multiple = _get_output_files_and_check_if_multiple("aims.out", dos_path)
+    if multiple:
+        _multiple_files_warning(
+            "aims.out", dos_path, aims_out_path, action=FILE_PARSING_ACTIONS["aims.out"], dir_type="bulk DOS"
+        )
+    aims_output = get_aims_output(aims_out_path)
+
+    dos_file, multiple = _get_output_files_and_check_if_multiple(DOS_FILE, dos_path)
+    if multiple:
+        _multiple_files_warning(
+            DOS_FILE, dos_path, dos_file, action=FILE_PARSING_ACTIONS[DOS_FILE], dir_type="bulk DOS"
+        )
+
+    energies, densities = _parse_total_dos(dos_file, n_spins=aims_output.header_summary["n_spins"])
+    vbm, _cbm, band_gap = get_band_edge_eigenvalues_from_aims_output(aims_output)
+    image = aims_output.get_image(-1)
+    efermi = image.results["fermi_energy"]
+    nelect = get_n_electrons_from_aims_output(aims_output)
+
+    return (
+        FermiDos(Dos(efermi, energies, densities), structure=image.geometry.structure, nelecs=nelect),
+        vbm,
+        band_gap,
+    )
 
 
 def get_n_electrons_from_aims_output(aims_output: AimsStdout) -> int:
