@@ -41,6 +41,7 @@ from doped.io.gpaw.outputs import (
     get_competing_phase_entry,
     get_gpaw_planar_averaged_potential,
     get_gpaw_site_potentials,
+    get_planar_averaged_potentials,
     get_potentials_from_input,
     load_eigenvalue_outputs,
 )
@@ -1147,6 +1148,39 @@ def test_gpaw_real_space_grid_potentials(tmp_path):
     np.testing.assert_array_equal(outputs.site_potentials, get_gpaw_site_potentials(tmp_path))
     for axis, potentials in get_gpaw_planar_averaged_potential(tmp_path).items():
         np.testing.assert_array_equal(outputs.planar_averaged_potentials[int(axis)], potentials)
+
+
+def test_gpaw_transformed_planar_averaged_potentials(tmp_path):
+    """
+    Check the planar-averaged potentials of a ``GPAW`` calculation taken along
+    the lattice vectors of a re-oriented cell (as used for defect supercells
+    which are re-oriented to match the bulk supercell when parsing), against
+    those of a real calculation of the re-oriented cell, for a rotation (which
+    permutes and inverts axes) and translation, with a low-symmetry atomic
+    basis so that the planar averages differ along each lattice vector.
+    """
+    pytest.importorskip("gpaw")
+    matrix, translation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]), np.array([0.25, 0, 0.5])
+    frac_coords = np.array([[0.1, 0.2, 0.05], [0.55, 0.35, 0.7]])
+    for label, coords in [("original", frac_coords), ("reoriented", frac_coords @ matrix + translation)]:
+        structure = Structure(Lattice.cubic(4.0), ["Mg", "O"], coords % 1)
+        _run_phase_calculation(structure, tmp_path / label, _gpaw_workflow_settings())
+
+    reoriented = get_gpaw_planar_averaged_potential(tmp_path / "reoriented")
+    transformation = {
+        "matrix": matrix,
+        "translation": translation,
+        "lengths": [len(reoriented[axis]) for axis in "012"],
+    }
+    for potentials in [  # (lazy loader, and from charge correction inputs)
+        get_planar_averaged_potentials(tmp_path / "original", transformation=transformation),
+        get_potentials_from_input(tmp_path / "original", transformation=transformation),
+    ]:
+        for axis in "012":
+            np.testing.assert_allclose(potentials[axis], reoriented[axis], rtol=0, atol=1e-6)
+
+    original = get_gpaw_planar_averaged_potential(tmp_path / "original")
+    assert all(np.abs(original[axis] - reoriented[axis]).max() > 1 for axis in "012")  # (> 1 V apart)
 
 
 def test_background_charge_restart(tmp_path):
