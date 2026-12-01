@@ -36,6 +36,7 @@ and ``Outcar`` objects in :class:`~doped.core.DefectEntry` and
 backwards-compatibility conveniences for VASP users, and are always
 alternatives to the calculator-agnostic inputs (paths parsed via the
 backend, ``CalculationOutputs``, ``FermiDos``...) -- not requirements.
+TODO: Should change this? No VASP specific options, but can accept calculator-native objects and dynamically detect the type?
 
 Step 1: Output Parsing
 --------------------------
@@ -111,13 +112,7 @@ reference backend):
   ``get_site_potentials(path, dir_type, quiet, outputs, total_energy)`` (and
   the corresponding ``PLANAR_POTENTIALS_FILE`` / ``SITE_POTENTIALS_FILE``
   file-name constants): lazy loading of charge-correction data, when not
-  parsed up-front into ``CalculationOutputs``. ``transformation`` (the
-  ``matrix``, ``translation`` and ``lengths`` arguments of
-  ``doped.io.utils.get_transformed_planar_averages()``) is passed when the
-  defect supercell was re-oriented to match the bulk supercell during parsing,
-  in which case the planar averages should be returned along the lattice
-  vectors of the re-oriented supercell (as for ``get_potentials_from_input()``,
-  if implemented).
+  parsed up-front into ``CalculationOutputs``.
 - ``compare_calculation_settings(settings, reference_settings, competing_phases, warn)``
   (and ``MISMATCH_WARNING_SPECS``): calculation settings compatibility checks,
   comparing the energy-affecting settings of a calculation to a reference and returning
