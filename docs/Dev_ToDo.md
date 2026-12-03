@@ -1,7 +1,6 @@
 # `doped` Development To-Do List
 ## Defect Complexes
 - Generation (see https://github.com/SMTG-Bham/doped/issues/91, SK split vacancies additions and `Future_ToDo.md`)
-- Parsing
 
 ## Post-processing / analysis / plotting
 - `aide` labelling of defect species in formation energy plots? See `labellines` package for this (as used in our chempot heatmap plotting)
