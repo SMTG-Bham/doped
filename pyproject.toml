@@ -16,25 +16,22 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Software Development :: Libraries :: Python Modules",
     ]
-requires-python = ">=3.12"  # dictated by mp-api>=0.47 (& its emmet-core>=0.88 requirement)
+requires-python = ">=3.12"  # mp-api>=0.47 (& its emmet-core>=0.88 requirement), and pymatgen-core>=2026.12.3
 dependencies = [
     "tabulate",
     "matplotlib>=3.7.3",  # Python >= 3.12
     "numpy>=1.21.0",
-    "pymatgen-core>=2026.10.31",  # serialisable ``FermiDos.as_dict()``, proper-rotation Niggli bases, SGA caching
-    # requires spglib >= 2.5
+    "pymatgen-core>=2026.12.3",  # SymmetryUndeterminedError (not AttributeError) on spglib < 2.7
     "pymatgen-analysis-defects>=2026.10.16",  # anisotropic FNV & ``get_spherically_averaged_dielectric``
-    "mp-api>=0.47.2",  # served mixed-thermo-type phase diagrams (also with ``property_data``), GNoMe
-    # access handling and MP-consistent re-mixing; https://github.com/materialsproject/api/pull/1126,
-    # https://github.com/materialsproject/api/pull/1140, https://github.com/materialsproject/api/pull/1141
+    "mp-api>=0.47.2",  # served mixed-thermo-type phase diagrams & several misc fixes
     "shakenbreak>=3.4.5",  # parameter re-ordering for ``get_defect_type_...`` functions
     "pandas",
     "pydefect>=0.9.9",  # eigenvalue parsing updates
     "filelock",
-    "vise>=0.9.0",  # for eigenvalue analysis, >=0.9.0 required for SOC compatibility
-    "cmcrameri>=1.4",  # for colour-maps; >=1.4 required for cmcrameri.cm.cmaps definition
-    "matplotlib-label-lines", # for labelling lines in matplotlib plots
-    "dscribe",  # for defect site guessing using SOAP analysis
+    "vise>=0.9.0",  # SOC compatibility
+    "cmcrameri>=1.4",  # cmcrameri.cm.cmaps definition
+    "matplotlib-label-lines",
+    "dscribe",  # defect site guessing with SOAP analysis
 ]
 
 # Reminder: Update docs pages when any new (sub)modules are added!

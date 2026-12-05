@@ -1155,10 +1155,10 @@ def get_ideal_supercell_matrix(
     supercell matrices and identifies that with the minimum image distance and
     most cubic-like supercell shape. The advantage of this over that in
     ``pymatgen-analysis-defects`` is that it avoids the
-    ``find_optimal_cell_shape`` function from ``ASE`` (which currently does not
-    work for rotated matrices, is inefficient, and optimises based on cubic-
-    like shape rather than minimum image distance), giving greatly reduced
-    supercell sizes for a given minimum image distance.
+    ``find_optimal_cell_shape`` function from ``ASE`` (which is less efficient,
+    and optimises based on cubic-like shape rather than minimum image
+    distance), giving greatly reduced supercell sizes for a given minimum image
+    distance.
 
     If ``force_cubic`` or ``force_diagonal`` are ``True``, then the
     ``CubicSupercellTransformation`` from ``pymatgen`` is used to identify any
