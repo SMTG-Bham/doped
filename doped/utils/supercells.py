@@ -420,7 +420,7 @@ def cell_metric(
 
     This is an expanded version of the cell metric function in ASE
     (``get_deviation_from_optimal_cell_shape``), described in
-    https://ase-lib.org/examples_generated/tutorials/defects.html
+    https://docs.ase-lib.org/examples_generated/03-tutorials/defects.html
     which previously did not account for rotational invariance (now fixed;
     https://gitlab.com/ase/ase/-/merge_requests/3404,
     https://gitlab.com/ase/ase/-/merge_requests/3616).

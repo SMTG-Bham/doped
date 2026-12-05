@@ -22,7 +22,7 @@ structure (e.g. DFT/ML) code used to calculate the raw energies of defect superc
 demonstrated in the tutorials, direct I/O support is currently provided for the ``VASP`` DFT code, while
 structure files for essentially all QM/DFT/ML codes can be easily generated using the
 :meth:`~pymatgen.core.structure.IStructure.to()` method for ``pymatgen`` 
-|Structure|\s or `ase I/O methods <https://wiki.fysik.dtu.dk/ase/ase/io/io.html#ase.io.write>`__, with the
+|Structure|\s or `ase I/O methods <https://docs.ase-lib.org/ase/io/io.html#ase.io.write>`__, with the
 |Structure| objects used for crystal structures in ``doped``.
 
 Direct I/O capabilities for other codes is a goal (such as ``Quantum Espresso``, ``CP2K`` and/or

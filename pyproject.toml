@@ -47,7 +47,7 @@ tests = [
     "pytest-mpl>=0.16.1",
     "py-sc-fermi>=2.2.0,<3",  # not required, but allows `FermiSolver` with `py-sc-fermi` backend to be tested, this version ensures full consistency
     "pytest-split>=0.10.0",  # for test splitting
-    "ase",  # ase build utilities used in some tests
+    "ase>=3.30.0",  # ase build utilities used in some tests; >=3.30.0 for NumPy 2.5 compatibility
 ]
 docs = [
     "sphinx>7,<9",  # current issue with Sphinx 9: https://github.com/sphinx-doc/sphinx/issues/14270; remove limit once resolved
@@ -144,7 +144,4 @@ filterwarnings = [  # later entries take precedence over earlier ones
     "error::DeprecationWarning",  # throw errors with Deprecation/Future warnings, to track
     "error::PendingDeprecationWarning",
     "error::FutureWarning",
-    # ASE (<=3.29.0) sets ``array.shape`` in ``Atoms.new_array``, deprecated in NumPy 2.5. TODO: Remove
-    # once the next ASE release (> 3.29.0) is out, in which this is fixed (``reshape`` on ASE ``master``):
-    "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning:ase",
 ]  # if needed to pass CI, can add warnings catch and ignore if running locally (POTCARs available), w/note to remove
