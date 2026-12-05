@@ -133,6 +133,17 @@ If a relaxation is interrupted (e.g. by the job time limit), rerunning
 ``relax.py`` continues from the last step in ``relax.traj``. Delete
 ``relax.traj`` to restart from ``structure.cif``.
 
+.. warning::
+
+    With GPAW 26.11.0, the SCF cycle of spin-polarised hybrid calculations can
+    diverge in its first few iterations after the atoms have moved (i.e. from
+    the second ionic step of a relaxation), before converging again -- possibly
+    to a different magnetic state. It is therefore recommended to check the
+    total magnetic moment and SCF convergence in ``gpaw_output.txt`` along
+    relaxations of open-shell defects. Fixing the total magnetic moment (with
+    ``"fixmagmom": True`` in the ``occupations`` setting) prevents the change
+    of magnetic state.
+
 Converge the plane-wave cutoff, k-point sampling, supercell size, smearing and
 relaxation settings for the material being studied. The example settings are
 chosen to demonstrate the workflow and are not universal production settings.
