@@ -723,25 +723,20 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
             raise ValueError(
                 f"{gpw_file} holds no stored results (e.g. from an unconverged or unfinished calculation)"
             )
-        # band energies & raw occupations, read here as ``ase`` misreads those of non-collinear
-        # calculations (stored without a spin axis). TODO: once ``doped`` requires an ``ase`` with this
-        # fixed, use ``_get_eigenvalues(calc)`` and ``calc.get_k_point_weights()`` instead
-        eigenvalues = np.stack([reader.wave_functions.eigenvalues, reader.wave_functions.occupations], -1)
-        kpoint_weights = reader.wave_functions.kpts.weights
-    _check_non_collinear_occupations(gpw_file, collinear=eigenvalues.ndim == 4)  # (spin axis if collinear)
+        collinear = reader.wave_functions.eigenvalues.ndim == 3  # (no spin axis for non-collinear)
+    _check_non_collinear_occupations(gpw_file, collinear)
     atoms = read_gpw(gpw_file)  # with a ``SinglePointDFTCalculator`` holding the stored results
 
     calc = atoms.calc
     structure, total_magnetization = _structure_from_calc(calc), calc.get_magnetic_moment()
-    if eigenvalues.ndim == 3:  # non-collinear: one set of spinor bands, and (x, y, z) moments (if stored)
-        eigenvalues = eigenvalues[None]  # spin axis (TODO: drop with the ``ase`` workaround above)
+    if not collinear:  # (x, y, z) moments (if stored), which ``ase`` does not read
         total_magnetization = results.get("non_collinear_magmom", total_magnetization)
         if (magmoms := results.get("non_collinear_magmoms")) is not None:
             structure.add_site_property("final_magmom", magmoms.tolist())
     entry = ComputedStructureEntry(structure, atoms.get_potential_energy())  # parameters in ``entry.data``
-    band_gap = _get_band_edges(
-        dict(zip((Spin.up, Spin.down), eigenvalues, strict=False)), kpoint_weights, calc.get_fermi_level()
-    )[0]
+    band_gap, *_ = _get_band_edges(
+        _get_eigenvalues(calc), calc.get_k_point_weights(), calc.get_fermi_level()
+    )
     elements = sorted(el.symbol for el in entry.composition.elements)
     entry.data.update(
         {

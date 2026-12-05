@@ -1253,9 +1253,8 @@ def test_non_collinear_restart(tmp_path):
         non_collinear.structure.site_properties["final_magmom"], [[m, 0, 0] for m in magmoms], atol=1e-3
     )
     assert non_collinear.energy == pytest.approx(collinear.energy, abs=1e-3)
-    # likewise as competing phases (read with ``ase``, which misreads the band energies of non-collinear
-    # calculations, as they are stored without a spin axis; TODO: update when doped's workaround for this,
-    # in ``get_competing_phase_entry``, is removed):
+    # likewise as competing phases (read with ``ase``, which before v3.30.0 misread the band energies of
+    # non-collinear calculations, as they are stored without a spin axis):
     for entry, calc_outputs in zip(entries, outputs, strict=True):
         summary = entry.data["summary"]
         assert summary["band_gap"] == pytest.approx(calc_outputs.band_gap, abs=1e-6)

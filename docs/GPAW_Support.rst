@@ -16,13 +16,11 @@ Install GPAW (which includes its PAW datasets) following the
 
 .. code-block:: bash
 
-   pip install git+https://gitlab.com/gpaw/gpaw.git  # until the next GPAW release
    pip install doped[gpaw]
 
-A ``GPAW`` version newer than 26.7.0 is required, as relaxations with hybrid
-functionals (the default) fail at the second ionic step with GPAW 26.7.0, so
-until the next ``GPAW`` release the development version is installed first, as
-above.
+``GPAW`` 26.11.0 or newer is required, as relaxations with hybrid functionals
+(the default) fail at the second ionic step with GPAW 26.7.0, and forces for
+spin-polarised hybrid calculations are incorrect in earlier versions.
 
 .. note::
 
