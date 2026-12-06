@@ -55,12 +55,14 @@ from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
 from doped.analysis import _custom_formatwarning
+from doped.core import DefectComplex
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
     _get_core_potentials_from_outcar_obj,
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
+    _get_defect_supercell_sites,
     get_core_potentials_from_outcar,
     get_half_max_face_distance,
     get_locpot,
@@ -129,6 +131,40 @@ def _check_if_pathlike_and_get_locpot_or_core_pots(
     return locpot_or_outcar
 
 
+def _get_complex_point_charges(defect_entry) -> list[tuple[float, np.ndarray | list]] | None:
+    """
+    Get the default model charge distribution of a defect complex for the
+    charge corrections, as its charge state split over its constituent point
+    defects (at their supercell sites), using the most probable split
+    (``DefectEntry.constituent_charge_states``).
+
+    Returns ``None`` for point defects, if no constituents are charged in the
+    split, or if the split could not be determined; with a warning for charged
+    complexes (for which a single point charge is then used).
+    """
+    if not isinstance(defect_entry.defect, DefectComplex):
+        return None
+    try:
+        if (charges := defect_entry.constituent_charge_states) is None:
+            raise ValueError(
+                f"The constituent point defect charge states could not be determined for "
+                f"{defect_entry.name}"
+            )
+        sites = _get_defect_supercell_sites(defect_entry) or []  # (``None`` only without site metadata)
+        point_charges = [(q, site.frac_coords) for q, site in zip(charges, sites, strict=True)]
+        return point_charges if any(charges) else None
+    except Exception as exc:
+        if defect_entry.charge_state:  # fall back to a single point charge, rather than no correction
+            warnings.warn(
+                f"Could not split the charge of defect complex {defect_entry.name} over its constituent "
+                f"point defects for the charge correction ({exc}), so a single point charge at the "
+                f"complex centroid will be used instead. The (model) charge distribution can be set "
+                f"manually with the ``point_charges`` argument of "
+                f"``DefectEntry.get_kumagai_correction()`` / ``get_freysoldt_correction()``."
+            )
+        return None
+
+
 def _check_and_unwrap_point_charges(
     lattice, charge, point_charges, correction_type: str = "eFNV"
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -181,8 +217,8 @@ def _get_multi_site_freysoldt_correction(
     site_charges: np.ndarray,
     charge_coords: np.ndarray,
     dielectric: float | np.ndarray | list,
-    defect_locpot: Locpot | dict,
-    bulk_locpot: Locpot | dict,
+    defect_locpot: Locpot | dict | None,
+    bulk_locpot: Locpot | dict | None,
     lattice,
     q_model=None,
     energy_cutoff: float = 1500,
@@ -207,12 +243,14 @@ def _get_multi_site_freysoldt_correction(
             ``_check_and_unwrap_point_charges``).
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constant (ionic + static contributions).
-        defect_locpot (Locpot | dict):
+        defect_locpot (Locpot | dict | None):
             ``Locpot`` object, or dictionary of the planar-averaged potential
-            along each axis, for the defect supercell.
-        bulk_locpot (Locpot | dict):
+            along each axis, for the defect supercell. If ``None``, only the
+            electrostatic term is computed, with no potential alignment (the
+            full correction for neutral defects).
+        bulk_locpot (Locpot | dict | None):
             ``Locpot`` object, or dictionary of the planar-averaged potential
-            along each axis, for the bulk supercell.
+            along each axis, for the bulk supercell (or ``None``, as above).
         lattice (|Lattice|):
             Lattice of the defect supercell.
         q_model (QModel):
@@ -247,7 +285,6 @@ def _get_multi_site_freysoldt_correction(
         locpot = {int(k): v for k, v in locpot.items()}  # keys are strings if reloaded from ``json``
         return [np.asarray(locpot[i], dtype=float) for i in range(3)]
 
-    defect_avgs, bulk_avgs = get_planar_averages(defect_locpot), get_planar_averages(bulk_locpot)
     total_charge = site_charges.sum()
     eps = freysoldt._get_dielectric_tensor(dielectric)
     avg_eps = freysoldt.get_spherically_averaged_dielectric(eps)
@@ -291,7 +328,11 @@ def _get_multi_site_freysoldt_correction(
     es_corr = (e_isolated - e_periodic_converged) * hart_to_ev
 
     alignment_corrs, plot_data = {}, {}
-    for axis in range(3):
+    if defect_locpot is None or bulk_locpot is None:  # electrostatic term only (no potential alignment)
+        defect_avgs = bulk_avgs = []
+    else:
+        defect_avgs, bulk_avgs = get_planar_averages(defect_locpot), get_planar_averages(bulk_locpot)
+    for axis in range(len(defect_avgs)):
         n = len(defect_avgs[axis])
         # planar-averaged long-range model potential, as in ``perform_pot_corr``:
         b_vec = lattice.reciprocal_lattice.matrix[axis]
@@ -318,7 +359,7 @@ def _get_multi_site_freysoldt_correction(
         )  # fmt: skip
         plot_data[axis]["pot_plot_data"].update({"Vr": model_pot, "dft_diff": defect_avg - bulk_avg})
 
-    mean_alignment = np.mean(list(alignment_corrs.values()))
+    mean_alignment = np.mean(list(alignment_corrs.values()) or [0.0])
     pot_corr = mean_alignment * total_charge
     return CorrectionResult(
         correction_energy=es_corr + pot_corr,
@@ -364,7 +405,9 @@ def get_freysoldt_correction(
     The defect coordinates are taken as the relaxed defect site by default
     (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
     vacancies, but this can be overridden with the ``defect_frac_coords``
-    keyword argument.
+    keyword argument. For defect complexes, the charge is instead split over
+    the constituent point defects with the most probable (estimated) split by
+    default (see ``point_charges``).
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -398,7 +441,9 @@ def get_freysoldt_correction(
             or a dictionary of the planar-averaged potential in the form: ``{i:
             Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
             will try to use ``bulk_locpot_dict`` from the ``defect_entry``
-            ``calculation_metadata`` if available.
+            ``calculation_metadata`` if available. The ``LOCPOT`` files are not
+            required for neutral defects (e.g. neutral complexes with charged
+            constituents), for which there is no potential alignment term.
         plot (bool):
             Whether to plot the FNV electrostatic potential plots (for
             manually checking the behaviour of the charge correction here).
@@ -428,12 +473,22 @@ def get_freysoldt_correction(
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple
             (Gaussian) model charges for the defect (e.g. for the constituents
-            of a defect complex), used in place of the default single charge
-            (total defect charge at the defect site), as with multiple charges
-            in ``sxdefectalign``. The charges must sum to the defect charge
-            state, and are unwrapped to a single (minimum image) configuration.
-            The potential alignment along each axis is then sampled furthest
-            from all charges. Default is ``None`` (single charge).
+            of a defect complex), used in place of a single charge (total
+            defect charge at the defect site), as with multiple charges in
+            ``sxdefectalign``. The charges must sum to the defect charge state,
+            and are unwrapped to a single (minimum image) configuration. The
+            potential alignment along each axis is then sampled furthest from
+            all charges. If ``None`` (default), a single charge is used for
+            point defects (or if ``defect_frac_coords`` is set), while the
+            charge of a defect complex is split over its constituent point
+            defects, using the most probable split of the charge state
+            (``DefectEntry.constituent_charge_states``; based on the
+            probabilities of the constituent oxidation states). This includes
+            neutral complexes with charged constituents (e.g. Schottky pairs),
+            for which the correction is the periodic image interaction of the
+            model charges. If no such split can be determined, a single charge
+            is used (with a warning). Set to ``[]`` to use a single charge for
+            defect complexes.
         **kwargs:
             Additional keyword arguments for the FNV correction; ``q_model``
             (``pymatgen-analysis-defects`` ``QModel`` object for the model
@@ -455,29 +510,36 @@ def get_freysoldt_correction(
     if dielectric is None:
         dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
 
-    defect_locpot = defect_locpot or _get_and_check_metadata(
-        defect_entry, "defect_locpot_dict", "Defect LOCPOT"
-    )
-    bulk_locpot = bulk_locpot or _get_and_check_metadata(defect_entry, "bulk_locpot_dict", "Bulk LOCPOT")
-
-    defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
-    bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
-
-    transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
-    if transformation and isinstance(defect_locpot, Locpot):  # defect supercell re-oriented to match bulk
-        defect_locpot = get_transformed_planar_averages(
-            defect_locpot.data["total"],
-            **transformation,
-            lengths=bulk_locpot.dim
-            if isinstance(bulk_locpot, Locpot)
-            else [len(bulk_locpot[k]) for k in sorted(bulk_locpot, key=int)],
-        )
+    defect_locpot = defect_locpot or defect_entry.calculation_metadata.get("defect_locpot_dict")
+    bulk_locpot = bulk_locpot or defect_entry.calculation_metadata.get("bulk_locpot_dict")
+    if defect_entry.charge_state or (defect_locpot is not None and bulk_locpot is not None):
+        _check_if_None_and_raise_error_if_so(defect_locpot, "Defect LOCPOT", "defect_locpot_dict")
+        _check_if_None_and_raise_error_if_so(bulk_locpot, "Bulk LOCPOT", "bulk_locpot_dict")
+        defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
+        bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
+        transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
+        if transformation and isinstance(defect_locpot, Locpot):  # defect re-oriented to match bulk
+            defect_locpot = get_transformed_planar_averages(
+                defect_locpot.data["total"],
+                **transformation,
+                lengths=bulk_locpot.dim
+                if isinstance(bulk_locpot, Locpot)
+                else [len(bulk_locpot[k]) for k in sorted(bulk_locpot, key=int)],
+            )
+    else:  # neutral; no potential alignment term, so only the electrostatic term (LOCPOTs not required)
+        defect_locpot = bulk_locpot = None
 
     lattice = (
-        _get_defect_supercell(defect_entry).lattice
-        if isinstance(defect_locpot, dict)
-        else defect_locpot.structure.lattice
+        defect_locpot.structure.lattice
+        if isinstance(defect_locpot, Locpot)
+        else _get_defect_supercell(defect_entry).lattice
     )
+    if (  # complex: split over constituents (only supported for Gaussian model charges)
+        point_charges is None
+        and "defect_frac_coords" not in kwargs
+        and not getattr(kwargs.get("q_model"), "expnorm", 0)
+    ):
+        point_charges = _get_complex_point_charges(defect_entry)
     defect_frac_coords = kwargs.pop(  # _relaxed_ defect coords (except for vacancies) by default
         "defect_frac_coords", _get_defect_supercell_frac_coords(defect_entry)
     )
@@ -500,6 +562,9 @@ def get_freysoldt_correction(
 
     if not plot and filename is None:
         return fnv_correction
+
+    if not fnv_correction.metadata["plot_data"]:
+        raise ValueError("Cannot plot the FNV potential alignment without the defect and bulk LOCPOTs!")
 
     axis_label_dict = {0: r"$a$-axis", 1: r"$b$-axis", 2: r"$c$-axis"}
     axes = None if ax is None else list(np.asarray(ax, dtype=object).ravel())  # Axes, or list/array
@@ -749,7 +814,9 @@ def get_kumagai_correction(
     The defect coordinates are taken as the relaxed defect site by default
     (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
     vacancies, but this can be overridden with the ``defect_coords`` keyword
-    argument.
+    argument. For defect complexes, the charge is instead split over the
+    constituent point defects with the most probable (estimated) split by
+    default (see ``point_charges``).
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -773,14 +840,24 @@ def get_kumagai_correction(
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple point
             charges for the defect (e.g. for the constituents of a defect
-            complex), used in place of the default single point charge (total
-            defect charge at ``DefectEntry.defect_supercell_site`` /
-            ``defect_coords``). The charges must sum to the defect charge
-            state. The point charges are unwrapped to a single (minimum image)
-            configuration, and the potential sampling region is then defined by
-            the distance to the nearest point charge (so
-            ``defect_region_radius`` applies around each). Default is ``None``
-            (single point charge).
+            complex), used in place of a single point charge (total defect
+            charge at ``DefectEntry.defect_supercell_site``/``defect_coords``).
+            The charges must sum to the defect charge state. The point charges
+            are unwrapped to a single (minimum image) configuration, and the
+            potential sampling region is then defined by the distance to the
+            nearest point charge (so ``defect_region_radius`` applies around
+            each). If ``None`` (default), a single point charge is used for
+            point defects (or if ``defect_coords`` is set), while the charge of
+            a defect complex is split over its constituent point defects, using
+            the most probable split of the charge state
+            (``DefectEntry.constituent_charge_states``; based on the
+            probabilities of the constituent oxidation states). This includes
+            neutral complexes with charged constituents (e.g. Schottky pairs),
+            for which the correction is the periodic image interaction of the
+            point charges (with no potential alignment term, so the site
+            potentials are not required). If no such split can be determined, a
+            single point charge is used (with a warning). Set to ``[]`` to use
+            a single point charge for defect complexes.
         defect_region_radius (float):
             Radius of the defect region (in Å). Sites outside the defect region
             are used for sampling the electrostatic potential far from the
@@ -1048,6 +1125,8 @@ def get_kumagai_correction(
         potentials=core_potentials_dict["bulk"],
     )
 
+    if point_charges is None and "defect_coords" not in kwargs:  # complex: split over constituents
+        point_charges = _get_complex_point_charges(defect_entry)
     # _relaxed_ defect coords (except for vacancies) by default:
     defect_coords = kwargs.pop("defect_coords", _get_defect_supercell_frac_coords(defect_entry))
     efnv_correction = doped_make_efnv_correction(

@@ -1247,6 +1247,108 @@ def _guess_initial_defect_structure(
     return guessed_initial_defect_structure, defect_site_in_bulk
 
 
+def _guess_initial_complex_structure(
+    unrelaxed_defect_structure: Structure,
+    bulk_supercell: Structure,
+    interstitial_sites: list[PeriodicSite],
+    interstitial_site_indices: list[int],
+) -> tuple[Structure, list[PeriodicSite]]:
+    """
+    Guess the initial defect structure, corresponding to
+    ``unrelaxed_defect_structure`` but with each interstitial placed at the
+    closest candidate interstitial site in the bulk supercell (based on default
+    ``doped`` interstitial generation settings) to the relaxed interstitial
+    site -- as this is likely the `initial` interstitial site.
+
+    Returns the guessed initial (unrelaxed) site for each interstitial: this is
+    the guessed initial site if it is within 1 Å of the relaxed site, otherwise
+    the relaxed site itself. Interstitials whose closest candidate site is
+    shared with another interstitial are not assigned (their relaxed sites are
+    kept, and a warning is issued).
+
+    Args:
+        unrelaxed_defect_structure (Structure):
+            The unrelaxed defect supercell structure.
+        bulk_supercell (Structure):
+            The bulk supercell structure, used to generate candidate
+            interstitial sites.
+        interstitial_sites (list[PeriodicSite]):
+            The relaxed interstitial sites.
+        interstitial_site_indices (list[int]):
+            The indices of the interstitial sites in the defect supercell.
+
+    Returns:
+        tuple[Structure, list[PeriodicSite]]:
+            The guessed initial defect structure, and the guessed initial
+            (unrelaxed) site for each interstitial.
+    """
+    guessed_initial_defect_structure = unrelaxed_defect_structure.copy()
+    interstitial_sites_in_bulk = list(interstitial_sites)  # copy
+
+    if not interstitial_sites:
+        return guessed_initial_defect_structure, interstitial_sites_in_bulk
+
+    from doped.generation import _H_INTERSTITIAL_GEN_KWARGS
+
+    # get candidate interstitials (for H present or not)
+    int_is_H = [site.species_string == "H" for site in interstitial_sites]
+    candidate_fpos = {
+        is_H: _get_interstitial_frac_coords_via_primitive(
+            bulk_supercell, **(_H_INTERSTITIAL_GEN_KWARGS if is_H else {})
+        )
+        for is_H in set(int_is_H)
+    }
+
+    # get closest candidate interstitials
+    closest_candidate_list = []  # closest candidate interstitial frac coords in the bulk, per interstitial
+    for defect_site, is_H in zip(interstitial_sites, int_is_H, strict=True):
+        all_equiv_fpos = candidate_fpos[is_H]
+        closest_candidate_list.append(
+            all_equiv_fpos[
+                np.argmin(
+                    bulk_supercell.lattice.get_all_distances(defect_site.frac_coords, all_equiv_fpos)
+                )
+            ]
+        )
+
+    # TODO draft prevent collisions between interstitials to same candidate - how likely is this actually?
+    # are there other similar issues?
+    closest_candidates = np.array(closest_candidate_list)
+    _vals, idxs, counts = np.unique(closest_candidates, axis=0, return_index=True, return_counts=True)
+    accepted_candidates = idxs[counts == 1]
+    rejected_candidates = [idx for idx in range(len(closest_candidates)) if idx not in accepted_candidates]
+
+    if rejected_candidates:
+        rejected_sites = [interstitial_sites[int_idx] for int_idx in rejected_candidates]
+        warnings.warn(
+            "The following relaxed interstitial(s) could not be assigned to guessed initial sites "
+            "(multiple relaxed interstitials mapped to the same candidate site), so their relaxed "
+            "sites are used instead:\n"
+            + "\n".join(f"  - {site.species_string} at {site.frac_coords}" for site in rejected_sites)
+        )
+
+    # only use guessed sites if only correspond to one relaxed interstitial
+    for int_idx in accepted_candidates:
+        defect_site = interstitial_sites[int_idx]
+        defect_site_index = interstitial_site_indices[int_idx]
+        closest_cand_int_fcoords = closest_candidates[int_idx]
+
+        int_site = guessed_initial_defect_structure.pop(defect_site_index)
+        guessed_initial_defect_structure.insert(
+            defect_site_index,  # place defect at same position as in supercell calculation
+            int_site.species_string,
+            closest_cand_int_fcoords,
+            coords_are_cartesian=False,
+            validate_proximity=True,
+        )
+        # if guessed initial site is sufficiently close to the relaxed site, then use it as
+        # "defect_site_in_bulk", otherwise use the relaxed site:
+        if defect_site.distance_and_image_from_frac_coords(closest_cand_int_fcoords)[0] < 1:
+            interstitial_sites_in_bulk[int_idx] = guessed_initial_defect_structure[defect_site_index]
+
+    return guessed_initial_defect_structure, interstitial_sites_in_bulk
+
+
 def find_missing_idx(
     frac_coords1: list | np.ndarray,
     frac_coords2: list | np.ndarray,
@@ -1281,6 +1383,67 @@ def find_missing_idx(
     )
 
 
+def _create_unrelaxed_complex_structure(
+    defect_supercell: Structure,
+    bulk_supercell: Structure,
+    point_defects: list[tuple[str, int | None, int | None]],
+    defect_coords: list[bool] | None = None,
+) -> Structure:
+    """
+    Create the unrelaxed defect structure, which corresponds to the bulk
+    supercell with the unrelaxed defect site.
+
+    The unrelaxed defect site corresponds to the vacancy/substitution site in
+    the pristine (bulk) supercell for vacancies/substitutions, and the `final`
+    relaxed interstitial site for interstitials (as the assignment of their
+    initial site is ambiguous).
+
+    Args:
+        defect_supercell (Structure):
+            The defect structure.
+        bulk_supercell (Structure):
+            The bulk structure.
+        point_defects (list[tuple[str, int | None, int | None]]):
+            List of tuples of (point defect type, bulk site index, defect site
+            index), eg as returned by get_point_defect_types_and_site_indices.
+        defect_coords (list[bool]):
+            Whether to use the fractional coordinates of the defect site in the
+            defect structure, or the bulk structure. Irrelevant for vacancies.
+            Parent functions in ``doped`` use ``True`` for interstitials, and
+            ``False`` for substitutions (i.e. use bulk site coords), as is
+            default here (if defect_coords is None).
+
+    Returns:
+        Structure:
+            The unrelaxed defect structure.
+    """
+    unrelaxed_defect_structure = bulk_supercell.copy()  # create unrelaxed defect structure
+
+    # to try to match defect_site_idxs
+    point_defects = sorted(point_defects, key=lambda x: (x[2] is None, x[2]))
+
+    # remove bulk sites
+    bulk_site_idxs = [pd[1] for pd in point_defects if pd[1] is not None]
+    unrelaxed_defect_structure.remove_sites(bulk_site_idxs)
+
+    # default behaviour of defect_coords
+    defect_coords = defect_coords or [point_defect[0] == "interstitial" for point_defect in point_defects]
+
+    point_defects_info = zip(point_defects, defect_coords, strict=True)
+    for (_defect_type, bulk_site_idx, defect_site_idx), defect_coord in point_defects_info:
+        if defect_site_idx is None:  # vacancy
+            continue
+        defect_site_in_defect = defect_supercell[defect_site_idx]
+        if not defect_coord and bulk_site_idx is not None:
+            defect_fc = bulk_supercell[bulk_site_idx].frac_coords
+        else:
+            defect_fc = defect_site_in_defect.frac_coords
+
+        unrelaxed_defect_structure.insert(defect_site_idx, defect_site_in_defect.species, defect_fc)
+
+    return unrelaxed_defect_structure
+
+
 def get_half_max_face_distance(lattice: Structure | Lattice) -> float:
     """
     Get half the largest distance between parallel faces of the cell.
@@ -1310,6 +1473,7 @@ def get_half_max_face_distance(lattice: Structure | Lattice) -> float:
     return max(distances) / 2.0
 
 
+# TODO different version for complex defects? or should still be ok outside WS radius?
 def check_atom_mapping_far_from_defect(
     defect_supercell: Structure,
     bulk_supercell: Structure,
@@ -1533,8 +1697,8 @@ def _nearest_neighbour_site_mapping(
 def _get_site_mapping_from_coords_and_indices(
     s1_coords: ArrayLike,
     s2_coords: ArrayLike,
-    s1_indices: np.ndarray | None = None,
-    s2_indices: np.ndarray | None = None,
+    s1_indices: np.ndarray | list[int] | None = None,
+    s2_indices: np.ndarray | list[int] | None = None,
     lattice: Lattice | None = None,
     rms: bool = False,
 ) -> list[tuple[float | None, int | None, int | None]]:
@@ -2528,6 +2692,7 @@ def _get_defect_supercell_frac_coords(
     return sc_defect_frac_coords
 
 
+# TODO merge with complex function
 def _get_defect_supercell_site(defect_entry: "DefectEntry", relaxed=True, **kwargs) -> PeriodicSite | None:
     def _return_defect_supercell_site(defect_entry: "DefectEntry", relaxed=True):
         if relaxed or defect_entry.defect.defect_type == DefectType.Interstitial:
@@ -2562,6 +2727,89 @@ def _get_defect_supercell_site(defect_entry: "DefectEntry", relaxed=True, **kwar
     return _return_defect_supercell_site(defect_entry, relaxed=relaxed)
 
 
+def _get_defect_supercell_sites(
+    defect_entry: "DefectEntry", relaxed=True, unwrapped: bool = False, **kwargs
+) -> list[PeriodicSite] | None:
+    """
+    Get the constituent point defect sites of a defect `complex`, in the defect
+    supercell frame (the complex analogue of ``_get_defect_supercell_site``),
+    in the order of the constituents in ``defect_entry.defect.defects``.
+
+    The bulk site is always used for vacancies, and the relaxed site for
+    interstitials. For substitutions, the relaxed site is used if ``relaxed``
+    (default), otherwise the bulk site.
+
+    Args:
+        defect_entry (|DefectEntry|):
+            The defect entry to get the constituent sites for.
+        relaxed (bool):
+            Whether to use the relaxed (``True``; default) or bulk (``False``)
+            sites of substitutions (see above).
+        unwrapped (bool):
+            If ``True``, the sites are unwrapped to a single contiguous complex
+            (with ``_get_unwrapped_complex_frac_coords``), rather than each
+            being wrapped into the unit cell (``False``; default). Note that
+            this unwrapping is determined here, from the returned sites, so for
+            constituents with multiple equidistant periodic images (e.g. half a
+            lattice vector apart) it can differ from that of the stored complex
+            centroid (``defect_entry.sc_defect_frac_coords``).
+        **kwargs:
+            Keyword arguments for ``_update_defect_entry_structure_metadata``
+            (e.g. ``site_tol``), which is used to (re)parse the constituent
+            site information -- updating ``defect_entry`` in place -- if it is
+            not already stored.
+
+    Returns:
+        list[|PeriodicSite|] | None:
+            The constituent point defect sites, or ``None`` if ``defect_entry``
+            is not a defect complex, or if its constituent site information
+            could not be determined.
+    """
+    from doped.core import DefectComplex
+
+    if not isinstance(defect_entry.defect, DefectComplex):
+        return None
+
+    def _return_defect_supercell_sites(defect_entry: "DefectEntry", relaxed=True):
+        if relaxed and (sites := getattr(defect_entry, "defect_supercell_sites", None)):
+            return sites
+
+        metadata = getattr(defect_entry, "calculation_metadata", None) or {}
+        if metadata.get("bulk_sites") and metadata.get("defect_site_indices"):
+            defect_supercell = _get_defect_supercell(defect_entry)
+            return [  # defect_site_indices is ``None`` for vacancies
+                defect_supercell[index]
+                if index is not None and (relaxed or constituent.defect_type == DefectType.Interstitial)
+                else bulk_site  # always the relaxed site for interstitials
+                for constituent, bulk_site, index in zip(
+                    defect_entry.defect.defects,
+                    metadata["bulk_sites"],
+                    metadata["defect_site_indices"],
+                    strict=True,
+                )
+            ]
+        return None
+
+    if not (sites := _return_defect_supercell_sites(defect_entry, relaxed=relaxed)):
+        # otherwise need to reparse info:
+        _update_defect_entry_structure_metadata(defect_entry, **kwargs)
+        if not (sites := _return_defect_supercell_sites(defect_entry, relaxed=relaxed)):
+            return None
+
+    if not unwrapped:
+        return [site.to_unit_cell() for site in sites]
+
+    from doped.utils.supercells import _get_unwrapped_complex_frac_coords  # avoid circular import
+
+    lattice = sites[0].lattice
+    return [
+        PeriodicSite(site.species, frac_coords, lattice, properties=site.properties)
+        for site, frac_coords in zip(
+            sites, _get_unwrapped_complex_frac_coords(lattice, sites), strict=True
+        )
+    ]
+
+
 def _update_defect_entry_structure_metadata(
     defect_entry: "DefectEntry", overwrite: bool = False, **kwargs
 ):
@@ -2585,9 +2833,11 @@ def _update_defect_entry_structure_metadata(
             ``defect_and_info_from_structures`` function.
     """
     from doped.analysis import defect_and_info_from_structures
+    from doped.core import DefectComplex
 
     bulk_supercell = _get_bulk_supercell(defect_entry)
     defect_supercell = _get_defect_supercell(defect_entry)
+    calculation_metadata = getattr(defect_entry, "calculation_metadata", None) or {}
     (
         defect,
         defect_site,
@@ -2596,7 +2846,18 @@ def _update_defect_entry_structure_metadata(
         defect_supercell,
         bulk_supercell,
         _parameter_order_warn=False,
-        **kwargs,  # pass any additional kwargs (e.g. oxidation state, multiplicity, etc.)
+        **{  # reuse the stored ``site_tol`` (``None`` is a valid value) when re-parsing, unless given;
+            # otherwise (older entries) keep the stored defect's identity (point defect vs complex):
+            "site_tol": (
+                calculation_metadata["site_tol"]
+                if "site_tol" in calculation_metadata
+                else 0.4
+                if getattr(defect_entry, "defect", None) is None
+                or isinstance(defect_entry.defect, DefectComplex)
+                else None
+            ),
+            **kwargs,  # pass any additional kwargs (e.g. oxidation state, multiplicity, etc.)
+        },
     )
     if not getattr(defect_entry, "calculation_metadata", None):
         defect_entry.calculation_metadata = {}

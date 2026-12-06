@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from copy import deepcopy
 from functools import cache
 from typing import Any
 from unittest.mock import patch
@@ -33,11 +34,14 @@ from test_utils import (
     module_path,
 )
 
-from doped.analysis import DefectParser, DefectsParser
-from doped.core import DefectEntry, Vacancy
+from doped.analysis import DefectParser, DefectsParser, _needs_charge_correction
+from doped.core import DefectComplex, DefectEntry, Vacancy
 from doped.corrections import get_efnv_alignment_error, get_freysoldt_correction, get_kumagai_correction
-from doped.utils.parsing import get_defect_site_indices
-from doped.utils.supercells import _get_unwrapped_complex_frac_coords
+from doped.utils.parsing import _get_defect_supercell_sites, _update_defect_entry_structure_metadata
+from doped.utils.supercells import (
+    _get_complex_min_image_distance_from_matrix,
+    _get_unwrapped_complex_frac_coords,
+)
 
 mpl.use("Agg")  # don't show interactive plots if testing from CLI locally
 
@@ -442,6 +446,321 @@ class FiniteSizeChargeCorrectionTest(unittest.TestCase):
                 )
             assert np.allclose(reversed_frac_coords[::-1], unwrapped_frac_coords)  # same unwrapping
 
+    def test_neutral_complex_multi_site_correction_from_parsing(self):
+        """
+        Test that the (site) potentials are parsed for neutral defects, and
+        that neutral defect complexes with charged constituents get the multi-
+        site charge correction when parsing (i.e. the periodic image
+        interaction of their constituent charges).
+
+        Uses the neutral Mg_O antisite in MgO, which relaxes to a V_Mg + V_O +
+        2Mg_i complex (a Mg split-interstitial next to V_O), with the split
+        V_Mg'' + V_O^x + Mg_i^.. + Mg_i^x.
+        """
+        mgo_dir = os.path.join(EXAMPLE_DIR, "MgO/Defects/Pre_Calculated_Results")
+        paths = {"defect_path": f"{mgo_dir}/Mg_O_0/vasp_std", "bulk_path": f"{mgo_dir}/MgO_bulk/vasp_std"}
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths, **paths, dielectric=9.9934
+        )
+        assert len(w) == 1  # no warnings about the charge correction
+        assert "Multiple `vasprun.xml` files found in defect directory" in str(w[0].message)
+        entry = dp.defect_entry
+        assert entry.charge_state == 0
+        assert [defect.name for defect in entry.defect.defects] == ["v_Mg", "v_O", "Mg_i", "Mg_i"]
+        assert sorted(entry.constituent_charge_states) == [-2, 0, 0, 2]
+        assert entry.constituent_charge_states[:2] == [-2, 0]  # V_Mg'' + V_O^x (and Mg_i^.. + Mg_i^x)
+        for key in ["bulk_site_potentials", "defect_site_potentials"]:
+            assert entry.calculation_metadata[key] is not None
+
+        assert list(entry.corrections) == ["kumagai_charge_correction"]
+        assert np.isclose(entry.corrections["kumagai_charge_correction"], 0.0125, atol=1e-4)
+        metadata = entry.corrections_metadata["kumagai_charge_correction"]
+        assert [q for q, _frac_coords in metadata["point_charges"]] == entry.constituent_charge_states
+        efnv = metadata["pydefect_ExtendedFnvCorrection"]
+        assert np.isclose(efnv.point_charge_correction, entry.corrections["kumagai_charge_correction"])
+        assert np.isclose(efnv.alignment_correction, 0, atol=1e-8)
+        assert entry.corrections_metadata["kumagai_charge_correction_error"] == 0  # no alignment term
+        single_charge_corr = get_kumagai_correction(entry, point_charges=[], verbose=False)
+        assert np.isclose(single_charge_corr.correction_energy, 0, atol=1e-8)  # i.e. as for point defects
+
+        # the dielectric constant is needed (and so warned about if not set) for such neutral complexes:
+        dp, _output, w = _run_func_and_capture_stdout_warnings(DefectParser.from_paths, **paths)
+        assert any("The dielectric constant (`dielectric`) is needed" in str(x.message) for x in w)
+        assert not dp.defect_entry.corrections
+        # likewise with ``DefectsParser``; here for neutral V_O in V2O5, two of which relax to v_V + v_O +
+        # V_i complexes (a V atom displaced by ~1 Å) with charged constituents:
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectsParser, f"{data_dir}/V2O5", json_filename=False
+        )
+        assert any("The dielectric constant (`dielectric`) is needed" in str(x.message) for x in w)
+        assert {name: entry.constituent_charge_states for name, entry in dp.defect_dict.items()} == {
+            "v_O_1_0": [-5, 0, 5],
+            "v_O_2_0": [-5, 0, 5],
+            "v_O_3_0": [0],
+        }
+        # ...while with the dielectric constant, their corrections are computed without the site potentials
+        # (no ``OUTCAR``/``LOCPOT`` files here), which are not required as there is no potential alignment
+        # term for neutral defects (and so without warnings):
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectsParser, f"{data_dir}/V2O5", dielectric=[4.186, 19.33, 17.49], json_filename=False
+        )
+        assert not w
+        for name, correction in {"v_O_1_0": 0.0435, "v_O_2_0": 0.0469}.items():
+            entry = dp.defect_dict[name]
+            assert "defect_site_potentials" not in entry.calculation_metadata
+            assert np.isclose(entry.corrections["kumagai_charge_correction"], correction, atol=1e-4)
+        assert not dp.defect_dict["v_O_3_0"].corrections  # point defect
+
+        # ...but not if their correction is negligible (below ``error_tolerance``) even if unscreened (here
+        # 0.125 eV for a dielectric constant of 1), as for e.g. very large supercells; the correction is
+        # still computed if the dielectric constant is set:
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths, **paths, error_tolerance=0.2
+        )
+        assert not any("dielectric" in str(x.message) for x in w)
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths, **paths, dielectric=9.9934, error_tolerance=0.2
+        )
+        assert np.isclose(dp.defect_entry.corrections["kumagai_charge_correction"], 0.0125, atol=1e-4)
+
+        # the (site) potentials are parsed for all charge states (here for neutral V_Zn in ZnS, which has
+        # no charge correction), with no warnings for neutral defects if the ``OUTCAR``/``LOCPOT`` files
+        # are missing (V_Ca in CaO):
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths,
+            defect_path=f"{data_dir}/ZnS/vac_1_Zn_0/vasp_std",
+            bulk_path=f"{data_dir}/ZnS/bulk",
+            dielectric=8.9,
+        )
+        assert not any("charge correction" in str(x.message) for x in w)  # (only INCAR mismatch warning)
+        assert dp.defect_entry.calculation_metadata["defect_site_potentials"] is not None
+        assert dp.defect_entry.constituent_charge_states == [0]  # point defect
+        assert not dp.defect_entry.corrections
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths,
+            defect_path=f"{data_dir}/CaO/v_Ca_0",
+            bulk_path=f"{data_dir}/CaO/CaO_bulk",
+            dielectric=10,
+        )
+        assert not any("charge correction" in str(x.message) for x in w)
+        assert "defect_site_potentials" not in dp.defect_entry.calculation_metadata
+        assert not dp.defect_entry.corrections
+
+        # ...while for charged defects without these files, only the point charge term of the correction is
+        # applied (no potential alignment term), with a warning:
+        dp, _output, w = _run_func_and_capture_stdout_warnings(
+            DefectParser.from_paths,
+            defect_path=f"{data_dir}/CaO/v_Ca_-2",
+            bulk_path=f"{data_dir}/CaO/CaO_bulk",
+            dielectric=10,
+        )
+        assert any("so only the point charge term will be applied" in str(x.message) for x in w)
+        entry = dp.defect_entry
+        metadata = entry.corrections_metadata["kumagai_charge_correction"]
+        assert metadata["point_charge_only"]
+        assert np.isclose(
+            entry.corrections["kumagai_charge_correction"],
+            metadata["pydefect_ExtendedFnvCorrection"].point_charge_correction,
+        )
+        assert entry.corrections["kumagai_charge_correction"] > 0.1
+        assert np.isnan(entry.corrections_metadata["kumagai_charge_correction_error"])  # no error estimate
+
+    def test_neutral_complex_correction_vs_supercell_size(self):
+        """
+        Test the multi-site correction for a neutral complex with charged
+        constituents against real supercell size convergence data; an unrelaxed
+        nearest-neighbour Schottky pair (``v_Mg^-2 + v_O^+2``) in 64 and
+        216-atom supercells of MgO (see the ``README`` in the data folder).
+
+        With no relaxation, the difference in energy between the supercell
+        sizes is just the (electronically-screened) periodic image interaction
+        of the defect dipole, which the correction should then remove.
+        """
+        entries = loadfn(f"{data_dir}/MgO_Schottky_pair/MgO_unrelaxed_Schottky_pair_defect_dict.json.gz")
+        dielectric = 2.96  # experimental high-frequency (ion-clamped) dielectric constant of MgO
+        energies, corrections, potential_offsets, volumes = {}, {}, {}, {}
+        for num_atoms in [64, 216]:
+            entry = entries[f"{num_atoms}_atoms"]
+            assert [defect.name for defect in entry.defect.defects] == ["v_Mg", "v_O"]
+            assert entry.constituent_charge_states == [-2, 2]
+            energies[num_atoms] = entry.sc_entry.energy - entry.bulk_entry.energy
+            correction = get_kumagai_correction(entry, dielectric=dielectric, verbose=False)
+            corrections[num_atoms] = correction.correction_energy
+            efnv = correction.metadata["pydefect_ExtendedFnvCorrection"]
+            assert np.isclose(correction.correction_energy, efnv.point_charge_correction)  # no alignment
+
+            # the point charge model matches the variation of the DFT potential over the sampled sites:
+            sampled_sites = [site for site in efnv.sites if site.distance > efnv.defect_region_radius]
+            dft_potentials = [site.potential for site in sampled_sites]
+            model_potentials = [site.pc_potential for site in sampled_sites]
+            assert np.std(dft_potentials) > 0.075  # V
+            assert np.corrcoef(dft_potentials, model_potentials)[0, 1] > 0.9  # 0.95, 0.98
+            assert np.std(np.subtract(dft_potentials, model_potentials)) < 0.5 * np.std(dft_potentials)
+            potential_offsets[num_atoms] = np.mean(np.subtract(dft_potentials, model_potentials))
+            volumes[num_atoms] = entry.defect_supercell.volume
+
+            # with no potential alignment term for neutral defects, the correction needs neither the site
+            # potentials (eFNV) nor the ``LOCPOT`` data (FNV; not stored here):
+            assert "defect_locpot_dict" not in entry.calculation_metadata
+            fnv_correction, _output, w = _run_func_and_capture_stdout_warnings(
+                get_freysoldt_correction, entry, dielectric=dielectric, verbose=False
+            )
+            assert not w
+            assert np.isclose(fnv_correction.correction_energy, correction.correction_energy, atol=2e-3)
+            assert not fnv_correction.metadata["plot_data"]
+            bare_entry = deepcopy(entry)
+            for key in ["defect_site_potentials", "bulk_site_potentials"]:
+                del bare_entry.calculation_metadata[key]
+            bare_correction, _output, w = _run_func_and_capture_stdout_warnings(
+                get_kumagai_correction, bare_entry, dielectric=dielectric, verbose=False
+            )
+            assert not w
+            assert np.isclose(bare_correction.correction_energy, correction.correction_energy)
+            with pytest.raises(ValueError, match="Cannot plot the FNV potential alignment"):
+                get_freysoldt_correction(entry, dielectric=dielectric, plot=True, verbose=False)
+
+        assert np.isclose(energies[64] - energies[216], -0.2244, atol=1e-3)  # uncorrected; 224 meV
+        assert np.isclose(corrections[64], 0.3318, atol=1e-3)
+        assert np.isclose(corrections[216], 0.0936, atol=1e-3)
+        corrected_energies = {n: energies[n] + corrections[n] for n in energies}
+        assert abs(corrected_energies[64] - corrected_energies[216]) < 0.02  # corrected; 14 meV diff
+
+        # the remaining (constant) offset of the DFT potential far from the defect is finite (345 & 98 mV;
+        # no contribution to the energy of a neutral defect), decaying with the inverse supercell volume:
+        assert potential_offsets[216] > 0.09  # V
+        assert np.isclose(
+            potential_offsets[64] / potential_offsets[216], volumes[216] / volumes[64], rtol=0.1
+        )
+
+    def test_neutral_isovalent_complex_vs_supercell_size(self):
+        """
+        Test that no correction is applied to a neutral complex of isovalent
+        (neutral) constituents, against real supercell size convergence data;
+        an unrelaxed nearest-neighbour antisite pair (``Si_C + C_Si``) in 64
+        and 216-atom supercells of SiC (see the ``README`` in the data folder).
+
+        The formal oxidation states (Si4+ on a C4- site, and C4- on a Si4+
+        site) would give constituent charges of +8 and -8, but the DFT energies
+        and potentials show no such dipole.
+        """
+        entries = loadfn(f"{data_dir}/SiC_antisite_pair/SiC_unrelaxed_antisite_pair_defect_dict.json.gz")
+        dielectric = 6.52  # experimental high-frequency (ion-clamped) dielectric constant of 3C-SiC
+        energies, potential_offsets, volumes = {}, {}, {}
+        for num_atoms in [64, 216]:
+            entry = entries[f"{num_atoms}_atoms"]
+            assert [defect.name for defect in entry.defect.defects] == ["Si_C", "C_Si"]
+            assert entry.constituent_charge_states == [0, 0]  # isovalent substitutions
+            assert not _needs_charge_correction(entry)
+            assert not entry.corrections
+            energies[num_atoms] = entry.sc_entry.energy - entry.bulk_entry.energy
+            correction = get_kumagai_correction(entry, dielectric=dielectric, verbose=False)
+            assert correction.correction_energy == 0
+
+            efnv = correction.metadata["pydefect_ExtendedFnvCorrection"]
+            sampled_sites = [site for site in efnv.sites if site.distance > efnv.defect_region_radius]
+            dft_potentials = [site.potential for site in sampled_sites]
+            assert np.std(dft_potentials) < 0.025  # V; flat potential far from the defect (21 & 4 mV)
+            potential_offsets[num_atoms] = np.mean(dft_potentials)
+            volumes[num_atoms] = entry.defect_supercell.volume
+
+            # ...unlike that of the formal constituent charges, which would give a large spurious energy:
+            formal_correction = get_kumagai_correction(
+                entry,
+                dielectric=dielectric,
+                point_charges=[
+                    (charge, site.frac_coords)
+                    for charge, site in zip([8, -8], _get_defect_supercell_sites(entry), strict=True)
+                ],
+                verbose=False,
+            )
+            assert formal_correction.correction_energy > 0.4  # 1.52 & 0.46 eV
+            efnv = formal_correction.metadata["pydefect_ExtendedFnvCorrection"]
+            sampled_sites = [site for site in efnv.sites if site.distance > efnv.defect_region_radius]
+            assert np.std([site.pc_potential for site in sampled_sites]) > 10 * np.std(
+                [site.potential for site in sampled_sites]
+            )  # 208 vs 19 mV, 100 vs 3 mV
+
+        assert abs(energies[64] - energies[216]) < 0.002  # 1 meV; no supercell size dependence
+        # the (constant) offset of the DFT potential far from the defect is again finite (24 & 7 mV), and
+        # decays with the inverse supercell volume:
+        assert potential_offsets[216] > 0.006  # V
+        assert np.isclose(
+            potential_offsets[64] / potential_offsets[216], volumes[216] / volumes[64], rtol=0.01
+        )
+
+    def test_mixed_valence_Sn_pair_in_Cs3Bi2Br9(self):
+        """
+        Test the constituent charges and multi-site corrections for a pair of
+        Sn substitutions on neighbouring Bi sites (5.9 Å apart) in a 112-atom
+        supercell of Cs3Bi2Br9, in charge states from -2 to +2 (HSE06+SOC);
+        from Krajewska et al., "Enhanced visible light absorption in layered
+        Cs3Bi2Br9 through mixed-valence Sn(II)/Sn(IV) doping", Chem. Sci. 2021;
+        https://doi.org/10.1039/D1SC03775G (see the ``README`` in the data
+        folder).
+
+        Sn(II) and Sn(IV) on the Bi(III) sites have charges of -1 and +1, so
+        the neutral pair is a mixed-valence Sn(II) + Sn(IV) complex (as found
+        in this work), with a multi-site correction despite being neutral.
+        """
+        entries = loadfn(f"{data_dir}/Sn_doped_Cs3Bi2Br9/Sn_Bi_pair_defect_dict.json.gz")
+        unit_charge_term = 0.1212  # eV; point charge term for a single charge of +/-1 in this supercell
+        for charge_state, (charges, point_charge_term, alignment_term, error) in {
+            -2: ([-1, -1], 0.4632, 0.1660, 0.0182),
+            -1: ([-1, 0], unit_charge_term, 0.0573, 0.0095),
+            0: ([1, -1], 0.0209, 0, 0),
+            1: ([1, 0], unit_charge_term, -0.0394, 0.0065),
+            2: ([1, 1], 0.4593, -0.0971, 0.0235),
+        }.items():
+            entry = entries[str(charge_state)]
+            assert entry.charge_state == charge_state
+            assert [defect.name for defect in entry.defect.defects] == ["Sn_Bi", "Sn_Bi"]
+            assert entry.constituent_charge_states == charges
+            assert np.allclose(entry.calculation_metadata["dielectric"], np.diag([9.39, 9.39, 11.74]))
+
+            correction = get_kumagai_correction(entry, verbose=False)
+            assert [charge for charge, _coords in correction.metadata["point_charges"]] == charges
+            efnv = correction.metadata["pydefect_ExtendedFnvCorrection"]
+            assert np.isclose(efnv.point_charge_correction, point_charge_term, atol=1e-3)
+            assert np.isclose(efnv.alignment_correction, alignment_term, atol=1e-3)
+            assert np.isclose(correction.correction_energy, entry.corrections["kumagai_charge_correction"])
+            assert np.isclose(
+                entry.corrections_metadata["kumagai_charge_correction_error"], error, atol=1e-3
+            )  # all below the default ``error_tolerance`` (25 meV)
+
+            # corrections differ by 21 - 80 meV from those with a single (total) charge at the complex
+            # centre, for which the point charge term scales with the square of the total charge:
+            single_charge_correction = get_kumagai_correction(entry, point_charges=[], verbose=False)
+            assert abs(correction.correction_energy - single_charge_correction.correction_energy) > 0.02
+            efnv = single_charge_correction.metadata["pydefect_ExtendedFnvCorrection"]
+            assert np.isclose(
+                efnv.point_charge_correction, charge_state**2 * unit_charge_term, atol=1e-3
+            )  # i.e. larger than that of the two separated charges for the +/-2 states (0.485 eV)
+
+        # the neutral pair is disproportionated; Sn(II) + Sn(IV) with mean Sn-Br bond lengths of 2.96 and
+        # 2.63 Å (c.f. 2.82 Å for Sn(III) in the +1 state), as for the assigned charges (rather than two
+        # neutral Sn(III), with no correction). Which Sn takes which charge is arbitrary for such equally
+        # probable splits (the first is taken, here not matching the bond lengths), but this does not
+        # affect the correction for the neutral pair (and changes those of the +/-1 states by < 1 meV):
+        entry = entries["0"]
+        bond_lengths = [
+            np.mean(
+                sorted(
+                    neighbour.nn_distance
+                    for neighbour in entry.defect_supercell.get_neighbors(site, 4)
+                    if neighbour.specie.symbol == "Br"
+                )[:6]
+            )
+            for site in _get_defect_supercell_sites(entry)
+        ]
+        assert np.allclose(bond_lengths, [2.964, 2.634], atol=5e-3)
+        (charge_1, coords_1), (charge_2, coords_2) = get_kumagai_correction(entry, verbose=False).metadata[
+            "point_charges"
+        ]
+        swapped_correction = get_kumagai_correction(
+            entry, point_charges=[(charge_2, coords_1), (charge_1, coords_2)], verbose=False
+        )
+        assert np.isclose(swapped_correction.correction_energy, 0.0209, atol=1e-4)
+
 
 class CorrectionsPlottingTestCase(unittest.TestCase):
     module_path: str
@@ -747,7 +1066,62 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         case).
         """
         mpl.pyplot.clf()
-        return self.Te_i_2_ent.get_kumagai_correction(plot=True)[1]
+        # parsed as a Cd_i-Te_i-v_Cd complex with the default ``site_tol``; here with a single point charge
+        # at the complex centroid (``defect_coords``; by default the charge is split over the constituents;
+        # see ``test_kumagai_Te_i_2_charge_models``), so the eFNV sampling region is centred on the
+        # centroid, ~1.4 Å from the Te_i site, which changes the alignment term (the point charge term is
+        # the same); 0.9040 eV for Te_i (``site_tol=None``), and 0.9109 eV with the charge split over the
+        # Te trimer (``test_plot_kumagai_Te_i_2_multiple_point_charges``):
+        centroid = self.Te_i_2_ent.defect_supercell_site.frac_coords
+        corr, fig = self.Te_i_2_ent.get_kumagai_correction(defect_coords=centroid, plot=True)
+        assert np.isclose(corr.correction_energy, 0.9002, atol=1e-4)
+        return fig
+
+    def test_kumagai_Te_i_2_charge_models(self):
+        """
+        Test the eFNV correction for Te_i^+2 (parsed as a Cd_i-Te_i-v_Cd
+        complex) with different models of the defect charge: a single point
+        charge at the complex centroid or Te_i site, or multiple point charges
+        on the Te trimer or the complex constituents (with their formal charges
+        of v_Cd -2, Cd_i +2, Te_i +2; the default charge split is v_Cd 0, Cd_i
+        +2, Te_i 0, i.e. a single point charge at the Cd_i site).
+        """
+        ent = self.Te_i_2_ent
+        struct = ent.defect_supercell
+        assert [defect.name for defect in ent.defect.defects] == ["v_Cd", "Cd_i", "Te_i"]
+        constituent_sites = _get_defect_supercell_sites(ent)
+        formal_charges = {"Cd_i": 2, "Te_i": 2, "v_Cd": -2}  # Cd_i is the displaced Cd, 1.58 Å from v_Cd
+        default_corr = get_kumagai_correction(ent, verbose=False)  # constituent charges; +2 on Cd_i
+        assert [q for q, _frac_coords in default_corr.metadata["point_charges"]] == [0, 2, 0]
+        assert np.isclose(default_corr.correction_energy, 0.8964, atol=1e-4)
+
+        for kwargs, correction, point_charge_correction, alignment_correction in [
+            ({"defect_coords": ent.defect_supercell_site.frac_coords}, 0.9002, 0.6839, 0.2163),  # centroid
+            ({"defect_coords": struct[64].frac_coords}, 0.9040, 0.6839, 0.2201),  # +2 at Te_i site
+            (  # +2/3 on Te_i and its 2 Te nearest neighbours (Te trimer):
+                {"point_charges": [(2 / 3, struct[i].frac_coords) for i in [64, 63, 53]]},
+                0.9109,
+                0.6598,
+                0.2511,
+            ),
+            (  # formal charges on the complex constituents:
+                {
+                    "point_charges": [
+                        (formal_charges[defect.name], site.frac_coords)
+                        for defect, site in zip(ent.defect.defects, constituent_sites, strict=True)
+                    ]
+                },
+                0.8888,
+                0.6630,
+                0.2258,
+            ),
+        ]:
+            print(f"Testing with kwargs: {kwargs}")
+            corr = get_kumagai_correction(ent, verbose=False, **kwargs)
+            assert np.isclose(corr.correction_energy, correction, atol=1e-4)
+            efnv = corr.metadata["pydefect_ExtendedFnvCorrection"]
+            assert np.isclose(efnv.point_charge_correction, point_charge_correction, atol=1e-4)
+            assert np.isclose(efnv.alignment_correction, alignment_correction, atol=1e-4)
 
     @custom_mpl_image_compare("Te_i_+2_eFNV_plot_multiple_point_charges.png")
     def test_plot_kumagai_Te_i_2_multiple_point_charges(self):
@@ -912,6 +1286,142 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
         fig.supylabel(r"$E_f - \mu_{Ga}$ at $E_F$ = VBM (eV)")
         return fig
 
+    @custom_mpl_image_compare("Ga2O3_split_vacancies_relative_energies_vs_supercell_size.png")
+    def test_relative_energies_vs_supercell_size(self):
+        """
+        Test the convergence with supercell size of the energies of the point
+        and split Ga vacancies in β-Ga2O3 relative to the ground-state split
+        vacancy (``v_Ga_2split_ic``) in the same supercell; uncorrected, and
+        eFNV-corrected with the charge at a single site (the centroid of the
+        complex) or split over the constituent vacancies (-3) and interstitials
+        (+3).
+
+        The leading finite-size error (that of the total charge) cancels in
+        these relative energies -- as does the point-charge term of the single-
+        site corrections, being independent of the position of the charge --
+        leaving the differences in the interactions of the charge distributions
+        with their periodic images, which only the multi-site model accounts
+        for. The relative energies are plotted against the supercell size (top
+        row) and the complex minimum image distance (bottom row).
+        """
+        reference = "v_Ga_2split_ic_-3"
+        labels = ["Uncorrected", *(f"eFNV; {model}" for model in self.charge_models)]
+        num_atoms: dict[str, int] = {}
+        cmids: dict = {}  # complex minimum image distance (CMID) of each configuration in each supercell
+        data: dict = {}  # {name: {cell: [energies, estimated errors]}}; for each of ``labels``
+        for key, entry in self.defect_dict.items():
+            cell, name = key.split("/")
+            num_atoms[cell] = len(entry.bulk_entry.structure)
+            lattice = entry.bulk_entry.structure.lattice
+            frac_coords = [fc for _q, fc in entry.calculation_metadata["point_charges"]]  # (unwrapped)
+            cmids.setdefault(name, {})[cell] = _get_complex_min_image_distance_from_matrix(
+                lattice.matrix, lattice.get_cartesian_coords(frac_coords)
+            )
+            energies_and_errors = [(entry.get_ediff(), 0)]
+            for label in labels[1:]:
+                correction = self._get_corrections()[key][label]
+                error = get_efnv_alignment_error(correction.metadata["pydefect_ExtendedFnvCorrection"])
+                energies_and_errors.append(
+                    (entry.get_ediff() + correction.correction_energy, error * abs(entry.charge_state))
+                )
+            data.setdefault(name, {})[cell] = np.array(energies_and_errors).T
+        relative = {  # energies relative to the ground state in the same supercell (and combined errors)
+            name: {
+                cell: (energies - data[reference][cell][0], np.hypot(errors, data[reference][cell][1]))
+                for cell, (energies, errors) in cell_data.items()
+            }
+            for name, cell_data in data.items()
+            if name != reference
+        }
+
+        # ranges (max - min) of the relative energies over the supercells (uncorrected, single-site,
+        # multi-site; in eV):
+        for name, expected_ranges in {
+            "v_Ga1_-3": (0.058, 0.059, 0.157),
+            "v_Ga2_-3": (0.027, 0.051, 0.103),
+            "v_Ga_2split_ib_-3": (0.121, 0.155, 0.116),
+            "v_Ga_3split_68_-3": (0.167, 0.199, 0.132),
+            "v_Ga_3split_27_-3": (0.525, 0.683, 0.323),
+            "v_Ga_4split_119_-3": (0.135, 0.110, 0.162),
+            "v_Ga_4split_218_-3": (0.541, 0.773, 0.327),
+        }.items():
+            ranges = np.ptp([energies for energies, _errors in relative[name].values()], axis=0)
+            assert np.allclose(ranges, expected_ranges, atol=2e-3), name
+            if name in ["v_Ga_3split_27_-3", "v_Ga_4split_218_-3"]:  # most supercell-dependent energies
+                assert ranges[2] < 0.65 * ranges[0] < 0.65 * ranges[1]  # multi < uncorrected < single site
+
+        # with the multi-site corrections, ``v_Ga_2split_ic`` is the ground state in all supercells with at
+        # least 240 atoms (but not in the two smallest), unlike with the single-site corrections:
+        min_relative_energies = {
+            cell: np.min([energies[cell][0] for energies in relative.values() if cell in energies], axis=0)
+            for cell in num_atoms
+            if any(cell in energies for energies in relative.values())
+        }  # (uncorrected, single-site, multi-site) for each supercell
+        assert all(
+            (energies[2] > 0) == (num_atoms[cell] >= 240)
+            for cell, energies in min_relative_energies.items()
+        )
+        assert np.isclose(min_relative_energies["3x4x2"][1], -0.141, atol=2e-3)  # 480 atoms; 4split_218
+
+        # hue & marker shape by the number of vacancies in the configuration, with filled markers & solid
+        # lines or open markers & dashed lines for the two configurations of each:
+        styles = {
+            "v_Ga1_-3": ("#2a78d6", "o", True),
+            "v_Ga2_-3": ("#2a78d6", "o", False),
+            "v_Ga_2split_ib_-3": ("#eb6834", "s", True),
+            "v_Ga_3split_68_-3": ("#1baf7a", "D", True),
+            "v_Ga_3split_27_-3": ("#1baf7a", "D", False),
+            "v_Ga_4split_119_-3": ("#6250d6", "^", True),
+            "v_Ga_4split_218_-3": ("#6250d6", "^", False),
+        }
+        # x-axes: the supercells in order of size (top row), and the complex minimum image distance (CMID)
+        # of each configuration in each supercell (bottom row), i.e. the shortest distance from any
+        # constituent to a constituent of a periodic image of the complex (the supercell minimum image
+        # distance for the point vacancies), which the relative energies of the most extended
+        # configurations track (being highest where they come within 6 Å of their images):
+        for name, (max_cmid, min_energy, max_energy) in {
+            "v_Ga_3split_27_-3": (6, 0.59, 0.27),
+            "v_Ga_4split_218_-3": (5, 0.53, 0.31),
+        }.items():  # uncorrected energies; > ``min_energy`` if CMID < ``max_cmid``, else < ``max_energy``
+            assert all(
+                (energies[0] > min_energy) if cmids[name][cell] < max_cmid else (energies[0] < max_energy)
+                for cell, (energies, _errors) in relative[name].items()
+            )
+        cells = sorted(num_atoms, key=lambda cell: (num_atoms[cell], cell))
+        x_values = [{name: {cell: i for i, cell in enumerate(cells)} for name in styles}, cmids]
+        fig, axes = mpl.pyplot.subplots(
+            2, 3, figsize=(15, 10), sharex="row", sharey=True, layout="constrained"
+        )
+        for row, x in zip(axes, x_values, strict=True):
+            for i, ax in enumerate(row):  # uncorrected, single-site, multi-site
+                ax.axhline(0, c="k", lw=0.75, label="2split_ic (reference)")
+                for name, (colour, marker, filled) in styles.items():
+                    ordered = sorted(relative[name], key=lambda cell: (x[name][cell], num_atoms[cell]))
+                    energies, errors = np.array([relative[name][cell] for cell in ordered])[:, :, i].T
+                    _v, site, *config, _charge = name.split("_")  # e.g. v_Ga1_-3, v_Ga_2split_ic_-3
+                    ax.errorbar(
+                        [x[name][cell] for cell in ordered],
+                        energies,
+                        yerr=errors if i else None,
+                        c=colour,
+                        marker=marker,
+                        ms=6.5,
+                        mew=1.25,
+                        mfc=colour if filled else "white",
+                        ls="-" if filled else "--",
+                        label="_".join(config) or rf"$V_{{\text{{{site}}}}}$",
+                    )
+        for ax, label in zip(axes[0], labels, strict=True):
+            ax.set_title(label)
+            ax.set_xticks(range(len(cells)), [f"{cell}\n{num_atoms[cell]}" for cell in cells], size=8)
+        axes[0, 1].set_xlabel("Supercell (number of atoms)")
+        axes[1, 1].set_xlabel(
+            "Complex minimum image distance (CMID) of the configuration in the supercell (Å)"
+        )
+        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside upper center", ncols=8)
+        fig.supylabel(r"Energy relative to $V_{\text{Ga}}^{-3}$ 2split_ic (eV)")
+        return fig
+
     def test_multi_site_fnv_vs_efnv(self):
         """
         Cross-check the FNV and eFNV corrections of the point and split Ga
@@ -942,11 +1452,11 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
     def test_multi_site_corrections_from_parsed_sites(self):
         """
         End-to-end test of the multi-site corrections, with the point charges
-        from ``doped``'s own identification of the defect sites in the relaxed.
-
-        defect and bulk supercells (rather than the stored ``point_charges``):
-        -3 on each vacated Ga site and +3 on each Ga interstitial, at their
-        (wrapped) positions in the unit cell, so the corrections must unwrap
+        from ``doped``'s own parsing of the relaxed defect and bulk supercells
+        (rather than the stored ``point_charges``); split vacancies are parsed
+        as |DefectComplex| objects, for which the charge is split over the
+        constituent defects (-3 for ``v_Ga``, +3 for ``Ga_i``) at their
+        (wrapped) supercell sites by default, so the corrections must unwrap
         the complexes, which here cross the cell boundary.
         """
         for key, num_sites in {
@@ -955,25 +1465,111 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
             "2x4x2/v_Ga_3split_68_-3": 5,
             "2x4x2/v_Ga_4split_119_-3": 7,  # spans > complex min image distance, but unwrapping consistent
         }.items():
-            entry = self.defect_dict[key]
-            defect, bulk = entry.sc_entry.structure, entry.bulk_entry.structure
-            bulk_idxs, defect_idxs = get_defect_site_indices(defect, bulk, site_tol=0.4)
-            point_charges = [(-3, bulk[i].frac_coords) for i in bulk_idxs]
-            point_charges += [(3, defect[i].frac_coords) for i in defect_idxs]
+            entry = deepcopy(self.defect_dict[key])  # don't modify the shared class entries
+            with warnings.catch_warnings():  # (re-)parse defect sites, as a complex if multiple
+                warnings.simplefilter("ignore")
+                _update_defect_entry_structure_metadata(entry, overwrite=True, site_tol=0.4)
+            is_complex = isinstance(entry.defect, DefectComplex)
+            assert is_complex or entry.constituent_charge_states == [entry.charge_state], key
+            defects = entry.defect.defects if is_complex else [entry.defect]
+            # n Ga_i and n + 1 v_Ga constituents for n-split vacancies (n = 0 for point vacancy):
+            assert sorted(d.name for d in defects) == ["Ga_i"] * (num_sites // 2) + ["v_Ga"] * (
+                num_sites // 2 + 1
+            ), key
             stored_point_charges = entry.calculation_metadata["point_charges"]  # unwrapped
-            assert len(point_charges) == len(stored_point_charges) == num_sites, key
             stored_frac_coords = np.array([frac_coords for _q, frac_coords in stored_point_charges])
             assert num_sites == 1 or np.any((stored_frac_coords < 0) | (stored_frac_coords >= 1)), key
 
             for func in [get_kumagai_correction, get_freysoldt_correction]:
-                corrections = []
-                for charges in [point_charges, stored_point_charges]:
-                    with warnings.catch_warnings():  # warnings for complexes spanning > half these cells
-                        warnings.simplefilter("ignore")
-                        corrections.append(func(entry, point_charges=charges, verbose=False))
+                with warnings.catch_warnings():  # warnings for complexes spanning > half these cells
+                    warnings.simplefilter("ignore")
+                    default_corr = func(entry, verbose=False)
+                    stored_corr = func(entry, point_charges=stored_point_charges, verbose=False)
+                if is_complex:  # default point charges (stored in metadata) are the formal charges:
+                    charges = sorted(q for q, _frac_coords in default_corr.metadata["point_charges"])
+                    assert charges == sorted(q for q, _frac_coords in stored_point_charges), key
+                else:  # single point charge (at the vacancy site) by default
+                    assert "point_charges" not in default_corr.metadata, key
                 # the stored Ga_i sites have the relaxation drift (mean displacement of the other atoms,
                 # 0.001-0.012 Å here) removed, which changes the corrections by up to 2.6 meV:
-                assert np.isclose(*(corr.correction_energy for corr in corrections), atol=3e-3), key
+                assert np.isclose(
+                    default_corr.correction_energy, stored_corr.correction_energy, atol=3e-3
+                ), key
+
+    def test_split_vacancy_constituent_charge_states(self):
+        """
+        Test the split of the charge states of the split Ga vacancies over
+        their constituent vacancies and interstitials (as used for the default
+        multi-site charge corrections), for the fully-ionised (-3) and
+        partially-ionised charge states.
+
+        The holes are spread over the (equally probable) ``v_Ga`` constituents,
+        taking the first of the equally probable choices; as in hybrid DFT for
+        the -2 V_Ga1-Ga_ib-V_Ga1 complex, where the hole localises on one O(I)
+        next to one of the vacancies, giving two (inversion-related) variants
+        of a -3/-2/+3 split (Skachkov et al., J. Appl. Phys. 125, 185701
+        (2019)).
+        """
+        for key in ["4x4x2/v_Ga_2split_ic_-3", "2x4x2/v_Ga_3split_68_-3", "2x4x2/v_Ga_4split_119_-3"]:
+            entry = deepcopy(self.defect_dict[key])  # don't modify the shared class entries
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _update_defect_entry_structure_metadata(entry, overwrite=True, site_tol=0.4)
+            names = [defect.name for defect in entry.defect.defects]
+            for charge_state in [-3, -2, -1, 0]:  # (-3 calculations, relabelled for the others)
+                entry.charge_state = charge_state
+                charges = entry.constituent_charge_states
+                assert all(q == 3 for q, name in zip(charges, names, strict=True) if name == "Ga_i")
+                # (charge_state + 3) holes, spread as evenly as possible over the Ga vacancies:
+                holes, extra = divmod(charge_state + 3, names.count("v_Ga"))
+                assert (
+                    sorted(q for q, name in zip(charges, names, strict=True) if name == "v_Ga")
+                    == [-3 + holes] * (names.count("v_Ga") - extra) + [-2 + holes] * extra
+                ), (key, charge_state)
+
+            # neutral complexes with charged constituents are also split by default, giving the periodic
+            # image interaction of the (neutral) model charge distribution, with no potential alignment
+            # term, which matches for eFNV and FNV:
+            with warnings.catch_warnings():  # warnings for complexes spanning > half these cells
+                warnings.simplefilter("ignore")
+                neutral_corrs = [
+                    func(entry, verbose=False)
+                    for func in [get_kumagai_correction, get_freysoldt_correction]
+                ]
+            for corr in neutral_corrs:
+                assert [q for q, _frac_coords in corr.metadata["point_charges"]] == charges, key
+            efnv = neutral_corrs[0].metadata["pydefect_ExtendedFnvCorrection"]
+            assert np.isclose(efnv.point_charge_correction, neutral_corrs[0].correction_energy), key
+            assert np.isclose(efnv.alignment_correction, 0, atol=1e-8), key
+            assert np.isclose(neutral_corrs[1].metadata["potential"], 0, atol=1e-8), key
+            assert np.isclose(*(corr.correction_energy for corr in neutral_corrs), atol=1e-3), key
+            assert 0.002 < abs(neutral_corrs[0].correction_energy) < 0.05, key  # (either sign)
+
+            # charge states with no candidate split (here beyond any oxidation states of the constituents)
+            # use a single point charge at the complex centroid, with a warning:
+            entry.charge_state = -20
+            assert entry.constituent_charge_states is None
+            corr, _output, w = _run_func_and_capture_stdout_warnings(
+                get_kumagai_correction, entry, verbose=False
+            )
+            assert any("Could not split the charge of defect complex" in str(x.message) for x in w), key
+            assert "point_charges" not in corr.metadata, key
+
+            # likewise if the constituent oxidation states are undetermined (here when re-parsing with a
+            # set ``oxi_state``), while neutral complexes then get no charge correction (and no warning):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _update_defect_entry_structure_metadata(entry, overwrite=True, site_tol=0.4, oxi_state=-3)
+            assert {defect.oxi_state for defect in entry.defect.defects} == {"Undetermined"}, key
+            for charge_state in [-3, 0]:
+                entry.charge_state = charge_state
+                assert _needs_charge_correction(entry) == bool(charge_state), key
+                corr, _output, w = _run_func_and_capture_stdout_warnings(
+                    get_kumagai_correction, entry, verbose=False
+                )
+                warned = any("Could not split the charge of defect complex" in str(x.message) for x in w)
+                assert warned == bool(charge_state), key
+                assert "point_charges" not in corr.metadata, key
 
     @custom_mpl_image_compare("Ga2O3_v_Ga_2split_ic_-3_multi_site_eFNV_plot.png")
     def test_plot_kumagai_2split_multi_site(self):

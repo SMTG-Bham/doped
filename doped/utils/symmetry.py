@@ -30,7 +30,7 @@ from scipy.spatial.distance import squareform
 from sympy import Eq, Expr, simplify, solve
 from tqdm import tqdm
 
-from doped.core import Defect, DefectEntry, template_defect_entry_from_structures
+from doped.core import Defect, DefectComplex, DefectEntry, template_defect_entry_from_structures
 from doped.utils.configurations import orient_s2_like_s1
 from doped.utils.efficiency import (
     PeriodicSite,
@@ -43,9 +43,16 @@ from doped.utils.parsing import (
     _get_bulk_supercell,
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
+    _get_defect_supercell_sites,
     get_site_mappings,
 )
-from doped.utils.supercells import get_min_image_distance
+from doped.utils.supercells import (
+    _get_complex_min_image_distance_from_matrix,
+    _get_complex_span,
+    _get_complex_ws_radius,
+    _get_unwrapped_complex_frac_coords,
+    get_min_image_distance,
+)
 
 
 @lru_cache(maxsize=int(1e5))
@@ -1181,6 +1188,10 @@ def get_min_dist_between_equiv_sites(
     Get the minimum distance (in Å) between equivalent sites of two input
     site/|Defect|/|DefectEntry| objects.
 
+    For defect complexes, the equivalent sites of the constituent point defects
+    are used (consistent with defect site clustering in
+    |DefectThermodynamics|).
+
     Args:
         site_1 (|PeriodicSite| | Sequence[float, float, float] | |Defect| | |DefectEntry|):
             First site to get equivalent sites of, to determine minimum
@@ -1282,13 +1293,22 @@ def get_min_dist_between_equiv_sites(
         structure_2 = structure
 
     def _get_equiv_fcoords(site, host_structure):
-        return get_equiv_frac_coords_in_primitive(  # returns ``None`` if no mapping found
-            _parse_site_to_frac_coords(site),
-            primitive,
-            host_structure,
-            symprec=symprec,
-            dist_tol_factor=dist_tol_factor,
-        )
+        # for a defect complex, the equivalent sites of its constituent point defects are used (rather than
+        # its centroid), consistent with defect site clustering in ``DefectThermodynamics``:
+        defect = site.defect if isinstance(site, DefectEntry) else site
+        equiv_fcoords: list = []
+        for constituent in defect.defects if isinstance(defect, DefectComplex) else [site]:
+            constituent_equiv_fcoords = get_equiv_frac_coords_in_primitive(
+                _parse_site_to_frac_coords(constituent),
+                primitive,
+                host_structure,
+                symprec=symprec,
+                dist_tol_factor=dist_tol_factor,
+            )
+            if constituent_equiv_fcoords is None:  # no mapping found
+                return None
+            equiv_fcoords.extend(constituent_equiv_fcoords)
+        return equiv_fcoords
 
     with warnings.catch_warnings():
         if different_structures:  # host equivalence not guaranteed; map failure -> ``inf`` (not an error):
@@ -2903,20 +2923,34 @@ def point_symmetry_from_defect(
 
 
 def _extract_defect_cluster(
-    structure: Structure, centre_cart: np.ndarray, radius: float
+    structure: Structure,
+    centre_cart: np.ndarray,
+    radii: np.ndarray,
+    centres: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Extract the atoms within ``radius`` of ``centre_cart`` in ``structure``
+    Extract the atoms within ``radii`` of ``centre_cart`` in ``structure``
     (PBC-aware), returning their Cartesian coordinates `relative` to
     ``centre_cart``, and their element symbols.
+
+    If ``centres`` is given (the constituent point defect sites of a defect
+    complex, relative to ``centre_cart``), the cluster is instead the union of
+    the spheres about each of those centres, (possibly each with its own
+    radius, ``radii``).
 
     Args:
         structure (|Structure|):
             The structure to extract the local atomic cluster from.
         centre_cart (np.ndarray):
-            Cartesian coordinates of the extraction sphere centre.
-        radius (float):
-            Radius (in Å) of the extraction sphere.
+            Cartesian coordinates of the extraction sphere centre, which the
+            returned coordinates are relative to.
+        radii (np.ndarray):
+            ``(M,)`` radii (in Å) of the extraction spheres, one per centre.
+        centres (np.ndarray | None):
+            ``(M, 3)`` Cartesian coordinates of the local cluster centres of a
+            defect complex (its constituent point defects, and its centroid),
+            `relative` to ``centre_cart``. If ``None`` (default), a single
+            sphere about ``centre_cart``.
 
     Returns:
         tuple[np.ndarray, np.ndarray]:
@@ -2926,10 +2960,33 @@ def _extract_defect_cluster(
     # Note: We could instead work with ``pymatgen`` ``Site``/``Molecule`` objects here and in the local
     # symmetry functions, to simplify some of the API, but this would incur significant overhead from many
     # property accesses / array unpacking (e.g. Site.specie -> Composition init), so avoided for now.
-    sites = structure.get_sites_in_sphere(centre_cart, radius)
+    sites, seen = [], set()
+    sphere_centres = centre_cart + centres if centres is not None else [centre_cart]
+    for centre, radius in zip(sphere_centres, np.ravel(radii), strict=True):
+        for site in structure.get_sites_in_sphere(centre, radius):
+            # dedupe the same site (image) in multiple spheres; different periodic images of an atom are
+            # kept (as for a single sphere), which matters for radii above half the min image distance
+            if (key := (site.index, tuple(site.image))) not in seen:
+                seen.add(key)
+                sites.append(site)
+
     coords = np.array([site.coords for site in sites]).reshape(-1, 3) - centre_cart
     species = np.array([site.specie.symbol for site in sites])
     return coords, species
+
+
+def _cluster_margins(
+    coords: np.ndarray, radii: np.ndarray, centres: np.ndarray | None = None
+) -> np.ndarray:
+    """
+    Signed distance of each coordinate to the nearest cluster boundary
+    (negative inside), not PBC aware.
+
+    With ``centres = None`` (point defect), this is ``|x| - radius``.
+    """
+    if centres is None:
+        return np.linalg.norm(coords, axis=1) - np.ravel(radii)[0]
+    return (np.linalg.norm(coords[:, None, :] - centres[None, :, :], axis=-1) - radii).min(axis=1)
 
 
 def _matching_rot_index(
@@ -3147,18 +3204,29 @@ def _map_residual(
     trees: dict,
     rotation: np.ndarray,
     translation: np.ndarray,
-    radius: float,
+    radii: np.ndarray,
     symprec: float,
+    centres: np.ndarray | None = None,
+    centre_error: float = 0.0,
 ) -> tuple[bool, float]:
     """
     Maximum nearest-neighbour residual (displacement) mapping test atoms with
     ``x -> rotation @ x + translation``.
 
-    An atom is tested if and only if its predicted image lands within
-    ``radius - symprec`` of the centre, where its true partner (within
+    An atom is tested if and only if its predicted image lands more than
+    ``symprec`` inside the cluster boundary, where its true partner (within
     ``symprec``, if the operation is genuine) is guaranteed to be inside the
-    extracted local sphere -- so boundary truncation can never falsely reject
+    extracted local cluster -- so boundary truncation can never falsely reject
     a true operation, while every observable atom image is still checked.
+
+    For defect complexes: if any ``centres`` land less than
+    ``centre_error + symprec`` from the cluster boundary, the operation is
+    rejected (ensuring the defects themselves, known only to within
+    ``centre_error``, map into the tested region), as this is likely not a
+    symmetry operation of the complex (the cluster of a complex is not
+    invariant under rotation like a sphere). If there is risk of falsely
+    rejecting a valid operation due to this check, this is warned for in
+    ``local_point_symmetry``.
 
     Args:
         coords (np.ndarray):
@@ -3173,10 +3241,18 @@ def _map_residual(
             Candidate operation rotation matrix (Cartesian).
         translation (np.ndarray):
             Candidate operation translation vector (Cartesian).
-        radius (float):
-            Radius (in Å) of the local environment extraction sphere.
+        radii (np.ndarray):
+            ``(M,)`` radii (in Å) of the local environment extraction spheres,
+            one per centre (or a single radius for a point defect).
         symprec (float):
             Distance tolerance (in Å), as in ``local_point_symmetry``.
+        centres (np.ndarray | None):
+            ``(M, 3)`` local cluster centres (relative to the same origin as
+            ``coords``), when the cluster is a union of spheres (a defect
+            complex). If ``None`` (default), a single sphere about the origin.
+        centre_error (float):
+            Accuracy (in Å) of the given cluster centre(s), for avoiding
+            mapping centres outside the cluster under the operation.
 
     Returns:
         tuple[bool, float]:
@@ -3186,8 +3262,18 @@ def _map_residual(
     """
     mapped = coords @ rotation.T + translation  # apply the candidate operation to all atoms
 
-    # only test atoms whose images land observably inside the sphere; ``coords`` are relative to centre:
-    mask = np.linalg.norm(mapped, axis=1) < radius - symprec  # mask for sites within radius - symprec
+    # guarantee that each defect remains in the tested region, ie a sphere of centre_error about
+    # the given centre remains in the tested region. this is necessary to prevent false
+    # certification of operations for which the defects don't end up in the test region and only a
+    # pristine region ends up getting tested
+    # check centroid -> centroid sphere and constituents -> constituent sphere?
+    if centres is not None:
+        mapped_centres = centres @ rotation.T + translation
+        if np.any(_cluster_margins(mapped_centres, radii, centres) > -(centre_error + symprec)):
+            return False, np.inf
+
+    # only test atoms whose images land observably inside the cluster; ``coords`` are relative to centre:
+    mask = _cluster_margins(mapped, radii, centres) < -symprec  # mask for sites inside by > symprec
     n_test, max_residual = int(mask.sum()), 0.0
 
     if n_test < 4:  # rigid operation fully determined by 3 points; need 4 atoms to discriminate
@@ -3246,10 +3332,11 @@ def _refine_symm_op(
     species_coords: dict,
     rotation: np.ndarray,
     translation: np.ndarray,
-    radius: float,
+    radii: np.ndarray,
     symprec: float,
     match_tol: float,
     refine_rotation: bool = False,
+    centres: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Refine a candidate ``(rotation, translation)`` operation against matched
@@ -3274,7 +3361,7 @@ def _refine_symm_op(
     """
     for _ in range(3 if refine_rotation else 1):  # rematch & refit when refining R; one-shot for t-only:
         mapped = coords @ rotation.T + translation  # map atoms with the current candidate operation
-        mask = np.linalg.norm(mapped, axis=1) < radius - symprec  # only test images within local sphere
+        mask = _cluster_margins(mapped, radii, centres) < -symprec  # only test images within the cluster
         matched_src, matched_dst = [], []
         # match mapped atoms to their nearest same-species partner:
         for species_symbol, species_mask, nn_dists, nn_idxs in _mapped_species_matches(
@@ -3358,17 +3445,6 @@ def _schoenflies_from_cartesian_ops(rotations: Sequence[np.ndarray]) -> str:
     return symbol
 
 
-def _defect_coords_from_structures(defect_supercell: Structure, bulk_supercell: Structure) -> np.ndarray:
-    """
-    Cartesian defect-site coordinates from bulk vs defect structure comparison.
-    """
-    from doped.analysis import defect_site_from_structures  # avoid circular import
-
-    site = defect_site_from_structures(defect_supercell, bulk_supercell, _parameter_order_warn=False)
-    assert isinstance(site, PeriodicSite)
-    return site.coords
-
-
 def local_point_symmetry(
     defect_supercell: Structure,
     bulk_supercell: Structure | None = None,
@@ -3378,7 +3454,9 @@ def local_point_symmetry(
     bulk_symprec: float = 0.01,
     radius: float | None = None,
     verbose: bool = False,
+    site_tol: float | None = 0.4,
     _first_pass: bool = True,
+    _centre_frac_coords: ArrayLike | None = None,  # cluster centre, for the recentred re-runs
 ) -> tuple[str, list[tuple[np.ndarray, np.ndarray]], dict]:
     r"""
     Determine the point symmetry of the local environment around a defect (or
@@ -3397,7 +3475,7 @@ def local_point_symmetry(
     a finite cluster size:
 
     1. Place a rough cluster centre at the defect site (``defect_frac_coords``;
-       else taken from ``defect_site_from_structures`` if ``bulk_supercell``
+       else taken from ``defect_sites_from_structures`` if ``bulk_supercell``
        provided, or ``guess_defect_position`` without), and extract the local
        atomic cluster with this centre point and a radius equal to half the
        minimum periodic image distance.
@@ -3430,6 +3508,15 @@ def local_point_symmetry(
     (test region) and flip the symmetry assignment in either direction (between
     candidate centres for a given ``symprec``).
 
+       For a defect complex, the cluster used is instead the union of spheres
+       about each constituent point defect, with a radius of half the complex
+       minimum image distance, as well as a sphere about the complex centroid,
+       with the largest radius that fits in the complex WS cell. For a suitably
+       large supercell relative to the complex, this will give a roughly
+       spherical cluster like for a point defect, but in smaller supercells this
+       allows recovery of the symmetry around the local environment of each point
+       defect.
+
     Args:
         defect_supercell (|Structure|):
             The defect (supercell) structure.
@@ -3438,22 +3525,31 @@ def local_point_symmetry(
             If provided, candidate rotations are taken from the bulk crystal
             symmetry (recommended; most robust) and the defect position (if not
             provided) is determined from bulk vs defect structure comparison
-            (``defect_site_from_structures``). Otherwise, candidate operations
+            (``defect_sites_from_structures``). Otherwise, candidate operations
             are generated directly from the atomic geometry about the (guessed)
             defect position. Default is ``None``.
         defect_frac_coords (ArrayLike | None):
             Approximate fractional coordinates of the defect position in
-            ``defect_supercell``. Only used to place the cluster sphere for
-            symmetry analysis; the symmetry centre itself is derived from the
-            identified symmetry operations, with the analysis re-run recentred
-            on the derived centre when it differs appreciably from the input
-            (see above). The true centre must lie within
+            ``defect_supercell``; or of `each` constituent point defect of a
+            defect complex (as an ``(N, 3)`` array; these do not have to be
+            unwrapped). A single position is only used to place the cluster
+            sphere for symmetry analysis; the symmetry centre itself is derived
+            from the identified symmetry operations, with the analysis re-run
+            recentred on the derived centre when it differs appreciably from
+            the input (see above). The true centre must lie within
             ~``centre_error_range`` of the input (see ``centre_error_range``)
             to be recovered, with the recentring re-runs typically extending
-            this somewhat further. If ``None`` (default), the defect position
-            is taken from ``defect_site_from_structures`` when
-            ``bulk_supercell`` is provided, or ``guess_defect_position``
-            otherwise.
+            this somewhat further. With multiple positions (a defect complex),
+            the local cluster is instead the union of the spheres about each of
+            these and about their centroid (the cluster centre), allowing
+            symmetry analysis of the local environment of each point defect.
+            The constituents should be given for complexes unless the minimum
+            image distance of the supercell is very much greater than the span
+            of the complex. If ``None`` (default), the defect position(s) are
+            taken from ``defect_sites_from_structures`` when ``bulk_supercell``
+            is provided (with multiple sites there giving a defect complex), or
+            ``guess_defect_position`` otherwise (for which a point defect will
+            be assumed).
         symprec (float):
             Distance tolerance (in Å) for symmetry determination; an operation
             is accepted if it maps each (locally observable) atomic position
@@ -3494,9 +3590,19 @@ def local_point_symmetry(
             artefacts. Smaller values can be used to restrict the analysis to
             a more local environment, e.g. to obtain the local point symmetry
             of an individual point defect within a (separated) defect complex.
+            For a defect complex (multiple ``defect_frac_coords``), this sets
+            the radius of the sphere about each constituent point defect
+            (default: half the complex minimum image distance, capped at 12 Å),
+            while the sphere about the complex centroid is unchanged.
         verbose (bool):
             If ``True``, prints diagnostic information on the local symmetry
             analysis. Default is ``False``.
+        site_tol (float | None):
+            Site-matching tolerance used to determine the defect site(s) from
+            bulk vs defect structure comparison, when ``bulk_supercell`` is
+            given but ``defect_frac_coords`` is not (see
+            ``defect_sites_from_structures``). If ``None``, a single point
+            defect is assumed. Default is 0.4.
 
     Returns:
         tuple[str, list, dict]:
@@ -3522,29 +3628,72 @@ def local_point_symmetry(
               small supercells or sparse/vacuum-spaced structures), in which
               case ``C1`` is returned here, and global ``spglib`` analysis of
               the defect supercell is used instead by
-              |point_symmetry_from_defect_entry| (where determinable).
+              |point_symmetry_from_defect_entry| (where determinable). For a
+              defect complex, the local cluster is the union of the spheres
+              about its constituents (and centroid).
             - ``"empty_cluster"``: whether the local cluster contained no atoms
               besides the defect itself (e.g. adsorbates/defects in
-              vacuum-spaced low-dimensional structures), in which case ``C1``
-              is returned here, but nothing local can have relaxed/distorted
-              and so the (unrelaxed) bulk site symmetry is the appropriate
-              relaxed point symmetry (used automatically by
+              vacuum-spaced low-dimensional structures; for a defect complex,
+              about all of its constituent point defects), in which case
+              ``C1`` is returned here, but nothing local can have
+              relaxed/distorted and so the (unrelaxed) bulk site symmetry is
+              the appropriate relaxed point symmetry (used automatically by
               |point_symmetry_from_defect_entry|).
     """
-    if radius is None:
-        radius = min(get_min_image_distance(defect_supercell) / 2, 12)  # cap at 12 Å for large supercells
+    # determine the defect site(s), if not provided, from bulk vs defect structure comparison:
+    if defect_frac_coords is None and bulk_supercell is not None:
+        from doped.analysis import defect_sites_from_structures  # avoid circular import
+
+        sites = cast(
+            "list[PeriodicSite]",
+            defect_sites_from_structures(
+                defect_supercell, bulk_supercell, site_tol=site_tol, _parameter_order_warn=False
+            ),
+        )
+        defect_frac_coords = [site.frac_coords for site in sites]
+
+    # (N, 3) defect position(s); multiple positions are the constituent point defects of a defect complex,
+    # while a single position just gives the defect position:
+    frac_coords = (
+        None if defect_frac_coords is None else np.atleast_2d(np.asarray(defect_frac_coords, dtype=float))
+    )
+
+    # for a defect complex, the local cluster is the union of the spheres about each constituent point
+    # defect, with the radius set by half the complex min image distance, as well as a sphere around the
+    # centroid with the largest possible inscribed radius in the complex WS cell (the set of points closer
+    # to any constituent point defect than any image point defect). therefore for small supercells, we
+    # use most of the complex WS cell, but in the large supercell/small complex limit this approaches
+    # the single sphere matching point defects
+    # note that a sphere of radius d_min/2 will generally exceed the complex WS cell, ie will contain
+    # points closer to an image point defect than any in the complex.
+    if frac_coords is None or len(frac_coords) == 1:
+        cplx_cc = None
+        if radius is None:
+            radius = min(get_min_image_distance(defect_supercell) / 2, 12)  # cap at 12 Å (large cells)
+    else:  # defect complex
+        cplx_cc = defect_supercell.lattice.get_cartesian_coords(
+            _get_unwrapped_complex_frac_coords(defect_supercell, frac_coords)
+        )
+        matrix = defect_supercell.lattice.matrix
+        centroid_radius = min(_get_complex_ws_radius(matrix, cplx_cc), 12)  # cap for large supercells
+        if radius is None:  # an explicit ``radius`` sets the constituent sphere radii only
+            radius = min(_get_complex_min_image_distance_from_matrix(matrix, cplx_cc) / 2, 12)
 
     # determine cluster centre:
     # only needs to be accurate to ~centre_error_range, as it is just used to place the local cluster
     # sphere; while the symmetry centre itself is then derived from the fitted symmetry operations (with
     # a recentred re-run if it differs appreciably from the input)
-    if defect_frac_coords is not None:  # use the provided defect position
-        centre_cart = defect_supercell.lattice.get_cartesian_coords(defect_frac_coords)
-    elif bulk_supercell is not None:  # determine from bulk vs defect structure comparison
-        centre_cart = _defect_coords_from_structures(defect_supercell, bulk_supercell)
+    if _centre_frac_coords is not None:  # recentred re-run (see below)
+        centre_cart = defect_supercell.lattice.get_cartesian_coords(_centre_frac_coords)
+    elif cplx_cc is not None:  # the complex centroid, invariant under any valid operation
+        centre_cart = cplx_cc.mean(axis=0)
+    elif frac_coords is not None:  # use the provided/determined defect position
+        centre_cart = defect_supercell.lattice.get_cartesian_coords(frac_coords[0])
     else:  # no bulk reference either; guess the defect position
         from doped.analysis import guess_defect_position  # avoid circular import
 
+        # a single local perturbation (point defect) is assumed here; for defect complexes without a
+        # bulk reference, the constituent point defect positions should be given (``defect_frac_coords``):
         centre_cart = guess_defect_position(defect_supercell)
         if centre_error_range is None:
             centre_error_range = 3.0  # default = 3.0 Å w/guessed position (larger error)
@@ -3552,7 +3701,17 @@ def local_point_symmetry(
     if centre_error_range is None:
         centre_error_range = 1.5  # default = 1.5 Å, except w/``guess_defect_position``
 
-    coords, species = _extract_defect_cluster(defect_supercell, centre_cart, radius)
+    centres, radii = None, np.array([radius])
+    if cplx_cc is not None:
+        # take the periodic image of the complex nearest the cluster centre (for recentred re-runs)
+        offset = defect_supercell.lattice.get_fractional_coords(cplx_cc.mean(axis=0) - centre_cart)
+        cplx_cc = cplx_cc - defect_supercell.lattice.get_cartesian_coords(np.round(offset))
+
+        # set up union of spheres
+        centres = np.vstack([cplx_cc, cplx_cc.mean(axis=0)]) - centre_cart
+        radii = np.array([radius] * len(cplx_cc) + [centroid_radius])
+
+    coords, species = _extract_defect_cluster(defect_supercell, centre_cart, radii, centres)
     point_symmetry_info: dict = {
         "closed": True,
         "centre_cart": centre_cart,
@@ -3562,17 +3721,23 @@ def local_point_symmetry(
         "degenerate_cluster": False,
         "empty_cluster": False,
     }
+    centre_coords = np.zeros((1, 3)) if centres is None else centres  # the origin for a point defect
+    all_dists = np.linalg.norm(  # (N, M) distances of the N cluster atoms to the M cluster centres
+        coords[:, None, :] - centre_coords[None, :, :], axis=-1
+    )
+    dists_to_centres = all_dists if centres is None else all_dists[:, :-1]  # constituents only
     if len(coords) < 4:  # degenerate cluster; too few atoms to certify any symmetry -> C1
         point_symmetry_info["degenerate_cluster"] = True
-        if len(coords) == 0 or not np.any(np.linalg.norm(coords, axis=1) > symprec):
-            # no atoms in the local environment (besides any defect atom at the centre itself; e.g.
+        site_str = "defect site" if centres is None else "defect complex constituent sites"
+        if not np.any(dists_to_centres.min(axis=1) > symprec):
+            # no atoms in the local environment (besides any defect atom at a centre itself; e.g.
             # adsorbates/defects in vacuum-spaced low-dimensional structures), so nothing local can have
             # relaxed/distorted, and the (relaxed) defect point symmetry is the unrelaxed (bulk) site
             # symmetry -- flagged here for the ``relaxed=False`` fallback in
             # ``point_symmetry_from_defect_entry``:
             point_symmetry_info["empty_cluster"] = True
             warnings.warn(
-                f"No atoms within the local symmetry analysis radius ({radius:.2f} Å) of the defect site "
+                f"No atoms within the local symmetry analysis radius ({radius:.2f} Å) of the {site_str} "
                 f"(besides the defect itself), so the point symmetry cannot be determined from the local "
                 f"environment; returning C1. As nothing local can have relaxed/distorted in this case, "
                 f"the (unrelaxed) bulk site symmetry (``relaxed=False``) is the appropriate relaxed "
@@ -3584,7 +3749,7 @@ def local_point_symmetry(
             # ``spglib`` fallback in ``point_symmetry_from_defect_entry``:
             warnings.warn(
                 f"Only {len(coords)} atom(s) within the local symmetry analysis radius ({radius:.2f} Å) "
-                f"of the defect site; too few to certify any symmetry operations, so the point symmetry "
+                f"of the {site_str}; too few to certify any symmetry operations, so the point symmetry "
                 f"cannot be determined from the local environment; returning C1. Global symmetry analysis "
                 f"of the defect supercell (``spglib``) may be more appropriate here -- used automatically "
                 f"in ``point_symmetry_from_defect_entry`` / ``doped`` parsing (though note this can be "
@@ -3592,17 +3757,12 @@ def local_point_symmetry(
             )
         return "C1", [(np.eye(3), np.zeros(3))], point_symmetry_info
 
-    dists = np.linalg.norm(coords, axis=1)  # distances from the cluster centre
+    dists = all_dists.min(axis=1)  # distance to nearest centre
     unique_species = sorted(set(species))
 
     # per-species coordinates and KD-trees, for the nearest-neighbour residual queries below:
     species_coords = {sp: coords[species == sp] for sp in unique_species}  # cluster coordinates by species
     trees = {sp: KDTree(species_coords[sp]) for sp in unique_species}
-
-    # candidate translation |t| bound: symmetry operation fixed point(s) must stay local (near the defect
-    # / cluster centre): a centre placement error of up to ``centre_error_range`` needs a fixing
-    # translation of up to ~2x that, plus anchor-derived translations can carry up to ~``2*symprec``...
-    t_max = 2 * centre_error_range + 2 * symprec  # ...positional noise
 
     # coverage bound: for a certified operation to be `trusted` as `defect` symmetry (rather than possibly
     # just symmetry of surrounding bulk-like regions), its test region ``(radius - |t| - 2*symprec)``
@@ -3610,10 +3770,20 @@ def local_point_symmetry(
     # indicate a (true) symmetry centre displaced from the current centre, or can reflect bulk-like
     # regions, so the least-squares fixed-point fit of `all` certified operations (including these) is
     # used as a candidate centre for recentring re-runs, but they are not returned directly:
-    non_centre_dists = dists[dists > 0.75]  # distances beyond the defect/cluster centre (site) itself
+    # for a defect complex, the largest first coordination shell distance of the constituents is used
+    # (-> smallest coverage bound; not overly conservative as unlikely for any sphere not to touch the
+    # boundary of the union):
+    first_shell_dists = np.where(dists_to_centres > 0.75, dists_to_centres, np.inf).min(axis=0)
+    first_shell_dists = first_shell_dists[np.isfinite(first_shell_dists)]  # 1st shell of each centre
     min_coordination_shell_distance = (
-        float(non_centre_dists.min()) if non_centre_dists.size else float(dists.min())
+        float(first_shell_dists.max()) if first_shell_dists.size else float(dists.min())
     ) + 0.5  # just past the 1st coordination shell
+
+    # candidate translation |t| bound: symmetry operation fixed point(s) must stay local (near the defect
+    # / cluster centre): a centre placement error of up to ``centre_error_range`` needs a fixing
+    # translation of up to ~2x that, plus anchor-derived translations can carry up to ~``2*symprec``...
+    t_max = 2 * centre_error_range + 2 * symprec  # ...positional noise
+
     t_cov = radius - 2 * symprec - min_coordination_shell_distance  # coverage bound
     if t_cov < 2 * symprec:  # supercell too small for even noise-scale (``2*symprec``) translations to
         # satisfy first-shell coverage at this symprec; floor the coverage bound there (rather than...
@@ -3654,11 +3824,21 @@ def local_point_symmetry(
         species,
         trees,
         species_coords,
-        radius=radius,
+        radii=radii,
         symprec=symprec,
         match_tol=match_tol,
+        centres=centres,
     )
-    map_residual = partial(_map_residual, coords, species, trees, radius=radius, symprec=symprec)
+    map_residual = partial(
+        _map_residual,
+        coords,
+        species,
+        trees,
+        radii=radii,
+        symprec=symprec,
+        centres=centres,
+        centre_error=centre_error_range,
+    )
     for candidate_rotation in rotations:
         # get candidate translations from anchor -> orbit-partner correspondences, deduped within 0.05 Å.
         # t=0 always included (already for int/sub, but explicitly add for vacancies), separately to the
@@ -3695,7 +3875,7 @@ def local_point_symmetry(
     # ``certified_beyond`` operations are left unrefined; only least-squares-averaged for candidate re-fit
     for op in kept:
         rotation, translation = refine_op(op[0], op[1])
-        accepted, residual = map_residual(rotation, translation)
+        accepted, residual = map_residual(rotation, translation)  # refinement can shift ``t``
         if accepted and residual < op[2]:  # improved residual after refinement; overwrite list entries
             op[:] = [rotation, translation, residual]
 
@@ -3785,13 +3965,14 @@ def local_point_symmetry(
                 retry_result = local_point_symmetry(  # ...warnings; only re-emitted if re-run is adopted:
                     defect_supercell,
                     bulk_supercell,
-                    defect_frac_coords=defect_supercell.lattice.get_fractional_coords(candidate_centre),
+                    defect_frac_coords=frac_coords,
                     symprec=symprec,
                     centre_error_range=centre_error_range,
                     bulk_symprec=bulk_symprec,
                     radius=radius,
                     verbose=verbose,
                     _first_pass=False,
+                    _centre_frac_coords=defect_supercell.lattice.get_fractional_coords(candidate_centre),
                 )
             if len(retry_result[1]) > best_n_ops:  # more certified ops (higher symmetry) than the...
                 best_n_ops = len(retry_result[1])  # ...original result and any previous best candidate
@@ -3837,7 +4018,10 @@ def point_symmetry_from_defect_entry(
     equivalently ``calculation_metadata["bulk_site"]``, which for
     vacancies/substitutions is the symmetry of the corresponding bulk site,
     while for interstitials it is the point symmetry of the `relaxed`
-    interstitial site when placed in the (unrelaxed) bulk structure.
+    interstitial site when placed in the (unrelaxed) bulk structure. For defect
+    complexes (|DefectComplex|), it is instead the point group of the
+    (unrelaxed) complex configuration in the bulk
+    (``DefectComplex.point_group``).
 
     The bulk site and relaxed defect point symmetries can be used to compute
     orientational degeneracy factors (with |get_orientational_degeneracy|),
@@ -3882,9 +4066,10 @@ def point_symmetry_from_defect_entry(
             etc.).
         relaxed (bool):
             If ``False``, determines the site symmetry using the defect site
-            `in the unrelaxed bulk supercell` (i.e. the bulk site symmetry),
-            otherwise determines the point symmetry of the relaxed defect in
-            the defect supercell. Default is ``True``.
+            `in the unrelaxed bulk supercell` (i.e. the bulk site symmetry, or
+            the unrelaxed complex point group for a |DefectComplex|), otherwise
+            determines the point symmetry of the relaxed defect in the defect
+            supercell. Default is ``True``.
         verbose (bool):
             If ``True``, prints diagnostic information on the local symmetry
             analysis (when ``relaxed=True``; unused when ``relaxed=False``).
@@ -3912,10 +4097,18 @@ def point_symmetry_from_defect_entry(
 
     if relaxed:
         defect_supercell = _get_defect_supercell(defect_entry)
+        complex_sites = _get_defect_supercell_sites(defect_entry)  # ``None`` unless a defect complex
         symbol, _ops, info = local_point_symmetry(
             defect_supercell,
             bulk_supercell=_get_bulk_supercell(defect_entry),
-            defect_frac_coords=_get_defect_supercell_frac_coords(defect_entry, relaxed=True),
+            # the constituent sites for defect complexes (centred on the centroid of these, as unwrapped
+            # there, rather than the stored centroid, which can be from a different (equidistant)
+            # unwrapping, half a lattice vector away; e.g. for constituents half a lattice vector apart):
+            defect_frac_coords=(
+                [site.frac_coords for site in complex_sites]
+                if complex_sites
+                else _get_defect_supercell_frac_coords(defect_entry, relaxed=True)
+            ),
             symprec=symprec,
             verbose=bool(verbose),
             **local_kwargs,
@@ -3936,7 +4129,9 @@ def point_symmetry_from_defect_entry(
                 verbose=verbose,
                 **kwargs,
             )
-        if info.get("degenerate_cluster"):  # too few local atoms to certify any symmetry (warned in
+        if info.get("degenerate_cluster"):
+            # too few local atoms to certify any symmetry, or (for a defect complex) no radius which both
+            # avoids the complex's periodic images and permits analysis (both warned in
             # ``local_point_symmetry``); fall back to global ``spglib`` analysis:
             with contextlib.suppress(SymmetryUndeterminedError):  # else keep the local result
                 symbol = schoenflies_from_structure(defect_supercell, symprec=symprec)
@@ -3981,6 +4176,10 @@ def point_symmetry_from_defect_entry(
                 )
                 return global_symbol
         return symbol
+
+    if isinstance(defect_entry.defect, DefectComplex):
+        defect_entry.defect.get_multiplicity(symprec=symprec)  # sets ``point_group``, if not already set
+        return cast("str", defect_entry.defect.point_group)
 
     if defect_entry.defect.defect_type != DefectType.Interstitial:  # take from symmetry dataset of bulk:
         symm_dataset = get_sga(defect_entry.defect.structure, symprec=symprec).get_symmetry_dataset()
@@ -4049,6 +4248,16 @@ def point_symmetry_from_structure(
     (i.e. cluster centre) needs to be accurate to ~1 - 2 Å (depending on the
     supercell size).
 
+    Without a bulk reference or ``defect_position``, the defect is treated as a
+    `single` local perturbation, which is not reliable for defect complexes:
+    the result can sometimes reflect only part of the complex (e.g. the site
+    symmetry of one constituent point defect). For defect complexes, either
+    ``bulk_structure`` should be provided (recommended), whereby the
+    constituent point defect sites are identified automatically, or the
+    positions of `each` constituent point defect in ``structure`` given as
+    ``defect_position``, which are then analysed together (see
+    ``defect_frac_coords`` in ``local_point_symmetry``).
+
     To sanity-check results, the derived symmetry centre and the cluster
     centre used can be obtained by calling ``local_point_symmetry`` directly
     (returned info dict, ``"centre_cart"`` and ``"cluster_centre_cart"`` keys),
@@ -4062,13 +4271,19 @@ def point_symmetry_from_structure(
     containing a single defect and without spurious periodicity-breaking),
     taking the higher-symmetry result -- as each approach can only spuriously
     `lower` the true symmetry (periodicity-breaking supercell shapes for the
-    global analysis; imperfect cluster centring for the local analysis).
+    global analysis; imperfect cluster centring for the local analysis). For
+    defect complexes (multiple positions given as ``defect_position``), this
+    cross-check is only applied if the complex spans less than half the
+    supercell minimum image distance, as otherwise periodic images of the
+    complex can add symmetry which the complex itself lacks.
 
     If ``bulk_structure`` is supplied and ``relaxed`` is set to ``False``, then
     returns the bulk site symmetry of the defect / local perturbation, which
     for vacancies/substitutions is the symmetry of the corresponding bulk site,
     while for interstitials it is the point symmetry of the `relaxed`
-    interstitial site when placed in the (unrelaxed) bulk structure.
+    interstitial site when placed in the (unrelaxed) bulk structure, and for
+    defect complexes it is the point group of the (unrelaxed) complex
+    configuration in the bulk (``DefectComplex.point_group``).
 
     Note: this function determines the point symmetry of the local defect /
     perturbation environment. For the global point group (crystal class) of a
@@ -4079,18 +4294,20 @@ def point_symmetry_from_structure(
             Defect (supercell) structure for which to determine the defect
             point symmetry.
         bulk_structure (|Structure|):
-            |Structure| object of the bulk (pristine, reference) structure,
-            if available. Default is ``None``.
+            |Structure| object of the bulk (pristine, reference) structure, if
+            available. Default is ``None``.
         defect_position (ArrayLike):
             Approximate position of the defect in ``structure`` (fractional
             coordinates by default, or Cartesian if
             ``coords_are_cartesian = True``); only needs to be accurate to a
             few Å (if a bulk reference structure is provided, ~1-3 Å otherwise,
-            depending on the supercell size). If ``None`` (default), the defect
-            position is determined from bulk vs defect structure comparison if
-            ``bulk_structure`` is provided, or guessed using SOAP-based local
-            environment analysis (``guess_defect_position``; requires
-            ``dscribe``) otherwise.
+            depending on the supercell size). For a defect complex without a
+            bulk reference structure, the positions of `each` constituent point
+            defect present in ``structure`` should be given (as an ``(N, 3)``
+            array). If ``None`` (default), the defect position is determined
+            from bulk vs defect structure comparison if ``bulk_structure`` is
+            provided, or guessed using SOAP-based local environment analysis
+            (``guess_defect_position``; requires ``dscribe``) otherwise.
         coords_are_cartesian (bool):
             If ``True``, ``defect_position`` is interpreted as Cartesian
             coordinates. Default is ``False`` (fractional coordinates).
@@ -4106,10 +4323,11 @@ def point_symmetry_from_structure(
             system (e.g. if there are very slight octahedral distortions etc.).
         relaxed (bool):
             If ``False``, determines the site symmetry using the defect site
-            `in the unrelaxed bulk supercell` (i.e. the bulk site symmetry;
-            requires ``bulk_structure``), otherwise determines the point
-            symmetry of the (relaxed) defect / local perturbation in
-            ``structure``. Default is ``True``.
+            `in the unrelaxed bulk supercell` (i.e. the bulk site symmetry, or
+            the unrelaxed complex point group for defect complexes; requires
+            ``bulk_structure``), otherwise determines the point symmetry of the
+            (relaxed) defect / local perturbation in ``structure``. Default is
+            ``True``.
         verbose (bool):
             If ``True``, prints diagnostic information about the local symmetry
             analysis. Default is ``None`` (no diagnostic output).
@@ -4120,7 +4338,9 @@ def point_symmetry_from_structure(
             ``dist_tol_factor``); kwargs not applicable to the chosen mode are
             ignored. ``site_tol`` is passed to
             ``template_defect_entry_from_structures`` when ``bulk_structure``
-            is provided (see ``defect_site_from_structures``).
+            is provided, controlling whether the defect is parsed as a point
+            defect or defect complex (default 0.4; see
+            ``defect_and_info_from_structures``).
 
     Returns:
         str: Defect point symmetry (Schoenflies symbol).
@@ -4134,7 +4354,7 @@ def point_symmetry_from_structure(
             bulk_structure,
             oxi_state="Undetermined",
             multiplicity=1,
-            site_tol=kwargs.pop("site_tol", None),
+            site_tol=kwargs.pop("site_tol", 0.4),
         )
 
         return point_symmetry_from_defect_entry(
@@ -4152,21 +4372,33 @@ def point_symmetry_from_structure(
         )
 
     defect_frac_coords = None
-    if defect_position is not None:
-        defect_frac_coords = (
+    if defect_position is not None:  # one position, or those of the constituents of a defect complex
+        defect_frac_coords = np.atleast_2d(
             structure.lattice.get_fractional_coords(defect_position)
             if coords_are_cartesian
-            else np.asarray(defect_position)
+            else np.asarray(defect_position, dtype=float)
         )
 
     symbol, _ops, _info = local_point_symmetry(
         structure,
         bulk_supercell=None,
-        defect_frac_coords=defect_frac_coords,  # if still None, guessed in ``local_point_symmetry``
+        defect_frac_coords=defect_frac_coords,  # if ``None``, guessed in ``local_point_symmetry``
         symprec=symprec,
         verbose=bool(verbose),
         **{k: kwargs[k] for k in ("centre_error_range", "radius") if k in kwargs},  # no bulk_symprec
     )
+    if defect_frac_coords is not None and len(defect_frac_coords) > 1:  # defect complex
+        # the global cross-check below only holds for complexes spanning less than half the supercell
+        # minimum image distance (any global operation then maps the complex onto a single periodic image
+        # of itself, and so is also an operation of the complex). Otherwise, periodic images of the complex
+        # can add symmetry which it lacks itself (e.g. with constituents half a lattice vector apart), so
+        # it is skipped (with a 1 Å margin, for approximate positions):
+        with warnings.catch_warnings():  # any unwrapping issues already warned in ``local_point_symmetry``
+            warnings.simplefilter("ignore")
+            unwrapped_frac_coords = _get_unwrapped_complex_frac_coords(structure, defect_frac_coords)
+        complex_span = _get_complex_span(structure.lattice.get_cartesian_coords(unwrapped_frac_coords))
+        if complex_span + 1 > get_min_image_distance(structure) / 2:
+            return symbol
 
     # cross-check against global space-group analysis of the defect supercell, whose point group matches
     # the defect site symmetry for supercells containing a single defect and no periodicity-breaking. Each
@@ -4414,7 +4646,10 @@ def get_orientational_degeneracy(
     for vacancies/substitutions it is simply the symmetry of their
     corresponding bulk site. This corresponds to the point symmetry of
     ``DefectEntry.defect``, or
-    ``calculation_metadata["bulk_site"]/["unrelaxed_defect_structure"]``.
+    ``calculation_metadata["bulk_site"]/["unrelaxed_defect_structure"]``. For
+    defect complexes (|DefectComplex|), it is the point group of the
+    (unrelaxed) complex configuration in the bulk
+    (``DefectComplex.point_group``).
 
     The relaxed defect point symmetry is determined by direct isometry analysis
     of the local defect environment (see |point_symmetry_from_defect_entry|
