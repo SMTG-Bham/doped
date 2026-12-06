@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 def classify_vacancy_geometry(
     vacancy_supercell: Structure,
     bulk_supercell: Structure,
-    site_tol: float = 0.5,
+    site_tol: float = 0.4,
     abs_tol: bool = False,
     verbose: bool = False,
     use_oxi_states: bool = False,
@@ -89,8 +89,8 @@ def classify_vacancy_geometry(
             the distance threshold for matching each bulk site is set to the
             product of ``site_tol`` and the shortest bond length of that site
             in the bulk structure (see ``get_defect_site_indices``), otherwise
-            the value is used directly (as a length in Å). Default is 0.5 (i.e.
-            half the shortest bond length of each site).
+            the value is used directly (as a length in Å). Default is 0.4 (i.e.
+            40% of the shortest bond length of each site).
         abs_tol (bool):
             Whether to use ``site_tol`` as an absolute distance tolerance (in
             Å) instead of a fractional tolerance (in terms of the shortest bond
@@ -136,15 +136,16 @@ def classify_vacancy_geometry(
             f"No species is missing from the defect supercell compared to the bulk supercell (composition "
             f"difference: {comp_diff}), so its vacancy geometry cannot be classified."
         )
-    _, bulk_species_indices = get_coords_and_idx_of_species(
-        bulk_supercell, old_species, use_oxi_states=use_oxi_states
-    )
-    _, vacancy_species_indices = get_coords_and_idx_of_species(
-        vacancy_supercell, old_species, use_oxi_states=use_oxi_states
-    )
+    # sites of the missing element (as in ``comp_diff``); oxi states are only used for the site-matching:
+    _, bulk_species_indices = get_coords_and_idx_of_species(bulk_supercell, old_species)
+    _, vacancy_species_indices = get_coords_and_idx_of_species(vacancy_supercell, old_species)
 
     missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
-        vacancy_supercell, bulk_supercell, site_tol=site_tol, abs_tol=abs_tol
+        vacancy_supercell,
+        bulk_supercell,
+        site_tol=site_tol,
+        abs_tol=abs_tol,
+        use_oxi_states=use_oxi_states,
     )
     # ignore indices for other species:
     num_missing_bulk_sites = np.isin(missing_bulk_site_indices, bulk_species_indices).sum()

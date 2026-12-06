@@ -762,6 +762,42 @@ class GetOxiStateModesTest(unittest.TestCase):
             _get_oxi_state_modes("not a valid input")
 
 
+class DefectGeometryClassificationTest(unittest.TestCase):
+    def test_classify_vacancy_geometry(self):
+        """
+        Test ``classify_vacancy_geometry``, including vacancies at the first /
+        last index of each species in the bulk supercell, oxidation-state
+        decorated structures, and a bond-centre split vacancy in an elemental
+        host (exactly 0.5 of the bond length from each vacant site).
+        """
+        ga2o3 = Structure.from_file(os.path.join(data_dir, "Ga2O3_R3c_POSCAR")) * 2
+        for element in ["Ga", "O"]:
+            indices = [i for i, site in enumerate(ga2o3) if site.specie.symbol == element]
+            for idx in [indices[0], indices[-1]]:
+                vacancy_supercell = ga2o3.copy()
+                vacancy_supercell.remove_sites([idx])
+                assert classify_vacancy_geometry(vacancy_supercell, ga2o3) == "Simple Vacancy"
+
+        # with oxidation states (previously always "Non-Trivial", as no matching species sites were found):
+        oxi_ga2o3 = ga2o3.copy()
+        oxi_ga2o3.add_oxidation_state_by_element({"Ga": 3, "O": -2})
+        oxi_vacancy_supercell = oxi_ga2o3.copy()
+        oxi_vacancy_supercell.remove_sites([0])
+        for use_oxi_states in [True, False]:
+            assert (
+                classify_vacancy_geometry(oxi_vacancy_supercell, oxi_ga2o3, use_oxi_states=use_oxi_states)
+                == "Simple Vacancy"
+            )
+
+        si = Structure.from_spacegroup("Fd-3m", Lattice.cubic(5.431), ["Si"], [[0, 0, 0]]) * 2
+        nn_idx = int(np.argsort(si.distance_matrix[0])[1])
+        _dist, image = si[0].distance_and_image(si[nn_idx])
+        split_vacancy_supercell = si.copy()
+        split_vacancy_supercell.remove_sites([0, nn_idx])
+        split_vacancy_supercell.append("Si", (si[0].frac_coords + si[nn_idx].frac_coords + image) / 2)
+        assert classify_vacancy_geometry(split_vacancy_supercell, si) == "Split Vacancy"
+
+
 class ConstituentChargeStatesTest(unittest.TestCase):
     """
     Tests for the split of defect complex charge states over their constituent
