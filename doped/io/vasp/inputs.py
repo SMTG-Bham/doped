@@ -3044,7 +3044,7 @@ def get_relaxation_sets(
     r"""
     Generates ``DopedDictSet``\s for relaxations of the competing phases, using
     HSE06 (hybrid DFT) by default (consistent with the default input settings
-    for defect calculations in :mod:`doped.vasp`).
+    for defect calculations in :mod:`doped.io.vasp.inputs`).
 
     Automatically sets the ``ISMEAR`` ``INCAR`` tag to 2 (if metallic) or 0
     if not. Note that any changes to the default ``INCAR``/``POTCAR``
@@ -3188,7 +3188,7 @@ def get_singlepoint_sets(
     Generates ``DopedDictSet``\s for single-point (static) energy calculations
     of the competing phases (i.e. ``NSW = 0``, ``IBRION = -1`` in ``VASP``),
     using HSE06 (hybrid DFT) by default (consistent with the default input
-    settings for defect calculations in :mod:`doped.vasp`).
+    settings for defect calculations in :mod:`doped.io.vasp.inputs`).
 
     These are expected to be used as the final energy calculation after
     geometry relaxation (from :meth:`write_relaxation_files`), to obtain
@@ -3198,7 +3198,7 @@ def get_singlepoint_sets(
     ``LSORBIT = True`` for ``VASP``). If ``soc`` is not explicitly set
     (i.e. is ``None``), it defaults to ``True`` for systems where the max
     atomic number across all species (host and extrinsic) is Z >= 31
-    (heavier than Zn), matching the convention in :mod:`doped.vasp`.
+    (heavier than Zn), matching the convention in :mod:`doped.io.vasp.inputs`.
 
     Inclusion of SOC is crucial for accurate formation energies and
     chemical potentials in heavy-element systems, as discussed in
@@ -3562,7 +3562,7 @@ def write_relaxation_files(
     r"""
     Generates and writes VASP input files for relaxations of the competing
     phases, using HSE06 (hybrid DFT) by default (consistent with the default
-    input settings for defect calculations in :mod:`doped.vasp`).
+    input settings for defect calculations in :mod:`doped.io.vasp.inputs`).
 
     Automatically sets the ``ISMEAR`` ``INCAR`` tag to 2 (if metallic) or 0
     if not. Note that any changes to the default ``INCAR``/``POTCAR``
@@ -3681,7 +3681,7 @@ def write_singlepoint_files(
     Generates and writes ``DopedDictSet``\s for single-point (static) energy
     calculations of the competing phases (i.e. ``NSW = 0``, ``IBRION = -1`` in
     ``VASP``), using HSE06 (hybrid DFT) by default (consistent with the default
-    input settings for defect calculations in :mod:`doped.vasp`).
+    input settings for defect calculations in :mod:`doped.io.vasp.inputs`).
 
     These are expected to be used as the final energy calculation after
     geometry relaxation (from :meth:`write_relaxation_files`), to obtain
@@ -3691,7 +3691,7 @@ def write_singlepoint_files(
     ``LSORBIT = True`` for ``VASP``). If ``soc`` is not explicitly set
     (i.e. is ``None``), it defaults to ``True`` for systems where the max
     atomic number across all species (host and extrinsic) is Z >= 31
-    (heavier than Zn), matching the convention in :mod:`doped.vasp`.
+    (heavier than Zn), matching the convention in :mod:`doped.io.vasp.inputs`.
 
     Inclusion of SOC is crucial for accurate formation energies and
     chemical potentials in heavy-element systems, as discussed in

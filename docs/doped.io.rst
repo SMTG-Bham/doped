@@ -27,7 +27,6 @@ doped.io.outputs module
 
 .. automodule:: doped.io.outputs
    :members:
-   :undoc-members:
    :show-inheritance:
 
 doped.io.utils module

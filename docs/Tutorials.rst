@@ -182,16 +182,6 @@ tutorials:
 
       Transferring relaxed defect structures to supercells of different shapes or sizes.
 
-   .. grid-item-card:: ``GPAW`` Support
-      :link: GPAW_Support
-      :link-type: doc
-      :img-top: Images/tutorial_thumbnails/GPAW_support.png
-      :class-card: tutorial-card
-      :class-img-top: tutorial-thumb
-      :text-align: center
-
-      Generating and parsing defect calculations with ``GPAW``.
-
 .. dropdown:: All tutorial sections
    :icon: list-unordered
 
@@ -209,4 +199,3 @@ tutorials:
       GGA_workflow_tutorial
       CCD_NEB_tutorial
       stenciling_tutorial
-      GPAW Support <GPAW_Support>

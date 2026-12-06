@@ -887,7 +887,7 @@ class DefectThermodynamics(MSONable):
         Usually initialised using
         ``DefectsParser.get_defect_thermodynamics()``, but can also be
         initialised with a list or dict of |DefectEntry| objects (e.g. from
-        :attr:`doped.analysis.DefectsParser.defect_dict`).
+        :attr:`doped.parsing.DefectsParser.defect_dict`).
 
         Note that the ``DefectEntry.name`` attributes are used to label the
         defects in plots.
