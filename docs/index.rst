@@ -304,6 +304,9 @@ Thanks to `Chaoqun Zhang <https://github.com/Warlocat>`__ for uploading the
    :maxdepth: 1
 
    Contributing
+   Supported_Codes
+   GPAW_Support
+   Adding_Calculators
    Code_Compatibility
    changelog_link
    doped on GitHub <https://github.com/SMTG-Bham/doped>
