@@ -19,8 +19,14 @@ from test_utils import EXAMPLE_DIR, data_dir, module_path, vasp_data_dir
 
 mpl.use("Agg")  # don't show interactive plots if testing from CLI locally
 
-# temp
-SETTINGS["AIMS_SPECIES_DIR"] = "~/Documents/fhi-aims.260331/species_defaults"
+# Allow a local, untracked FHI-aims species-defaults directory to be picked up for the
+# input-generation tests below, without committing a machine-specific path to the repo.
+# Configure this either via the `AIMS_SPECIES_DIR` environment variable, or (preferred,
+# as it's then picked up by pymatgen/doped generally, not just in tests) by setting
+# `AIMS_SPECIES_DIR: /path/to/species_defaults` in pymatgen's own (untracked) settings
+# file at `~/.config/.pmgrc.yaml`. If neither is set, tests requiring it are skipped.
+if os.environ.get("AIMS_SPECIES_DIR"):
+    SETTINGS["AIMS_SPECIES_DIR"] = os.environ["AIMS_SPECIES_DIR"]
 
 from doped.chemical_potentials import get_doped_chempots_from_entries
 from doped.generation import DefectsGenerator
@@ -40,6 +46,24 @@ from doped.io.aims.utils import _resolve_species_defaults
 from doped.io.outputs import CalculationOutputs
 from doped.parsing import DefectParser
 from doped.utils.efficiency import Structure
+
+
+def _light_species_defaults_available() -> bool:
+    """Whether the ``"light"`` species_defaults shorthand currently resolves to a real
+    directory (see module-level ``AIMS_SPECIES_DIR`` configuration above)."""
+    try:
+        _resolve_species_defaults("light")
+    except (ValueError, FileNotFoundError):
+        return False
+    return True
+
+
+_SKIP_WITHOUT_SPECIES_DEFAULTS = unittest.skipUnless(
+    _light_species_defaults_available(),
+    "Requires a local FHI-aims species_defaults directory; set the AIMS_SPECIES_DIR "
+    "environment variable, or AIMS_SPECIES_DIR in ~/.config/.pmgrc.yaml, to a directory "
+    "containing defaults_2020/light etc.",
+)
 
 
 class AimsTest(unittest.TestCase):
@@ -93,6 +117,7 @@ class AimsTest(unittest.TestCase):
         assert overridden_relax_set.soc is False
         assert overridden_relax_set.aims_ncl is None
 
+    @_SKIP_WITHOUT_SPECIES_DEFAULTS
     def test_CdTe_defect_input_generation(self):
         """Generate CdTe defects and write an FHI-aims input set for each.
 
@@ -120,6 +145,7 @@ class AimsTest(unittest.TestCase):
             expect_soc=True,  # Cd (Z=48), Te (Z=52) >= 31
         )
 
+    @_SKIP_WITHOUT_SPECIES_DEFAULTS
     def test_MgO_defect_input_generation(self):
         """Generate MgO defects and write an FHI-aims input set for each,
         using the real (216-atom) VASP bulk supercell from the pre-
@@ -141,6 +167,7 @@ class AimsTest(unittest.TestCase):
             rattle=True,
         )
 
+    @_SKIP_WITHOUT_SPECIES_DEFAULTS
     def test_Cu2SiSe3_defect_input_generation(self):
         """Generate Cu2SiSe3 defects and write an FHI-aims input set for each.
 
@@ -154,6 +181,7 @@ class AimsTest(unittest.TestCase):
             expect_soc=True,  # Se (Z=34) >= 31
         )
 
+    @_SKIP_WITHOUT_SPECIES_DEFAULTS
     def test_Sb2Si2Te6_defect_input_generation(self):
         """Generate Sb2Si2Te6 defects and write an FHI-aims input set for each.
 
@@ -167,6 +195,7 @@ class AimsTest(unittest.TestCase):
             expect_soc=True,  # Sb (Z=51), Te (Z=52) >= 31
         )
 
+    @_SKIP_WITHOUT_SPECIES_DEFAULTS
     def test_YTOS_defect_input_generation(self):
         """Generate YTOS defects and write an FHI-aims input set for each.
 
@@ -1210,15 +1239,10 @@ def generate_CdTe_transition_level_diagrams(output_dir: Path | str | None = None
     ``tests/data/aims/CdTe/*/aims_gam`` (the only subfolder with actual
     calculation output for these defects -- ``aims_std``/``aims_ncl`` only
     contain unrun input files and the same kind of placeholder
-    ``<defect>.json.gz`` as the VASP test data).
-
-    Data gap: roughly half of the aims ``aims_gam`` calculations in this
-    dataset did not reach SCF convergence (see ``_parse_aims_defects``), and
-    so are skipped (see the printed ``skipped`` list), but this means the
-    aims transition level diagram is missing entire defects (e.g. all 7
-    ``Te_Cd`` charge states are unconverged) and most charge states of
-    several others (e.g. only the ``+4`` charge state of ``Te_i_Td_Te2.83``
-    converged), unlike the complete VASP diagram.
+    ``<defect>.json.gz`` as the VASP test data). All 50 defect entries in
+    this dataset are SCF-converged, so none are skipped (see
+    ``_parse_aims_defects``) and the aims transition level diagram is
+    complete, matching the VASP diagram defect-for-defect.
 
     Args:
         output_dir (Path | str | None):
@@ -1232,9 +1256,10 @@ def generate_CdTe_transition_level_diagrams(output_dir: Path | str | None = None
             ``(vasp_thermo, aims_thermo, skipped_aims_defects)``.
 
     Raises:
-        RuntimeError: See ``_generate_transition_level_diagrams``; here, if
-            the aims ``CdTe/CompetingPhases`` calculations (see
-            ``CdTeCompetingPhasesTest``) haven't been run yet.
+        RuntimeError: See ``_generate_transition_level_diagrams``; here, this
+            shouldn't happen, as the aims ``CdTe/CompetingPhases`` data
+            already exists (real & converged) in this repo -- check
+            ``tests/data/aims/CdTe/CompetingPhases``.
     """
     return _generate_transition_level_diagrams(
         formula="CdTe",
@@ -1243,8 +1268,8 @@ def generate_CdTe_transition_level_diagrams(output_dir: Path | str | None = None
         aims_bulk_dir_name="CdTe_bulk",
         dielectric=9.13,  # CdTe, from CdTeChargeCorrectionTest
         competing_phases_error_hint=(
-            "run tests/data/aims/CdTe/CompetingPhases/run.slurm (editing `AIMS_EXE` first) and add "
-            "the resulting aims.out files, then re-run this function."
+            "this shouldn't happen, as this data already exists in this repo -- check "
+            "tests/data/aims/CdTe/CompetingPhases."
         ),
         output_dir=output_dir,
     )
@@ -1492,10 +1517,7 @@ class CdTeTransitionLevelDiagramTest(unittest.TestCase):
     Generates the CdTe VASP/aims transition level diagrams (via
     ``generate_CdTe_transition_level_diagrams``) and saves them to
     ``tests/data/aims``, for visual cross-code comparison -- not a
-    correctness check, so this always passes (any failure is just warned)
-    regardless of how many aims calculations happen to have converged in the
-    current test data (see the docstring of
-    ``generate_CdTe_transition_level_diagrams`` for the current data gaps).
+    correctness check, so this always passes (any failure is just warned).
     """
 
     def test_generate_CdTe_transition_level_diagrams(self):
