@@ -1,13 +1,8 @@
 # `doped` Development To-Do List
-## Defect Complexes
-- Generation (see https://github.com/SMTG-Bham/doped/issues/91, SK split vacancies additions and `Future_ToDo.md`)
-- Parsing
-
 ## Post-processing / analysis / plotting
 - `aide` labelling of defect species in formation energy plots? See `labellines` package for this (as used in our chempot heatmap plotting)
 - Option for degeneracy-weighted ('reduced') formation energy diagrams, similar to reduced energies in SOD. See Slack discussion and CdTe pyscfermi notebooks.
-- Could also add an optional right-hand-side y-axis for defect concentration (for a chosen anneal temp) to our TLD plotting (e.g. `concentration_T = None`) as done for thesis, noting in docstring that this obvs doesn't account for degeneracy! (Unless combined with the degeneracy-weighted formation energy option)
-- Also see Fig. 6a of the `AiiDA-defects` preprint, want plotting tools like this?
+- Could also add an optional right-hand-side y-axis for defect concentration (for a chosen anneal temp) to formation energy plotting (e.g. `concentration_T = None`) as done for SK thesis, noting in docstring that this obvs doesn't account for degeneracy! (Unless combined with the degeneracy-weighted formation energy option)
 - Charge corrections for polarons; code there, just need to allow inputs of bare calculation outputs (and then can extend to allow polaron input file generation and parsing/plotting). Then update ``ShakeNBreak_Polaron_Workflow`` example with this too.
 - Kumagai GKFO and CC diagram corrections. Implemented in `pydefect` and relatively easy to port?
 
