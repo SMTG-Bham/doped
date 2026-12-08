@@ -991,9 +991,11 @@ def guess_defect_charge_states(
 
     Disfavours large (absolute) charge states, low probability oxidation states
     and greater charge/oxidation state magnitudes than that of the host. The
-    neutral charge state is always included, as well as the fully-ionised
-    charge state (a.k.a. the natural charge state / 'defect oxidation state',
-    i.e. the simple oxidation state difference) for intrinsic defects. If no
+    neutral charge state is always included. For intrinsic defects, the
+    fully-ionised charge state (a.k.a. the natural charge state / 'defect
+    oxidation state', i.e. the simple oxidation state difference) is assigned a
+    100% oxidation state probability, and so is then also included unless its
+    total estimated probability is still below ``probability_threshold``. If no
     charge states have probabilities above ``probability_threshold``, the most
     probable charge state is included, and if the resulting charge state range
     is only {0} (e.g. for elemental systems) or the defect is a homovalent
@@ -1054,10 +1056,10 @@ def guess_defect_charge_states(
         k: v for k, v in possible_charge_states.items() if v["probability"] > 0.1 * probability_threshold
     }
 
-    # checks; ensure fully-ionised included, and...
+    # checks; favour inclusion of fully-ionised state (100% oxi state probability), and...
     ensure_pm1 = False  # ...ensure at least (-1, 0, +1)? (homovalent substitutions, {0} charge ranges)
     if defect.defect_type in (core.DefectType.Substitution, core.DefectType.Interstitial):
-        # if defect element is present in host structure (i.e. intrinsic), ensure fully-ionised included:
+        # if defect element is present in host structure (i.e. intrinsic), use 100% oxi state probability:
         defect_el_oxi_states = [
             site.specie.oxi_state
             for site in defect.structure

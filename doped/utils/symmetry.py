@@ -2520,10 +2520,12 @@ def get_conv_cell_site(defect_entry: DefectEntry) -> PeriodicSite | None:
         sga.get_conventional_to_primitive_transformation_matrix()
     )
 
-    # convert to match defect_entry conventional structure definition
-    assert defect_entry.conventional_structure is not None
+    # convert to match defect_entry conventional structure definition (BCS, if not set)
+    conventional_structure = defect_entry.conventional_structure
+    if conventional_structure is None:
+        conventional_structure = get_BCS_conventional_structure(bulk_prim_structure)[0]
     conv_struct_with_X_like_defect_entry_conv = orient_s2_like_s1(
-        defect_entry.conventional_structure,
+        conventional_structure,
         conv_struct_with_X,
         primitive_cell=False,
         ignored_species=["X"],
