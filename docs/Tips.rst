@@ -89,6 +89,56 @@ See the workflow summary on |DeepWiki|.
     each interstitial site, and pruning based on those results.
 
 
+Charge States
+-------------
+The charge state ranges generated for each defect by |DefectsGenerator| are `guesses`, estimated from the
+probabilities of the corresponding oxidation states of the defect element (their prevalence in the ICSD),
+the magnitude of the charge state and the maximum oxidation state magnitude in the host (i.e. how 'charged'
+the host is) -- see :func:`~doped.generation.guess_defect_charge_states`. This approach aims to balance
+efficiency (avoiding unnecessary calculations) and completeness (not missing stable charge states), but it
+relies on the automatically-determined oxidation states of the host, and no simple algorithm can predict
+exactly which charge states will or won't be stable in a given system. As always, please consider whether
+the generated charge states are reasonable for the defects in `your` system!
+
+The default charge state ranges are most likely to be incomplete for systems with mixed ionic-covalent
+bonding, low-symmetry structures, mixed valence and/or amphoteric species, where defects often adopt charge
+states which would not be expected from simple oxidation state considerations. For example, fluorine
+interstitials have been found to be stable in the +1 charge state (F\ :sub:`i`\ :sup:`+1`) in
+`Sb₂O₅ <https://doi.org/10.1021/acs.chemmater.3c03257>`__ (and BaBi₂O₆; see references therein) and Se,
+the vacancies in `Sb₂Se₃ <https://doi.org/10.1103/PhysRevB.108.134102>`__ are four-electron negative-U
+centres, and the zinc vacancy in `ZnO <https://doi.org/10.1103/PhysRevB.95.094105>`__ can trap holes on
+its neighbouring oxygen ions (as small polarons), making this acceptor stable in charge states up to +2. In
+such cases, it is better to test more charge states than strictly necessary, to be thorough. It is often
+useful to extend to even / closed-shell electron counts, given that they are often more stable than
+open-shell states. Charge states can be added or removed with the ``add_charge_states()`` and
+``remove_charge_states()`` methods of |DefectsGenerator| (see the :doc:`generation tutorial <generation_tutorial>`),
+and the guessed ranges can be widened or narrowed with the ``probability_threshold`` option (default = 0.0075;
+lower values give more charge states), e.g.
+``DefectsGenerator(structure, charge_state_gen_kwargs={"probability_threshold": 0.001})`` -- though some
+states (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in the -1 oxidation state in the
+ICSD) are not generated for any threshold, and so must be added manually. The values used to estimate the
+charge state probabilities for each defect are stored in ``DefectEntry.charge_state_guessing_log``.
+
+.. tip::
+
+    The results of your initial set of defect calculations are often the best guide here. For instance, if
+    the antisites and interstitials in your system turn out to be amphoteric (i.e. stable in both positive
+    and negative charge states; as in `Sb₂Se₃ <https://doi.org/10.1016/j.joule.2024.05.004>`__), this
+    suggests that the vacancies / interstitials / defect complexes may be too, and so their charge state
+    ranges should be extended and re-checked.
+
+.. tip::
+
+    Cation-on-anion and anion-on-cation antisites are often energetically unfavourable in strongly ionic
+    compounds (where the antisite is surrounded by like-charged ions), and so may not need to be calculated
+    at all, or only for a reduced range of charge states, depending on the focus of your simulations. Their
+    (typically wide) default charge state ranges can be trimmed with ``remove_charge_states()``, or by
+    increasing ``probability_threshold`` -- though note that this also reduces the charge state ranges of
+    the other defects, so check the resulting ranges. If unsure, a few quick test calculations
+    (e.g. Γ-point-only relaxations of the neutral and fully-ionised states) are often useful to show whether
+    they are likely to be relevant.
+
+
 Performance Bottlenecks
 -----------------------
 
@@ -164,6 +214,33 @@ underlying calculation and/or extreme forces.
       calculation output files to see if this requires fixing. Often this may require changing a
       specific :code:`INCAR` setting, and using the updated setting(s) for any other relaxations that
       are also struggling to converge.
+
+.. note::
+
+    In rare cases, Γ-point-only (``vasp_gam``) pre-relaxations can fail for materials with extremely
+    disperse bands and small band gaps, where the low `k`-point sampling can induce a phase transition in
+    the bulk structure. In these cases, using a special `k`-point (rather than Γ) is advised for the
+    pre-relaxations. The `k`-point of the supercell corresponding to a given `k`-point of the primitive cell
+    can be obtained using the ``find_K_from_k`` function from
+    `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with the ``supercell_matrix`` from
+    |DefectsGenerator| (which is defined relative to ``DefectsGenerator.primitive_structure``, so the
+    primitive cell `k`-point should be given in the reciprocal basis of this cell):
+
+    .. code-block:: python
+
+        from easyunfold.unfold import find_K_from_k
+        from pymatgen.io.vasp.inputs import Kpoints
+
+        # primitive cell k-point (here [0.5, 0.5, 0.5]) -> supercell k-point (K), with k = K + G:
+        K, G = find_K_from_k([0.5, 0.5, 0.5], defect_gen.supercell_matrix)
+        kpoints = Kpoints(  # single (special) k-point
+            num_kpts=1, style=Kpoints.supported_modes.Reciprocal, kpts=[tuple(K)], kpts_weights=[1]
+        )
+        defects_set = DefectsSet(defect_gen, user_kpoints_settings=kpoints)
+
+    Note that the ``vasp_gam`` input sets in ``doped`` are always Γ-only (``user_kpoints_settings`` is
+    applied to the ``vasp_std``/``vasp_ncl`` sets), so here the ``vasp_std`` inputs (and executable, as a
+    non-Γ `k`-point is used) should be used for the pre-relaxations.
 
 ``ShakeNBreak``
 -------------------
