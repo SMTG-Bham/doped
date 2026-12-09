@@ -1619,7 +1619,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             7.661,
             atol=3e-3,
         )  # uncorrected energy
-        assert np.isclose(parsed_v_cd_m2_fake_aniso.get_ediff(), 10.379714081555262, atol=1e-3)
+        assert np.isclose(parsed_v_cd_m2_fake_aniso.get_ediff(), 10.382003609715241, atol=1e-3)
+        # (+2.1 meV with pymatgen-analysis-defects>=2026.10.14, where the FNV isolated-energy integral
+        # now starts from g=0 rather than g=1e-4 (previously truncated))
 
         # test no warnings when skip_corrections is True
         with warnings.catch_warnings(record=True) as w:

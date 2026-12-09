@@ -85,11 +85,10 @@ class DefectDictSetTest(unittest.TestCase):
         self.sqs_agsbte2 = Structure.from_file(f"{data_dir}/AgSbTe2_SQS_POSCAR")
 
         self.neutral_def_incar_min = {
-            "ICORELEVEL": "0  # Needed if using the Kumagai-Oba (eFNV) anisotropic charge "
-            "correction scheme".lower(),
+            "ICORELEVEL": 0,  # now set to int without comment in pymatgen>=2026.3.9
             "ISIF": 2,  # Fixed supercell for defects
             "ISPIN": 2,  # Spin polarisation likely for defects
-            "ISYM": "0  # Symmetry breaking extremely likely for defects".lower(),
+            "ISYM": 0,  # now set to int without comment in pymatgen>=2026.3.9
             "LVHAR": True,
             "ISMEAR": 0,
         }
@@ -370,8 +369,7 @@ class DefectDictSetTest(unittest.TestCase):
             "KPOINTS are Γ-only (i.e. only one kpoint), so KPAR is being set to 1" in str(warning.message)
             for warning in w
         )
-        assert "1  # only one k-point" in dds.incar["KPAR"]  # pmg makes it lowercase and can change
-        # gamma symbol
+        assert dds.incar["KPAR"] == 1  # converted to int without comment in pymatgen>=2026.3.9
 
         self.kpts_nelect_nupdown_check(dds, 1, 18, 0)  # reciprocal_density = 1/Å⁻³ for prim CdTe
         self._write_and_check_dds_files(dds)
@@ -504,8 +502,8 @@ class DefectDictSetTest(unittest.TestCase):
             print("Testing comment strings")
             for comment_string in [
                 "# MAY WANT TO CHANGE NCORE, KPAR, AEXX, ENCUT",
-                "needed if using the kumagai-oba",
-                "symmetry breaking extremely likely",
+                # "needed if using the kumagai-oba",  # set to int by pymatgen>=2026.3.9
+                # "symmetry breaking extremely likely",  # set to int by pymatgen>=2026.3.9
             ]:
                 assert any(comment_string in line for line in incar_lines)
 

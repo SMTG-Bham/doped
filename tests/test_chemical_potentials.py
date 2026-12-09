@@ -226,10 +226,11 @@ class CompetingPhasesTestCase(unittest.TestCase):
                 cp.convergence_setup(potcar_spec=True)  # test methods
                 cp.vasp_std_setup(potcar_spec=True)  # test methods
             _print_warning_info(w)  # for debugging
+            # +1 vs MP DB v2025.09.25: new Fe2P Imm2 ground state (mp-1189340), 0.5 meV/atom below P-62m
             if cp_settings.get("full_phase_diagram"):
-                assert len(cp.entries) == 172
+                assert len(cp.entries) == 173
             else:
-                assert len(cp.entries) == 68
+                assert len(cp.entries) == 69
             self.check_O2_entry(cp)
 
     # def test_unknown_host(self):
@@ -1374,7 +1375,9 @@ class TestChemicalPotentialGrid(unittest.TestCase):
         Test ``ChemicalPotentialGrid`` generation and plotting for a complex
         quinary system (Na2FePO4F).
         """
-        grid_df = self.na2fepo4f_grid.get_grid(2e5, cartesian=True)
+        # 2e5 points peaks at ~10.5 GB with current MP data, which kills the 16 GB ubuntu CI runners; 5e4
+        # peaks at ~4.8 GB (memory overhead of Cartesian grid generation reduced in doped v4)
+        grid_df = self.na2fepo4f_grid.get_grid(5e4, cartesian=True)
         return _plot_Na2FePO4F_chempot_grid(grid_df)
 
 
