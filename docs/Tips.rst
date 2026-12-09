@@ -241,20 +241,22 @@ when parsing the intrinsic defects, the -3 charge antimony vacancy (``v_Sb-3``) 
 
 .. code-block::
 
-        Estimated error in the Kumagai (eFNV) charge correction for defect v_Sb_-3 is 0.067 eV (i.e. which 
-        is greater than the ``error_tolerance``: 0.050 eV). You may want to check the accuracy of the 
+        Estimated error in the Kumagai (eFNV) charge correction for defect v_Sb_-3 is 0.069 eV (i.e. which 
+        is greater than the ``error_tolerance``: 0.025 eV). You may want to check the accuracy of the 
         correction by plotting the site potential differences (using 
         ``defect_entry.get_kumagai_correction()`` with ``plot=True``). Large errors are often due to 
         unstable or shallow defect charge states (which can't be accurately modelled with the supercell 
-        approach). If this error is not acceptable, you may need to use a larger supercell for more 
-        accurate energies.
+        approach). Note that this estimated error is a lower bound, from the sampling noise in the
+        potential alignment. If this error is not acceptable, you may need to use a larger supercell for
+        more accurate energies.
 
 .. note::
 
-    Charge correction errors are estimated by computing the standard error of the mean of the electrostatic
-    potential difference between the bulk and defect supercells, in the sampling region (far from the
-    defect site), and multiplying by the defect charge. This gives a lower bound estimate of the true
-    error in the charge correction for a given supercell.
+    Charge correction errors are estimated from the sampling noise in the potential alignment; the standard
+    error of the mean of the electrostatic potential difference between the bulk and defect supercells, in
+    the sampling region (far from the defect site), multiplied by the defect charge. This gives a lower
+    bound on the error in the charge correction for a given supercell, which is itself a lower bound on the
+    remnant finite-size error.
 
 Following the advice in the warning, we use the |DefectEntry|
 :meth:`~doped.core.DefectEntry.get_kumagai_correction()` method with ``plot=True`` to plot the site 
@@ -871,9 +873,10 @@ In the typical defect calculation workflow with ``doped`` (exemplified in the tu
   Additionally, for each defect folder generated, the corresponding |DefectEntry| object is written to a
   ``{DefectEntry.name}_DefectEntry.json.gz`` file in that folder by default, so that all information on the
   generated defect structure, charge state etc. is preserved alongside the calculation inputs.
-    - With ``relax_set_json = True``, the corresponding :class:`~doped.io.vasp.inputs.DefectRelaxSet` object
-      is also written to a ``{DefectEntry.name}_DefectRelaxSet.json.gz`` file in each defect folder,
-      preserving the full ``VASP`` input settings used.
+
+  - With ``relax_set_json = True``, the corresponding :class:`~doped.io.vasp.inputs.DefectRelaxSet` object
+    is also written to a ``{DefectEntry.name}_DefectRelaxSet.json.gz`` file in each defect folder,
+    preserving the full ``VASP`` input settings used.
 - The parsed defect entries dict (:attr:`~doped.parsing.DefectsParser.defect_dict`) when defect
   calculations are parsed with |DefectsParser| -- written to ``output_path``. The 
   JSON filename can be set with e.g. ``DefectsParser(json_filename="custom_name.json")``, but the default 

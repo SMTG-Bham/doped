@@ -265,6 +265,11 @@ class SerializedBackendTestCase(unittest.TestCase):
         assert np.isclose(entry.get_ediff(), reference_entry.get_ediff(), atol=1e-6)
         assert entry.degeneracy_factors["spin degeneracy"] == 1
 
+        # the calculator is passed on to ``DefectThermodynamics`` (for bulk DOS parsing) and serialised:
+        thermo = dp.get_defect_thermodynamics()
+        assert thermo.calculator == "serialized"
+        assert type(thermo).from_dict(thermo.as_dict()).calculator == "serialized"
+
 
 class DeprecationShimsTestCase(unittest.TestCase):
     def test_doped_vasp_shim(self):
@@ -313,7 +318,7 @@ class DeprecationShimsTestCase(unittest.TestCase):
 
         for name, module in [
             ("get_vasprun", doped.io.vasp.outputs),
-            ("get_defect_type_and_composition_diff", doped.utils.mappings),
+            ("get_site_mappings", doped.utils.mappings),
         ]:
             with pytest.warns(DeprecationWarning, match=f"{name} has moved to {module.__name__}"):
                 assert getattr(doped.utils.parsing, name) is getattr(module, name)

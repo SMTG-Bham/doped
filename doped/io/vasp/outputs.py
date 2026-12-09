@@ -598,12 +598,12 @@ def _prefix_matchable_incar_values(tag: str) -> tuple[str, ...]:
 def _resolve_incar_str_value(tag: str, val: str | float) -> str:
     """
     Normalise an ``INCAR`` value to a lowercase string, dropping any trailing
-    ``INCAR`` comment (``VASP`` writes these into the ``vasprun.xml`` value,
-    e.g. ``"Accurate  !
+    ``INCAR`` comment and expanding ``VASP`` leading-character abbreviations
+    (e.g. ``PREC = A`` -> ``"accurate"``) where the allowed values for ``tag``
+    make this unambiguous.
 
-    precision level"``) and expanding ``VASP``
-    leading-character abbreviations (e.g. ``PREC = A`` -> ``"accurate"``) where
-    the allowed values for ``tag`` make this unambiguous.
+    ``VASP`` writes trailing ``INCAR`` comments into the ``vasprun.xml`` value;
+    e.g. ``"Accurate  ! precision level"``.
     """
     val_str = next(iter(str(val).split()), "").lower()  # first token; drops any ``INCAR`` comment
     allowed_values = _prefix_matchable_incar_values(tag) if val_str else ()  # "" prefixes everything
@@ -1050,6 +1050,7 @@ def get_potentials_from_input(
     dir_type: str = "",
     entry_energy: float | None = None,
     run_metadata: dict | None = None,
+    transformation: dict | None = None,
 ):
     """
     Get planar-averaged (``potential_type="planar"``) or atomic-site
@@ -1086,6 +1087,13 @@ def get_potentials_from_input(
         run_metadata (dict):
             ``DefectEntry.calculation_metadata["run_metadata"]``, for the
             ``OUTCAR`` energy cross-check.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages of a ``LOCPOT`` (path or object)
+            along the lattice vectors of a re-oriented supercell (see
+            ``orient_defect_supercell_like_bulk``). Already-parsed potentials
+            are returned as-is. Default is ``None`` (no transformation).
 
     Returns:
         The planar-averaged potentials (``Locpot`` object or dict) or
@@ -1094,11 +1102,11 @@ def get_potentials_from_input(
     total_energy = _total_energies_for_potential_check(entry_energy, run_metadata, dir_type)
 
     if isinstance(potentials_input, PathLike):
-        if potential_type == "planar":
-            return get_locpot(potentials_input)
-        return get_core_potentials_from_outcar(  # otherwise OUTCAR
-            potentials_input, dir_type=dir_type, total_energy=total_energy
-        )
+        if potential_type != "planar":  # OUTCAR
+            return get_core_potentials_from_outcar(
+                potentials_input, dir_type=dir_type, total_energy=total_energy
+            )
+        potentials_input = get_locpot(potentials_input)
 
     if isinstance(potentials_input, Outcar):
         return _get_core_potentials_from_outcar_obj(
@@ -1111,6 +1119,9 @@ def get_potentials_from_input(
             f"`{obj_type.lower()}` input must be either a path to a {obj_type} file or a pymatgen "
             f"{obj_type[0] + obj_type[1:].lower()} object, but got {type(potentials_input)} instead."
         )
+
+    if transformation and isinstance(potentials_input, Locpot):
+        return _io_utils.get_transformed_planar_averages(potentials_input.data["total"], **transformation)
 
     return potentials_input
 
@@ -1201,7 +1212,7 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
 
 
 def get_planar_averaged_potentials(
-    path: PathLike, dir_type: str = "bulk", quiet: bool = False
+    path: PathLike, dir_type: str = "bulk", quiet: bool = False, transformation: dict | None = None
 ) -> dict[str, np.ndarray]:
     """
     Get the planar-averaged electrostatic potentials along each lattice vector
@@ -1220,6 +1231,12 @@ def get_planar_averaged_potentials(
         quiet (bool):
             Whether to skip the multiple-files warning if several matching
             files are found. Default is ``False``.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages along the lattice vectors of a
+            re-oriented supercell (see ``orient_defect_supercell_like_bulk``).
+            Default is ``None`` (no transformation).
 
     Returns:
         dict[str, np.ndarray]:
@@ -1230,6 +1247,8 @@ def get_planar_averaged_potentials(
     if multiple and not quiet:
         _multiple_files_warning("LOCPOT", path, locpot_path, dir_type=dir_type)
     locpot = get_locpot(locpot_path)
+    if transformation:
+        return _io_utils.get_transformed_planar_averages(locpot.data["total"], **transformation)
     return {str(k): locpot.get_average_along_axis(k) for k in [0, 1, 2]}
 
 

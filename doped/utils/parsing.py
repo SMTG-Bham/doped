@@ -2,8 +2,9 @@
 Deprecated module; ``doped.utils.parsing`` has been dissolved.
 
 Its contents now live in: ``doped.io.vasp.outputs`` (VASP calculation output
-parsing), ``doped.utils.mappings`` (defect identification & site-mapping
-utilities), ``doped.core`` (``DefectEntry`` structure accessors) and
+parsing), ``doped.io.utils`` (calculator-agnostic output helpers),
+``doped.utils.mappings`` (defect identification & site-mapping utilities),
+``doped.core`` (``DefectEntry`` structure accessors) and
 ``doped.utils.symmetry`` (electron-count / spin degeneracy helpers). This
 shim forwards the old public names with deprecation warnings (private
 helpers are not aliased), and will be removed in a future release.
@@ -40,8 +41,10 @@ _MOVED = {
     ),
     **dict.fromkeys(
         (
-            "get_defect_type_and_composition_diff",
-            "get_defect_type_and_site_indices",
+            "get_composition_diff",
+            "guess_defect_type_from_composition_diff",
+            "get_defect_site_indices",
+            "get_point_defect_types_and_site_indices",
             "get_coords_and_idx_of_species",
             "get_matching_site",
             "get_half_max_face_distance",
@@ -53,6 +56,7 @@ _MOVED = {
         ),
         "doped.utils.mappings",
     ),
+    "get_transformed_planar_averages": "doped.io.utils",
 }
 
 

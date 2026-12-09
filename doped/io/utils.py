@@ -16,7 +16,9 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+from numpy.typing import ArrayLike
 from pymatgen.util.typing import PathLike
 
 
@@ -230,6 +232,64 @@ def _find_calc_outputs(
         else str(subfolder)
     )
     return calc_files_df, candidate_folders, resolved_subfolder
+
+
+def get_transformed_planar_averages(
+    data: np.ndarray, matrix: ArrayLike, translation: ArrayLike, lengths: Iterable[int]
+) -> dict[str, np.ndarray]:
+    """
+    Get the planar averages of volumetric (grid) ``data`` along each lattice
+    vector of a transformed (re-oriented) cell definition.
+
+    The transformation is that for which the fractional coordinates in the new
+    cell are ``frac_coords @ matrix + translation`` (as returned by
+    ``orient_defect_supercell_like_bulk``). The planar average along axis ``i``
+    of the new cell is a periodic 1D function, whose Fourier component of
+    frequency ``h`` (an integer; the number of oscillations along that axis) is
+    the Fourier coefficient of ``data`` at the reciprocal grid point
+    ``h * matrix[:, i]``, with a phase factor from ``translation``. The planar
+    averages are thus computed here from the FFT of ``data`` along these lines
+    of reciprocal grid points, which is exact (band-limited interpolation) for
+    any such transformation, including those where the new lattice vectors are
+    not just permutations of the original ones (e.g. 120° rotations in
+    hexagonal cells), or where the translation is not commensurate with the
+    grid.
+
+    Args:
+        data (np.ndarray):
+            Volumetric data on the (3D) grid of the original cell (e.g.
+            ``Locpot.data["total"]`` with VASP).
+        matrix (ArrayLike):
+            Integer (3x3) transformation matrix.
+        translation (ArrayLike):
+            Fractional translation vector (in the new cell).
+        lengths (Iterable[int]):
+            Number of grid points for the planar average along each axis of
+            the new cell.
+
+    Returns:
+        dict[str, np.ndarray]:
+            Planar averages along each axis of the new cell, in the format of
+            the ``bulk_planar_averaged_potentials`` /
+            ``defect_planar_averaged_potentials`` entries in
+            ``DefectEntry.calculation_metadata`` (keys ``"0"``, ``"1"``,
+            ``"2"``).
+    """
+    coefficients = np.fft.fftn(data) / data.size
+    shape, matrix, translation = np.array(data.shape), np.rint(matrix).astype(int), np.asarray(translation)
+    planar_averages = {}
+    for i, length in enumerate(lengths):
+        h_max = min(shape[j] // (2 * abs(matrix[j, i])) for j in range(3) if matrix[j, i])  # band limit
+        h = np.arange(-h_max, h_max + 1)  # frequencies of the planar average along this axis
+        grid_idxs = h[:, None] * matrix[:, i][None, :]  # (H, 3); line in reciprocal grid of original cell
+        # terms at the Nyquist frequency are split equally between the +/- indices:
+        weights = np.where((2 * np.abs(grid_idxs) == shape).any(axis=1), 0.5, 1.0)
+        phases = np.exp(-2j * np.pi * h * translation[i])
+        line = weights * phases * coefficients[tuple((grid_idxs % shape).T)]
+        frac_grid = np.arange(length) / length
+        planar_averages[str(i)] = (line * np.exp(2j * np.pi * frac_grid[:, None] * h)).sum(axis=1).real
+
+    return planar_averages
 
 
 def _multiple_files_warning(file_type, directory, chosen_filepath, action, dir_type="bulk"):

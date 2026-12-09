@@ -215,10 +215,9 @@ class DefectsSetBase(MSONable, ABC):
         dictionary of |DefectEntry| objects.
 
         Also returns the name of the JSON file and object to serialise when
-        writing the calculation inputs to files. This is the
-        |DefectsGenerator| object if ``defect_entries`` is a
-        |DefectsGenerator| object, otherwise the dictionary of |DefectEntry|
-        objects.
+        writing the calculation inputs to files. This is the |DefectsGenerator|
+        object if ``defect_entries`` is a |DefectsGenerator| object, otherwise
+        the dictionary of |DefectEntry| objects.
 
         Args:
             defect_entries (|DefectsGenerator|, dict/list of |DefectEntry|\s, or |DefectEntry|):

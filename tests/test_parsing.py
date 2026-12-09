@@ -6,10 +6,13 @@ Tests for the ``doped.parsing`` module, which also implicitly tests most of the
 import gzip
 import os
 import shutil
+import tempfile
 import unittest
 import warnings
+from copy import deepcopy
 from functools import partial
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 import matplotlib as mpl
 import numpy as np
@@ -17,7 +20,8 @@ import pytest
 from monty.serialization import dumpfn, loadfn
 from pymatgen.analysis.defects.core import DefectType
 from pymatgen.electronic_structure.dos import FermiDos
-from pymatgen.io.vasp.inputs import Kpoints
+from pymatgen.io.vasp.inputs import Kpoints, Poscar
+from pymatgen.io.vasp.outputs import Locpot
 from test_utils import (
     EXAMPLE_DIR,
     _print_warning_info,
@@ -33,6 +37,7 @@ from test_utils import (
 
 from doped.generation import DefectsGenerator, get_defect_name_from_entry
 from doped.io.outputs import CalculationOutputs
+from doped.io.utils import get_transformed_planar_averages
 from doped.io.vasp.outputs import (
     calculation_outputs_from_vasprun,
     compare_incar_tags,
@@ -53,12 +58,14 @@ from doped.parsing import (
     guess_defect_position,
     parse_symmetry_and_degeneracy_metadata,
 )
-from doped.utils.efficiency import Structure
+from doped.utils.efficiency import Composition, Structure
 from doped.utils.eigenvalues import _as_calculation_outputs, get_eigenvalue_analysis
 from doped.utils.mappings import (
     _create_unrelaxed_defect_structure,
-    get_defect_type_and_composition_diff,
-    get_defect_type_and_site_indices,
+    _get_site_mapping_from_coords_and_indices,
+    get_composition_diff,
+    get_defect_site_indices,
+    guess_defect_type_from_composition_diff,
 )
 from doped.utils.symmetry import (
     _num_electrons_from_charge_state,
@@ -435,7 +442,7 @@ class DefectsParsingTestCase(unittest.TestCase):
         if test_attributes:
             assert CdTe_dp.output_path == self.CdTe_EXAMPLE_DIR
             assert CdTe_dp.dielectric == 9.13
-            assert CdTe_dp.error_tolerance == 0.05
+            assert CdTe_dp.error_tolerance == 0.025
             assert CdTe_dp.bulk_path == self.CdTe_BULK_DATA_DIR  # automatically determined
             assert CdTe_dp.subfolder == "vasp_ncl"  # automatically determined
             assert CdTe_dp.bulk_band_gap_outputs is None
@@ -655,7 +662,7 @@ class DefectsParsingTestCase(unittest.TestCase):
                 for i in [
                     "Estimated error in the Kumagai (eFNV) charge correction for certain defects",
                     "greater than the `error_tolerance` (= 0.010 eV):",
-                    "Int_Te_3_2: 0.012 eV",
+                    "Int_Te_3_2: 0.016 eV",
                     "You may want to check the accuracy",
                 ]
             )
@@ -741,8 +748,8 @@ class DefectsParsingTestCase(unittest.TestCase):
                 i in str(warn.message)
                 for i in [
                     "Estimated error in the Kumagai (eFNV) charge correction for certain defects",
-                    "greater than the `error_tolerance` (= 0.050 eV):",
-                    "Int_Te_3_2: 0.157 eV",
+                    "greater than the `error_tolerance` (= 0.025 eV):",
+                    "Int_Te_3_2: 0.205 eV",
                     "You may want to check the accuracy",
                 ]
             )
@@ -806,10 +813,10 @@ class DefectsParsingTestCase(unittest.TestCase):
             "charge correction for certain defects is greater than the `error_tolerance` (= 1.00e-03 eV):",
             "v_Cd_-2: 1.08e-02 eV",
             # "v_Cd_-1: 8.46e-03 eV",  # now not printed because not stable charge states
-            "Int_Te_3_1: 3.10e-03 eV",
-            "Te_Cd_+1: 2.02e-03 eV",
+            "Int_Te_3_1: 4.16e-03 eV",
+            "Te_Cd_+1: 4.24e-03 eV",
             # "Int_Te_3_Unperturbed_1: 4.91e-03 eV",  # now not printed because not stable charge states
-            "Int_Te_3_2: 1.24e-02 eV",
+            "Int_Te_3_2: 1.64e-02 eV",
             "You may want to check the accuracy of the corrections by",
             "(using `defect_entry.get_freysoldt_correction()` with `plot=True`)",
             "(using `defect_entry.get_kumagai_correction()` with `plot=True`)",
@@ -901,9 +908,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         ytos_example_dir_path = os.path.abspath(self.YTOS_EXAMPLE_DIR)  # remove "tests/../" from path
         assert (
             f"No defect calculations in `output_path` '{ytos_example_dir_path}' were successfully parsed, "
-            f"using `bulk_path`: {ytos_example_dir_path}/Bulk and `subfolder`: 'vasp_gam'. Please check "
-            f"the correct defect/bulk paths and subfolder are being set, and that the folder structure is "
-            f"as expected (see `DefectsParser` docstring)." in str(exc.value)
+            f"using `bulk_path`: {os.path.join(ytos_example_dir_path, 'Bulk')} and `subfolder`: "
+            f"'vasp_gam'. Please check the correct defect/bulk paths and subfolder are being set, and "
+            f"that the folder structure is as expected (see `DefectsParser` docstring)." in str(exc.value)
         )
 
     @custom_mpl_image_compare(filename="O_Se_example_defects_plot.png")
@@ -943,7 +950,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             bulk_path=f"{self.Sb2Se3_DATA_DIR}/bulk",
             dielectric=self.Sb2Se3_dielectric,
         )
-        assert not w  # no warnings
+        assert len(w) == 1  # only the charge correction error warning (29 meV, above 25 meV tolerance), as
+        # O_Se_-2 is the only parsed charge state here (so taken to be stable in the gap):
+        assert "O_Se_Cs_Sb2.65_-2: 0.029 eV" in str(w[0].message)
         check_DefectsParser(Sb2Se3_O_dp)
         Sb2Se3_O_thermo = Sb2Se3_O_dp.get_defect_thermodynamics()
         assert np.isclose(Sb2Se3_O_thermo.get_formation_energy("O_Se_Cs_Sb2.65_-2"), -1.81760, atol=1e-3)
@@ -1013,14 +1022,14 @@ class DefectsParsingTestCase(unittest.TestCase):
         with warnings.catch_warnings(record=True) as w:
             correction, fig = v_Sb_minus_3_ent.get_kumagai_correction(plot=True)
         assert any(
-            "Estimated error in the Kumagai (eFNV) charge correction for defect v_Sb_-3 is 0.067 eV (i.e. "
-            "which is greater than the `error_tolerance`: 0.050 eV)." in str(warn.message)
+            "Estimated error in the Kumagai (eFNV) charge correction for defect v_Sb_-3 is 0.069 eV (i.e. "
+            "which is greater than the `error_tolerance`: 0.025 eV)." in str(warn.message)
             for warn in w
         )
         assert np.isclose(correction.correction_energy, 1.0785, atol=1e-3)
         assert np.isclose(
             v_Sb_minus_3_ent.corrections_metadata.get("kumagai_charge_correction_error", 0),
-            0.067,
+            0.069,
             atol=1e-3,
         )
 
@@ -1337,10 +1346,12 @@ class DefectsParsingTestCase(unittest.TestCase):
         defect and bulk supercells.
         """
         dp, w = _create_dp_and_capture_warnings(self.ZnS_DATA_DIR, dielectric=8.9)
-        assert len(w) == 2
+        assert len(w) == 3
         assert all(
             any(i in str(warning.message) for warning in w)
             for i in [
+                "Estimated error in the Kumagai (eFNV) charge correction for certain defects",
+                "inter_26_Al_3: 0.033 eV",  # above the default 25 meV tolerance
                 "There are mismatching INCAR tags",
                 ":\n[('NKRED', 1, 2)]\nIn",
                 "Defects vac_1_Zn_0 have been detected to have dimer bonds",
@@ -1564,10 +1575,10 @@ class DefectsParsingTestCase(unittest.TestCase):
                     "energy), used for" in str(warn.message)
                     for warn in w
                 )
-            # no charge correction warning by default, as charge correction error is only 6.36 meV here:
+            # no charge correction warning by default, as charge correction error is only 6.72 meV here:
             assert any("Estimated error" in str(warn.message) for warn in w) == correction_warning
             assert (
-                any("sub_1_O_on_Se_1: 6.36e-03 eV" in str(warn.message) for warn in w)
+                any("sub_1_O_on_Se_1: 6.72e-03 eV" in str(warn.message) for warn in w)
                 == correction_warning
             )
             assert len(dp.defect_dict) == 2
@@ -1593,7 +1604,7 @@ class DefectsParsingTestCase(unittest.TestCase):
         )
         assert np.isclose(
             dp.defect_dict["sub_1_O_on_Se_1"].corrections_metadata["kumagai_charge_correction_error"],
-            0.00636,
+            0.00672,
             atol=1e-4,
         )
 
@@ -1691,9 +1702,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         ).defect_entry
         assert ytos_F_O_1.charge_state == ytos_F_O_1_explicit.charge_state == 1
         assert ytos_F_O_1.get_ediff() == ytos_F_O_1_explicit.get_ediff()
-        assert np.isclose(ytos_F_O_1.get_ediff(), 0.04176070572680146, atol=1e-3)  # corrected energy
+        assert np.isclose(ytos_F_O_1.get_ediff(), 0.03898741707598674, atol=1e-3)  # corrected energy
         correction_dict = {
-            "kumagai_charge_correction": 0.12699488572686776,
+            "kumagai_charge_correction": 0.12422159707606019,
         }
         for correction_name, correction_energy in correction_dict.items():
             assert np.isclose(ytos_F_O_1.corrections[correction_name], correction_energy, atol=1e-3)
@@ -1714,28 +1725,30 @@ class DefectsParsingTestCase(unittest.TestCase):
         Note that we have manually edited the LOCPOTs in the examples
         folders to reduce space, using the following code:
 
-        from pymatgen.io.vasp.outputs import Locpot
-        import numpy as np
+        .. code-block:: python
 
-        filename = "..."
-        locpot = Locpot.from_file(filename)
-        locpot.is_spin_polarized = False
+            from pymatgen.io.vasp.outputs import Locpot
+            import numpy as np
 
-        def blockwise_average_ND(a, factors):
-           # from https://stackoverflow.com/questions/37532184/
-           # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
-            # `a` is the N-dim input array
-            # `factors` is the blocksize on which averaging is to be performed
+            filename = "..."
+            locpot = Locpot.from_file(filename)
+            locpot.is_spin_polarized = False
 
-            factors = np.asanyarray(factors)
-            sh = np.column_stack([a.shape//factors, factors]).ravel()
-            b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
+            def blockwise_average_ND(a, factors):
+                # from https://stackoverflow.com/questions/37532184/
+                # downsize-3d-matrix-by-averaging-in-numpy-or-alike/73078468#73078468
+                # `a` is the N-dim input array
+                # `factors` is the blocksize on which averaging is to be performed
 
-            return b
+                factors = np.asanyarray(factors)
+                sh = np.column_stack([a.shape//factors, factors]).ravel()
+                b = a.reshape(sh).mean(tuple(range(1, 2*a.ndim, 2)))
 
-        locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
-        locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
-        locpot.write_file(filename)
+                return b
+
+            locpot.data["total"] = blockwise_average_ND(locpot.data["total"], [2, 2, 2])
+            locpot.dim = [locpot.dim[0] // 2, locpot.dim[1] // 2, locpot.dim[2] // 2]
+            locpot.write_file(filename)
         """
         defect_path = f"{self.CdTe_EXAMPLE_DIR}/v_Cd_-2/vasp_ncl"
         fake_aniso_dielectric = [1, 2, 3]
@@ -1805,15 +1818,16 @@ class DefectsParsingTestCase(unittest.TestCase):
             )
             assert (
                 f"Estimated error in the Kumagai (eFNV) charge correction for defect "
-                f"{parsed_int_Te_2_fake_aniso.name} is 0.157 eV (i.e. which is greater than the "
-                f"`error_tolerance`: 0.050 eV). You may want to check the accuracy of the correction "
+                f"{parsed_int_Te_2_fake_aniso.name} is 0.205 eV (i.e. which is greater than the "
+                f"`error_tolerance`: 0.025 eV). You may want to check the accuracy of the correction "
                 f"by plotting the site potential differences (using "
                 f"`defect_entry.get_kumagai_correction()` with `plot=True`). Large errors are often due "
                 f"to unstable or shallow defect charge states (which can't be accurately modelled with "
                 f"the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies." in str(w[1].message)
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies." in str(w[1].message)
             )
 
         assert np.isclose(
@@ -1846,14 +1860,17 @@ class DefectsParsingTestCase(unittest.TestCase):
                 fake_aniso_dielectric,
                 w,
                 1,
-                "-> Charge corrections will not be applied for this defect.",
+                "-> Only the point charge term of the charge correction will be applied for this defect.",
             )
         assert np.isclose(
             parsed_int_Te_2_fake_aniso.get_ediff() - sum(parsed_int_Te_2_fake_aniso.corrections.values()),
             -7.105,
             atol=3e-3,
         )  # uncorrected energy
-        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -7.105, atol=1e-3)
+        # with the point charge term of the correction only:
+        assert np.isclose(parsed_int_Te_2_fake_aniso.get_ediff(), -3.963, atol=1e-3)
+        metadata = parsed_int_Te_2_fake_aniso.corrections_metadata["kumagai_charge_correction"]
+        assert metadata["point_charge_only"]
 
         # test FNV fallback (with no warning about the OUTCAR, as for an isotropic dielectric) when no core
         # level info in OUTCAR (ICORELEVEL != 0), but LOCPOT files present, with anisotropic dielectric:
@@ -1905,16 +1922,17 @@ class DefectsParsingTestCase(unittest.TestCase):
             assert all(issubclass(warning.category, UserWarning) for warning in w)
             assert (
                 "`LOCPOT` or `OUTCAR` files are missing from the defect or bulk folder. These are needed "
-                "to perform the finite-size charge corrections. Charge corrections will not be applied "
-                "for this defect." in str(w[0].message)
+                "to compute the potential alignment term of the finite-size charge corrections, so only "
+                "the point charge term will be applied for this defect" in str(w[0].message)
             )
 
         assert parsed_v_cd_m2.charge_state == -2
         assert np.isclose(
             parsed_v_cd_m2.get_ediff() - sum(parsed_v_cd_m2.corrections.values()), 7.661, atol=3e-3
         )  # uncorrected energy
-        assert np.isclose(parsed_v_cd_m2.get_ediff(), 7.661, atol=1e-3)
-        assert parsed_v_cd_m2.corrections == {}
+        assert np.isclose(parsed_v_cd_m2.get_ediff(), 8.345, atol=1e-3)  # with point charge term only:
+        assert np.isclose(parsed_v_cd_m2.corrections["kumagai_charge_correction"], 0.684, atol=1e-3)
+        assert parsed_v_cd_m2.corrections_metadata["kumagai_charge_correction"]["point_charge_only"]
 
         # move LOCPOT back to original:
         shutil.move(f"{defect_path}/hidden_lcpt.gz", f"{defect_path}/LOCPOT.gz")
@@ -2292,16 +2310,14 @@ class DefectsParsingTestCase(unittest.TestCase):
         """
         bulk_sc_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Bulk/POSCAR")
         initial_defect_structure = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/Relaxed_CONTCAR")
-        (def_type, comp_diff) = get_defect_type_and_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "interstitial"
-        assert comp_diff == {"F": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"F": 1}
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx is None
@@ -2332,20 +2348,22 @@ class DefectsParsingTestCase(unittest.TestCase):
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
         )
         initial_defect_structure = Structure.from_file(f"{self.CdTe_EXAMPLE_DIR}/U_on_Cd_POSCAR")
-        (
-            def_type,
-            comp_diff,
-        ) = get_defect_type_and_composition_diff(
+        def_type = guess_defect_type_from_composition_diff(
             initial_defect_structure, bulk_sc_structure, _parameter_order_warn=False
         )
         assert def_type == "substitution"
-        assert comp_diff == {"Cd": -1, "U": 1}
-        (
-            def_type,
-            missing_bulk_site_indices,
-            additional_defect_site_indices,
-        ) = get_defect_type_and_site_indices(initial_defect_structure, bulk_sc_structure)
-        assert def_type == "substitution"
+        assert get_composition_diff(initial_defect_structure, bulk_sc_structure) == {"Cd": -1, "U": 1}
+        # elements only present in the bulk are included (e.g. a vacancy in a primitive cell):
+        assert get_composition_diff(Composition("Te"), Composition("CdTe")) == {"Cd": -1}
+        assert (
+            guess_defect_type_from_composition_diff(
+                Composition("Te"), Composition("CdTe"), _parameter_order_warn=False
+            )
+            == "vacancy"
+        )
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            initial_defect_structure, bulk_sc_structure
+        )
         bulk_site_idx = next(iter(missing_bulk_site_indices), None)
         defect_site_idx = next(iter(additional_defect_site_indices), None)
         assert bulk_site_idx == 0
@@ -2363,9 +2381,9 @@ class DefectsParsingTestCase(unittest.TestCase):
 
     def test_defect_site_indices_warnings(self):
         """
-        Test the warnings thrown by ``get_defect_type_and_site_indices`` when
-        no sites, or an implausibly large number of sites, are identified as
-        defect sites (currently only with an explicitly-set ``site_tol``).
+        Test the warnings thrown by ``get_defect_site_indices`` when no sites,
+        or an implausibly large number of sites, are identified as defect sites
+        (currently only with an explicitly-set ``site_tol``).
         """
         bulk_sc_structure = Structure.from_file(
             f"{self.CdTe_EXAMPLE_DIR}/CdTe_bulk/CdTe_bulk_supercell_POSCAR"
@@ -2385,7 +2403,7 @@ class DefectsParsingTestCase(unittest.TestCase):
             ),
         ]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices,
+                get_defect_site_indices,
                 defect_structure,
                 bulk_sc_structure,
                 site_tol=site_tol,
@@ -2399,16 +2417,16 @@ class DefectsParsingTestCase(unittest.TestCase):
         vacancy_structure.remove_sites([0])
         for site_tol in [None, 0.5]:
             _result, _output, w = _run_func_and_capture_stdout_warnings(
-                get_defect_type_and_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
+                get_defect_site_indices, vacancy_structure, bulk_sc_structure, site_tol=site_tol
             )
             assert not w
 
     def test_defect_site_indices_per_site_tolerance(self):
         """
         Test that the ``site_tol`` distance threshold in
-        ``get_defect_type_and_site_indices`` is set by the shortest bond length
-        of each bulk site, and that bond-centre split vacancies are robustly
-        identified with ``site_tol = 0.4`` (as a validation test).
+        ``get_defect_site_indices`` is set by the shortest bond length of each
+        bulk site, and that bond-centre split vacancies are robustly identified
+        with ``site_tol = 0.4`` (as a validation test).
         """
         # Ag2Se has Ag sites with different shortest bond lengths (2.63 -- 2.85 Å), so the same 1.1 Å
         # displacement (> 0.4 x 2.63, < 0.4 x 2.85 Å) is a defect site only for the shortest-bond Ag site:
@@ -2419,15 +2437,13 @@ class DefectsParsingTestCase(unittest.TestCase):
         short_idx, long_idx = ag_idxs[0], ag_idxs[-1]
         defect_structure = ag2se.copy()
         defect_structure.translate_sites([short_idx, long_idx], [1.1, 0, 0], frac_coords=False)
-        assert get_defect_type_and_site_indices(defect_structure, ag2se, site_tol=0.4)[1:] == (
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4) == ([short_idx], [short_idx])
+        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
+            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
+        assert get_defect_site_indices(defect_structure, ag2se, site_tol=0.4, use_oxi_states=True) == (
             [short_idx],
             [short_idx],
         )
-        for structure in [ag2se, defect_structure]:  # works equally well with oxidation states assigned:
-            structure.add_oxidation_state_by_element({"Ag": 1, "Se": -2})
-        assert get_defect_type_and_site_indices(
-            defect_structure, ag2se, site_tol=0.4, use_oxi_states=True
-        )[1:] == ([short_idx], [short_idx])
 
         # split vacancy in Si (2 V_Si + Si_i) with the interstitial exactly at the bond centre (0.5 x the
         # bond length from both vacant sites):
@@ -2436,19 +2452,27 @@ class DefectsParsingTestCase(unittest.TestCase):
         split_vac_structure = si.copy()
         split_vac_structure.remove_sites([0, neighbour.index])
         split_vac_structure.append("Si", (si[0].frac_coords + neighbour.frac_coords) / 2)
-        defect_type, missing_idxs, additional_idxs = get_defect_type_and_site_indices(
-            split_vac_structure, si, site_tol=0.4
+        missing_idxs, additional_idxs = get_defect_site_indices(split_vac_structure, si, site_tol=0.4)
+        assert (sorted(missing_idxs), additional_idxs) == (sorted([0, neighbour.index]), [len(si) - 2])
+
+    def test_site_mapping_collinear_tie_break(self):
+        """
+        Test that exactly-degenerate (collinear) site mappings are resolved in
+        favour of fewer displaced sites, rather than by floating point noise
+        (which was previously platform-dependent).
+        """
+        # I -> V (5 Å) and I -> k -> V (2 + 3 Å) have equal summed distances, with k displaced 1e-9 Å
+        # toward V (i.e. noise) making the chain marginally cheaper, but the direct I -> V mapping should
+        # be chosen:
+        mapping = _get_site_mapping_from_coords_and_indices(  # (I, k) defect sites, (k, V) bulk sites:
+            [[-2, 0, 0], [1e-9, 0, 0]], [[0, 0, 0], [3, 0, 0]]
         )
-        assert (defect_type, sorted(missing_idxs), additional_idxs) == (
-            "vacancy",
-            sorted([0, neighbour.index]),
-            [len(si) - 2],
-        )
+        assert sorted((i, j) for _dist, i, j in mapping) == [(0, 1), (1, 0)]  # (defect, bulk) indices
 
     def test_defect_site_indices_split_interstitials(self):
         """
         Test identification of split interstitials (two atoms sharing a bulk
-        site; 2 X_i + V_X) by ``get_defect_type_and_site_indices``.
+        site; 2 X_i + V_X) by ``get_defect_site_indices``.
         """
         si = Structure.from_spacegroup("Fd-3m", np.eye(3) * 5.431, ["Si"], [[0, 0, 0]]) * 2
         si_si_bond = np.sort(si.distance_matrix[0])[1]
@@ -2466,10 +2490,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             defect_structure.append(
                 "Si", si[0].coords - extra_dist * si_si_bond * direction, coords_are_cartesian=True
             )
-            defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-                get_defect_type_and_site_indices(defect_structure, si, site_tol=0.4)
+            missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+                defect_structure, si, site_tol=0.4
             )
-            assert defect_type == "interstitial"
             assert missing_bulk_site_indices == ([0] if split else [])
             assert sorted(additional_defect_site_indices) == ([0, len(si)] if split else [len(si)])
 
@@ -2481,10 +2504,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             "Si", si[0].coords - 0.35 * si_si_bond * direction, coords_are_cartesian=True
         )
         frenkel_structure.remove_sites([far_idx])
-        defect_type, missing_bulk_site_indices, additional_defect_site_indices = (
-            get_defect_type_and_site_indices(frenkel_structure, si, site_tol=0.4)
+        missing_bulk_site_indices, additional_defect_site_indices = get_defect_site_indices(
+            frenkel_structure, si, site_tol=0.4
         )
-        assert defect_type == "complex"
         assert sorted(missing_bulk_site_indices) == [0, far_idx]
         assert sorted(additional_defect_site_indices) == [0, len(si) - 1]
 
@@ -2516,22 +2538,14 @@ class DefectsParsingTestCase(unittest.TestCase):
             si[0].coords + 0.38 * si_si_bond * np.array([1, -1, 0]) / np.sqrt(2),
             coords_are_cartesian=True,
         )
-        assert get_defect_type_and_site_indices(bent_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bent_structure, si, site_tol=0.4) == ([], [len(si)])
 
         # bond-centre interstitial is not a split interstitial:
         nn_idx = int(np.argsort(si.distance_matrix[0])[1])
         _dist, image = si[0].distance_and_image(si[nn_idx])
         bond_centre_structure = si.copy()
         bond_centre_structure.append("Si", (si[0].frac_coords + si[nn_idx].frac_coords + image) / 2)
-        assert get_defect_type_and_site_indices(bond_centre_structure, si, site_tol=0.4) == (
-            "interstitial",
-            [],
-            [len(si)],
-        )
+        assert get_defect_site_indices(bond_centre_structure, si, site_tol=0.4) == ([], [len(si)])
 
     def test_bond_centre_H_interstitial_initial_site(self):
         """
@@ -2563,9 +2577,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         Test parsing of extrinsic F in YTOS interstitial and Kumagai-Oba (eFNV)
         correction.
 
-        Also tests output of eigenvalue analysis for a defect & bulk
-        calculated with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2``
-        or with SOC).
+        Also tests output of eigenvalue analysis for a defect & bulk calculated
+        with ``ISPIN = 1`` (all previous cases are either ``ISPIN = 2`` or with
+        SOC).
         """
         defect_path = f"{self.YTOS_EXAMPLE_DIR}/Int_F_-1/"
 
@@ -2590,7 +2604,7 @@ class DefectsParsingTestCase(unittest.TestCase):
         )
 
         correction_dict = self._check_defect_entry_corrections(
-            int_F_minus1_ent, 0.7478967131628451, -0.0036182568370900017
+            int_F_minus1_ent, 0.750104631237491, -0.0014103387624441
         )
         # assert auto-determined interstitial site is correct
         assert np.isclose(
@@ -2611,14 +2625,15 @@ class DefectsParsingTestCase(unittest.TestCase):
             ).defect_entry
         assert (
             f"Estimated error in the Kumagai (eFNV) charge correction for defect "
-            f"{int_F_minus1_ent.name} is 2.58e-03 eV (i.e. which is greater than the `error_tolerance`: "
+            f"{int_F_minus1_ent.name} is 5.84e-03 eV (i.e. which is greater than the `error_tolerance`: "
             f"1.00e-03 eV). You may want to check the accuracy of the correction by plotting the site "
             f"potential differences (using `defect_entry.get_kumagai_correction()` with "
             f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
             f"which can't be accurately modelled with the supercell approach; see "
-            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). If "
-            f"this error is not acceptable, you may need to use a larger supercell for more accurate "
-            f"energies." in str(w[0].message)
+            f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects). "
+            f"Note that this estimated error is a lower bound, from the sampling noise in the potential "
+            f"alignment. If this error is not acceptable, you may need to use a larger supercell for more "
+            f"accurate energies." in str(w[0].message)
         )
 
         with warnings.catch_warnings(record=True) as w:
@@ -2632,9 +2647,9 @@ class DefectsParsingTestCase(unittest.TestCase):
         # test returning correction error:
         corr, corr_error = int_F_minus1_ent.get_kumagai_correction(return_correction_error=True)
         assert np.isclose(corr.correction_energy, correction_dict["kumagai_charge_correction"], atol=1e-3)
-        assert np.isclose(corr_error, 0.003, atol=1e-3)
+        assert np.isclose(corr_error, 0.006, atol=1e-3)
         assert np.isclose(
-            int_F_minus1_ent.corrections_metadata["kumagai_charge_correction_error"], 0.003, atol=1e-3
+            int_F_minus1_ent.corrections_metadata["kumagai_charge_correction_error"], 0.006, atol=1e-3
         )
 
         # test returning correction error with plot:
@@ -2642,9 +2657,9 @@ class DefectsParsingTestCase(unittest.TestCase):
             return_correction_error=True, plot=True
         )
         assert np.isclose(corr.correction_energy, correction_dict["kumagai_charge_correction"], atol=1e-3)
-        assert np.isclose(corr_error, 0.003, atol=1e-3)
+        assert np.isclose(corr_error, 0.006, atol=1e-3)
         assert np.isclose(
-            int_F_minus1_ent.corrections_metadata["kumagai_charge_correction_error"], 0.003, atol=1e-3
+            int_F_minus1_ent.corrections_metadata["kumagai_charge_correction_error"], 0.006, atol=1e-3
         )
 
         # test just correction returned with plot = False and return_correction_error = False:
@@ -2733,7 +2748,7 @@ class DefectsParsingTestCase(unittest.TestCase):
         efnv_ent = parse_F_O_1(charge_state=1).defect_entry
         for entry, ediff, correction_name, correction_energy in [
             (fnv_ent, 0.01855410906115721, "freysoldt_charge_correction", fnv_corr),
-            (efnv_ent, 0.04176, "kumagai_charge_correction", 0.12699488572686776),
+            (efnv_ent, 0.03899, "kumagai_charge_correction", 0.12422),
         ]:
             assert np.isclose(entry.get_ediff(), ediff, atol=1e-3)
             assert np.isclose(entry.corrections[correction_name], correction_energy, atol=1e-3)
@@ -3733,13 +3748,21 @@ class DefectsParsingTestCase(unittest.TestCase):
 
     def test_checking_defect_bulk_cell_definitions(self):
         with warnings.catch_warnings(record=True) as w:
-            DefectParser.from_paths(
+            dp = DefectParser.from_paths(
                 defect_path=f"{data_dir}/vasp/Doped_CdTe",
                 bulk_path=self.CdTe_BULK_DATA_DIR,
                 skip_corrections=True,
                 parse_projected_eigen=False,  # just for fast testing, not recommended in general!
             )
-        assert any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
+        # (real) defect supercell which is rotated by 90° relative to the bulk supercell here (and with
+        # slightly different lattice parameters; 13.081 vs 13.087 Å), so is re-oriented to match:
+        assert any("re-oriented to match the bulk supercell" in str(warning.message) for warning in w)
+        assert not any("Detected atoms far from the defect site" in str(warning.message) for warning in w)
+        transformation = dp.defect_entry.calculation_metadata["defect_supercell_transformation"]
+        assert transformation["matrix"] == [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+        assert np.allclose(transformation["translation"], 0, atol=0.01)
+        assert dp.defect_entry.name == "K_Te_Td_Cd2.83_+1"
+        assert dp.defect_entry.defect_supercell.lattice == dp.defect_entry.bulk_supercell.lattice
 
     def test_procar_vasprun_consistency(self):
         """
@@ -4458,6 +4481,74 @@ class DefectsParsingTestCase(unittest.TestCase):
                 ]
 
 
+def _transform_grid_data(data: np.ndarray, matrix: np.ndarray, grid_shift: tuple) -> np.ndarray:
+    """
+    Transform volumetric ``data`` to the grid of a cell with fractional
+    coordinates ``frac_coords @ matrix + grid_shift / new_grid_shape``, for a
+    signed permutation ``matrix`` and integer ``grid_shift``.
+    """
+    shape = np.array(data.shape)
+    old_axes = [int(np.nonzero(matrix[:, i])[0][0]) for i in range(3)]  # old axis for each new axis
+    new_data = np.empty(tuple(shape[old_axes]), dtype=data.dtype)
+    old_idxs = np.indices(data.shape)
+    new_data[
+        tuple(
+            (matrix[old_axes[i], i] * old_idxs[old_axes[i]] + grid_shift[i]) % shape[old_axes[i]]
+            for i in range(3)
+        )
+    ] = data
+    return new_data
+
+
+def _write_transformed_bulk_calc(
+    bulk_path: str, new_path: str, matrix: np.ndarray, grid_shift: tuple, cart_rotation=None
+) -> Structure:
+    """
+    Write the bulk calculation outputs in ``bulk_path`` to ``new_path``, for an
+    equivalent but differently-defined supercell.
+
+    The outputs (``vasprun.xml.gz``, ``OUTCAR.gz``, ``LOCPOT.gz``) are written
+    with fractional coordinates of
+    ``frac_coords @ matrix + grid_shift / LOCPOT_grid_shape`` (i.e. an origin
+    shift and/or rotation of the crystal within the cell), and optionally a
+    rotation of the Cartesian frame (``cart_rotation``).
+
+    Returns the transformed bulk supercell.
+    """
+    os.makedirs(new_path)
+    shutil.copyfile(f"{bulk_path}/OUTCAR.gz", f"{new_path}/OUTCAR.gz")  # per-atom potentials; unchanged
+
+    locpot = Locpot.from_file(f"{bulk_path}/LOCPOT.gz")
+    new_data = {k: _transform_grid_data(v, matrix, grid_shift) for k, v in locpot.data.items()}
+    frac_shift = np.array(grid_shift) / np.array(new_data["total"].shape)
+    structure = locpot.structure
+    new_structure = Structure(
+        structure.lattice.matrix if cart_rotation is None else structure.lattice.matrix @ cart_rotation.T,
+        structure.species,
+        (structure.frac_coords @ matrix + frac_shift) % 1,
+    )
+    Locpot(Poscar(new_structure), new_data).write_file(f"{new_path}/LOCPOT")
+    with open(f"{new_path}/LOCPOT", "rb") as f_in, gzip.open(f"{new_path}/LOCPOT.gz", "wb") as f_out:
+        shutil.copyfileobj(f_in, f_out)
+    os.remove(f"{new_path}/LOCPOT")
+
+    with gzip.open(f"{bulk_path}/vasprun.xml.gz", "rb") as f:
+        vasprun_xml = ET.parse(f)
+    for varray in vasprun_xml.iter("varray"):
+        for v in varray:
+            if varray.get("name") == "positions":
+                new_vector = (np.array((v.text or "").split(), dtype=float) @ matrix + frac_shift) % 1
+            elif varray.get("name") == "basis" and cart_rotation is not None:
+                new_vector = np.array((v.text or "").split(), dtype=float) @ cart_rotation.T
+            else:
+                continue
+            v.text = " " + " ".join(f"{x:.8f}" for x in new_vector) + " "
+    with gzip.open(f"{new_path}/vasprun.xml.gz", "wb") as f:
+        vasprun_xml.write(f, encoding="ISO-8859-1", xml_declaration=True)
+
+    return new_structure
+
+
 class ReorderedParsingTestCase(unittest.TestCase):
     """
     Test cases where the atoms bulk and defect supercells have been reordered
@@ -4585,6 +4676,112 @@ class ReorderedParsingTestCase(unittest.TestCase):
         assert np.isclose(parsed_v_cd_m2_orig.get_ediff(), parsed_v_cd_m2_alt2.get_ediff())
         assert np.isclose(
             sum(parsed_v_cd_m2_orig.corrections.values()), sum(parsed_v_cd_m2_alt2.corrections.values())
+        )
+
+    def test_reoriented_supercells(self):
+        """
+        Test that defect supercells are re-oriented to match the bulk supercell
+        when it has an equivalent but different cell definition (different
+        origin and/or orientation), with the charge corrections (eFNV and FNV)
+        then matching those from parsing with the matching bulk supercell.
+        """
+        bulk_path = f"{self.CdTe_corrections_dir}/bulk_vasp_gam"
+        kwargs = {"dielectric": self.CdTe_dielectric, "charge_state": -2, "parse_projected_eigen": False}
+        rot_matrix = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])  # 90° rotation; not a CdTe symmetry op
+        cart_rotation = np.array([[0.6, -0.8, 0], [0.8, 0.6, 0], [0, 0, 1]])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fnv_defect_path = f"{tmp_dir}/v_Cd_-2_no_OUTCAR"  # FNV is used when no OUTCARs are available
+            shutil.copytree(self.v_Cd_m2_path, fnv_defect_path, ignore=shutil.ignore_patterns("OUTCAR*"))
+            ref_efnv_entry = DefectParser.from_paths(self.v_Cd_m2_path, bulk_path, **kwargs).defect_entry
+            ref_fnv_entry = DefectParser.from_paths(fnv_defect_path, bulk_path, **kwargs).defect_entry
+            for ref_entry in [ref_efnv_entry, ref_fnv_entry]:
+                assert "defect_supercell_transformation" not in ref_entry.calculation_metadata
+
+            for label, matrix, grid_shift, rotation in [
+                ("shifted", np.eye(3, dtype=int), (5, 3, 7), None),
+                ("rotated_and_shifted", rot_matrix, (4, 9, 2), cart_rotation),
+            ]:
+                print(f"Testing parsing with {label} bulk supercell")
+                new_bulk_path = f"{tmp_dir}/bulk_{label}"
+                new_bulk_supercell = _write_transformed_bulk_calc(
+                    bulk_path, new_bulk_path, matrix, grid_shift, rotation
+                )
+                for defect_path, ref_entry in [
+                    (self.v_Cd_m2_path, ref_efnv_entry),
+                    (fnv_defect_path, ref_fnv_entry),
+                ]:
+                    dp, _output, w = _run_func_and_capture_stdout_warnings(
+                        DefectParser.from_paths, defect_path, new_bulk_path, **kwargs
+                    )
+                    entry = dp.defect_entry
+                    assert any("re-oriented to match the bulk supercell" in str(x.message) for x in w)
+                    assert not any("Detected atoms far from the defect site" in str(x.message) for x in w)
+
+                    transformation = entry.calculation_metadata["defect_supercell_transformation"]
+                    assert np.isclose(abs(np.linalg.det(transformation["matrix"])), 1)
+                    assert entry.defect_supercell.lattice == new_bulk_supercell.lattice
+                    assert entry.sc_entry.structure == entry.defect_supercell
+                    # same site order, and same structure (just re-oriented):
+                    assert entry.defect_supercell.species == ref_entry.defect_supercell.species
+                    assert np.allclose(
+                        entry.defect_supercell.distance_matrix,
+                        ref_entry.defect_supercell.distance_matrix,
+                        atol=1e-5,
+                    )
+                    assert entry.name == ref_entry.name
+                    assert entry.defect.multiplicity == ref_entry.defect.multiplicity
+                    for key in ["relaxed point symmetry", "bulk site symmetry"]:
+                        assert entry.calculation_metadata[key] == ref_entry.calculation_metadata[key]
+
+                    assert entry.corrections.keys() == ref_entry.corrections.keys()
+                    assert np.isclose(  # same uncorrected energy
+                        entry.get_ediff() - sum(entry.corrections.values()),
+                        ref_entry.get_ediff() - sum(ref_entry.corrections.values()),
+                    )
+                    if "kumagai_charge_correction" in entry.corrections:  # eFNV
+                        assert np.allclose(
+                            entry.calculation_metadata["defect_site_potentials"],
+                            ref_entry.calculation_metadata["defect_site_potentials"],
+                        )
+                        # 3 sites are exactly at the default eFNV sampling radius here, so are each sampled
+                        # or not depending on numerical noise (~2 meV difference for each), hence ``atol``:
+                        assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=0.01)
+                    else:  # FNV
+                        assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=1e-4)
+                        assert np.isclose(  # from LOCPOT file, with planar averages again re-oriented
+                            deepcopy(entry)
+                            .get_freysoldt_correction(
+                                defect_planar_averaged_potentials=f"{defect_path}/LOCPOT.gz"
+                            )
+                            .correction_energy,
+                            ref_entry.corrections["freysoldt_charge_correction"],
+                            atol=1e-4,
+                        )
+
+
+def test_get_transformed_planar_averages():
+    """
+    Test ``get_transformed_planar_averages`` for a transformation which is not
+    just a permutation of the lattice vectors (a 120° rotation in a hexagonal
+    cell, with an origin shift), against direct re-indexing of the (randomly-
+    generated) grid data.
+
+    Axis permutations are tested (with ``LOCPOT`` data) in
+    ``test_reoriented_supercells``.
+    """
+    data = np.random.default_rng(0).random((8, 8, 10))  # even grids, with Nyquist frequency terms
+    shape = np.array(data.shape)
+    matrix = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]])  # (x, y, z) -> (y, -x - y, z)
+    grid_shift = np.array([2, 5, 3])
+    new_grid_idxs = (np.indices(data.shape).reshape(3, -1).T @ matrix + grid_shift) % shape
+    new_data = np.empty_like(data)
+    new_data[tuple(new_grid_idxs.T)] = data.ravel()
+
+    planar_averages = get_transformed_planar_averages(data, matrix, grid_shift / shape, shape)
+    for axis in range(3):
+        assert np.allclose(
+            planar_averages[str(axis)], new_data.mean(axis=tuple(i for i in range(3) if i != axis))
         )
 
 

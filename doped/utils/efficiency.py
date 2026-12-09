@@ -953,9 +953,8 @@ def StructureMatcher_scan_stol(
         struct1 (|Structure|): ``struct1`` for ``StructureMatcher.match()``.
         struct2 (|Structure|): ``struct2`` for ``StructureMatcher.match()``.
         func_name (str):
-            The name of the |StructureMatcher| method to return the result
-            of ``StructureMatcher.{func_name}(struct1, struct2)`` for, such
-            as:
+            The name of the |StructureMatcher| method to return the result of
+            ``StructureMatcher.{func_name}(struct1, struct2)`` for, such as:
 
             - "get_s2_like_s1" (default)
             - "get_rms_dist"

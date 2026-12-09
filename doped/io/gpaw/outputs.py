@@ -433,11 +433,17 @@ def load_eigenvalue_outputs(
     return _parse_gpaw_restart(source, label=label, eigenvalue_analysis_only=True)
 
 
-def _get_planar_averaged_potential_from_calc(calc, electrostatic_potential=None) -> dict[str, np.ndarray]:
+def _get_planar_averaged_potential_from_calc(
+    calc, electrostatic_potential=None, transformation: dict | None = None
+) -> dict[str, np.ndarray]:
     """
     Helper to extract planar-averaged potentials from a GPAW calculator, using
     its already-evaluated ``calc.dft.electrostatic_potential()`` if given (to
     avoid ``GPAW`` re-evaluating it here).
+
+    If ``transformation`` is given, the planar averages are instead taken along
+    the lattice vectors of the re-oriented supercell (see
+    :func:`get_planar_averaged_potentials`).
     """
     # note that the FNV correction requires the bulk and defect potentials to be on the same grid
     if electrostatic_potential is None:
@@ -451,6 +457,9 @@ def _get_planar_averaged_potential_from_calc(calc, electrostatic_potential=None)
             v_ext = v_ext.gather(broadcast=True).to_pbc_grid().data * Ha
         else:  # PW mode
             v_ext = v_ext.ifft(grid=calc.dft.pot_calc.fine_grid).gather(broadcast=True).data * Ha
+
+    if transformation:
+        return _io_utils.get_transformed_planar_averages(v_ext, **transformation)
 
     planar_averages = {}
     for i in range(3):
@@ -472,13 +481,15 @@ def get_gpaw_site_potentials(
 
 
 def get_gpaw_planar_averaged_potential(
-    gpw_file: str | os.PathLike,
+    gpw_file: str | os.PathLike, transformation: dict | None = None
 ) -> dict[str, np.ndarray]:
     """
-    Extracts planar-averaged potential from a ``GPAW`` ``.gpw`` file.
+    Extracts planar-averaged potential from a ``GPAW`` ``.gpw`` file (along the
+    lattice vectors of the re-oriented supercell if ``transformation`` is
+    given; see :func:`get_planar_averaged_potentials`).
     """
     with _open_gpaw_restart(_find_gpaw_output(gpw_file)) as calc:
-        return _get_planar_averaged_potential_from_calc(calc)
+        return _get_planar_averaged_potential_from_calc(calc, transformation=transformation)
 
 
 def get_potentials_from_input(
@@ -487,6 +498,7 @@ def get_potentials_from_input(
     dir_type: str = "",
     entry_energy: float | None = None,
     run_metadata: dict | None = None,
+    transformation: dict | None = None,
 ):
     """
     Get planar-averaged (``potential_type="planar"``) or atomic-site
@@ -515,6 +527,13 @@ def get_potentials_from_input(
             ``.gpw`` file, so there is no separate calculation to cross-check.
         run_metadata (dict):
             Accepted for backend-protocol compatibility but unused.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages (from a path) along the lattice
+            vectors of a re-oriented supercell (see
+            ``orient_defect_supercell_like_bulk``). Already-parsed potentials
+            are returned as-is. Default is ``None`` (no transformation).
 
     Returns:
         The planar-averaged potentials (dict of ``{axis: potentials}``) or
@@ -522,7 +541,7 @@ def get_potentials_from_input(
     """
     if isinstance(potentials_input, str | os.PathLike):
         if potential_type == "planar":
-            return get_gpaw_planar_averaged_potential(potentials_input)
+            return get_gpaw_planar_averaged_potential(potentials_input, transformation)
         return get_gpaw_site_potentials(potentials_input)
 
     if not isinstance(potentials_input, dict | list | np.ndarray):
@@ -704,25 +723,20 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
             raise ValueError(
                 f"{gpw_file} holds no stored results (e.g. from an unconverged or unfinished calculation)"
             )
-        # band energies & raw occupations, read here as ``ase`` misreads those of non-collinear
-        # calculations (stored without a spin axis). TODO: once ``doped`` requires an ``ase`` with this
-        # fixed, use ``_get_eigenvalues(calc)`` and ``calc.get_k_point_weights()`` instead
-        eigenvalues = np.stack([reader.wave_functions.eigenvalues, reader.wave_functions.occupations], -1)
-        kpoint_weights = reader.wave_functions.kpts.weights
-    _check_non_collinear_occupations(gpw_file, collinear=eigenvalues.ndim == 4)  # (spin axis if collinear)
+        collinear = reader.wave_functions.eigenvalues.ndim == 3  # (no spin axis for non-collinear)
+    _check_non_collinear_occupations(gpw_file, collinear)
     atoms = read_gpw(gpw_file)  # with a ``SinglePointDFTCalculator`` holding the stored results
 
     calc = atoms.calc
     structure, total_magnetization = _structure_from_calc(calc), calc.get_magnetic_moment()
-    if eigenvalues.ndim == 3:  # non-collinear: one set of spinor bands, and (x, y, z) moments (if stored)
-        eigenvalues = eigenvalues[None]  # spin axis (TODO: drop with the ``ase`` workaround above)
+    if not collinear:  # (x, y, z) moments (if stored), which ``ase`` does not read
         total_magnetization = results.get("non_collinear_magmom", total_magnetization)
         if (magmoms := results.get("non_collinear_magmoms")) is not None:
             structure.add_site_property("final_magmom", magmoms.tolist())
     entry = ComputedStructureEntry(structure, atoms.get_potential_energy())  # parameters in ``entry.data``
-    band_gap = _get_band_edges(
-        dict(zip((Spin.up, Spin.down), eigenvalues, strict=False)), kpoint_weights, calc.get_fermi_level()
-    )[0]
+    band_gap, *_ = _get_band_edges(
+        _get_eigenvalues(calc), calc.get_k_point_weights(), calc.get_fermi_level()
+    )
     elements = sorted(el.symbol for el in entry.composition.elements)
     entry.data.update(
         {
@@ -899,7 +913,7 @@ def check_run_compatibility(
 
 
 def get_planar_averaged_potentials(
-    path: PathLike, dir_type: str = "bulk", quiet: bool = False
+    path: PathLike, dir_type: str = "bulk", quiet: bool = False, transformation: dict | None = None
 ) -> dict[str, np.ndarray]:
     """
     Get the planar-averaged electrostatic potentials from the ``GPAW``
@@ -917,11 +931,17 @@ def get_planar_averaged_potentials(
         quiet (bool):
             Accepted for backend-protocol compatibility and otherwise unused
             (nothing is printed here). Default is ``False``.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages along the lattice vectors of a
+            re-oriented supercell (see ``orient_defect_supercell_like_bulk``).
+            Default is ``None`` (no transformation).
 
     Returns:
         dict[str, np.ndarray]: The planar-averaged potentials, keyed by axis.
     """
-    return get_gpaw_planar_averaged_potential(path)
+    return get_gpaw_planar_averaged_potential(path, transformation)
 
 
 def get_site_potentials(

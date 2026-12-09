@@ -18,8 +18,11 @@ from pymatgen.core.entries import ComputedEntry, ComputedStructureEntry
 from pymatgen.io.vasp.outputs import Locpot, Outcar, Procar, Vasprun
 from pymatgen.util.typing import PathLike
 from scipy.constants import value as constants_value
-from scipy.stats import sem
 
+from doped._oxi_states import (
+    _guess_and_set_struct_oxi_states_icsd_prob,
+    _guess_and_set_struct_oxi_states_icsd_prob_process,
+)
 from doped.io.outputs import CalculationOutputs
 from doped.utils import (
     _doped_obj_properties_methods,
@@ -295,7 +298,7 @@ class DefectEntry(thermo.DefectEntry):
         correction_error,
         return_correction_error=False,
         type="FNV",
-        error_tolerance=0.05,
+        error_tolerance=0.025,
     ):
         if return_correction_error:
             if isinstance(correction_output, tuple):  # correction_output may be a tuple, so amalgamate:
@@ -304,25 +307,23 @@ class DefectEntry(thermo.DefectEntry):
 
         if (
             correction_error > error_tolerance
-        ):  # greater than 50 meV error in charge correction, warn the user
-            if error_tolerance >= 0.01:  # if greater than 10 meV, round energy values to meV:
-                error_val_string = f"{correction_error:.3f}"
-                error_tol_string = f"{error_tolerance:.3f}"
-            else:  # else give in scientific notation:
-                error_val_string = f"{correction_error:.2e}"
-                error_tol_string = f"{error_tolerance:.2e}"
+        ):  # error in charge correction is greater than the tolerance, warn the user
+            # if greater than 10 meV, round energy values to meV, else use scientific notation:
+            error_str = f"{correction_error:.3f}" if error_tolerance >= 0.01 else f"{correction_error:.2e}"
+            tol_str = f"{error_tolerance:.3f}" if error_tolerance >= 0.01 else f"{error_tolerance:.2e}"
 
             warnings.warn(
                 f"Estimated error in the {'Freysoldt (FNV)' if type == 'FNV' else 'Kumagai (eFNV)'} "
-                f"charge correction for defect {self.name} is {error_val_string} eV (i.e. which is "
-                f"greater than the `error_tolerance`: {error_tol_string} eV). You may want to check "
-                f"the accuracy of the correction by plotting the site potential differences (using "
+                f"charge correction for defect {self.name} is {error_str} eV (i.e. which is greater than "
+                f"the `error_tolerance`: {tol_str} eV). You may want to check the accuracy of the "
+                f"correction by plotting the site potential differences (using "
                 f"`defect_entry.get_{'freysoldt' if type == 'FNV' else 'kumagai'}_correction()` with "
                 f"`plot=True`). Large errors are often due to unstable or shallow defect charge states ("
                 f"which can't be accurately modelled with the supercell approach; see "
                 f"https://doped.readthedocs.io/en/latest/Tips.html#perturbed-host-states-shallow-defects"
-                f"). If this error is not acceptable, you may need to use a larger supercell for more "
-                f"accurate energies."
+                f"). Note that this estimated error is a lower bound, from the sampling noise in the "
+                f"potential alignment. If this error is not acceptable, you may need to use a larger "
+                f"supercell for more accurate energies."
             )
 
         return correction_output
@@ -336,7 +337,7 @@ class DefectEntry(thermo.DefectEntry):
         filename: PathLike | None = None,
         axis=None,
         return_correction_error: bool = False,
-        error_tolerance: float = 0.05,
+        error_tolerance: float = 0.025,
         style_file: PathLike | None = None,
         ax: "mpl.axes.Axes | list[mpl.axes.Axes] | np.ndarray | None" = None,
         **kwargs,
@@ -360,10 +361,12 @@ class DefectEntry(thermo.DefectEntry):
         spherical average of the dielectric tensor for the isolated energy and
         the G = 0 (alignment) term.
 
-        The charge correction error is estimated by computing the average
-        standard deviation of the planar-averaged potential difference in the
-        sampling region, and multiplying by the defect charge. This is expected
-        to be a lower bound estimate of the true charge correction error.
+        The charge correction error is estimated from the sampling noise in the
+        potential alignment; the average standard deviation of the
+        planar-averaged potential difference in the sampling region, multiplied
+        by the defect charge. This is a lower bound on the error in the charge
+        correction, which is itself a lower bound on the remnant finite-size
+        error.
 
         The defect coordinates are taken as the relaxed defect site by default
         (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
@@ -379,7 +382,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken
@@ -416,14 +419,15 @@ class DefectEntry(thermo.DefectEntry):
                 If None, then all three axes are plotted.
             return_correction_error (bool):
                 If True, also returns the average standard deviation of the
-                planar-averaged potential difference times the defect charge
-                (which gives an estimate of the error range of the correction
-                energy). Default is False.
+                planar-averaged potential difference times the defect charge; a
+                lower bound on the error in the charge correction (itself a
+                lower bound on the remnant finite-size error), based on
+                sampling noise. Default is False.
             error_tolerance (float):
-                If the estimated error in the charge correction, based on the
-                variance of the potential in the sampling region, is greater
+                If the estimated error in the charge correction (a lower bound,
+                from the sampling noise in the potential alignment) is greater
                 than this value (in eV), then a warning is raised.
-                (default: 0.05 eV)
+                (default: 0.025 eV)
             style_file (PathLike):
                 Path to a ``.mplstyle`` file to use for the plot. If ``None``
                 (default), uses the default doped style
@@ -438,9 +442,11 @@ class DefectEntry(thermo.DefectEntry):
                 is not applied to user-provided ``Axes``), otherwise a single
                 ``Axes``. Default: None.
             **kwargs:
-                Additional kwargs to pass to the ``pymatgen-analysis-defects``
-                ``get_freysoldt_correction`` function (e.g. ``energy_cutoff``,
-                ``mad_tol``, ``q_model``, ``defect_frac_coords``).
+                Additional kwargs to pass to
+                :func:`~doped.corrections.get_freysoldt_correction` (e.g.
+                ``point_charges`` to model the defect charge as multiple
+                Gaussian charges, such as for defect complexes, or ``q_model``,
+                ``energy_cutoff``, ``mad_tol``, ``defect_frac_coords``).
 
         Returns:
             ``utils.CorrectionResults`` (summary of the corrections applied and
@@ -504,7 +510,7 @@ class DefectEntry(thermo.DefectEntry):
         plot: bool = False,
         filename: PathLike | None = None,
         return_correction_error: bool = False,
-        error_tolerance: float = 0.05,
+        error_tolerance: float = 0.025,
         style_file: PathLike | None = None,
         **kwargs,
     ):
@@ -522,18 +528,21 @@ class DefectEntry(thermo.DefectEntry):
         ``defect_region_radius`` works perfectly well. However, for certain
         materials at small/intermediate supercell sizes, you may want to adjust
         this (and/or ``excluded_indices``) to ensure the best sampling of the
-        plateau region away from the defect position -- ``doped`` should throw a
-        warning in these cases (about the correction error being above the
-        default tolerance (50 meV)). For example, with layered materials, the
+        plateau region away from the defect position -- ``doped`` should throw
+        a warning in these cases (about the correction error being above the
+        default tolerance (25 meV)). For example, with layered materials, the
         defect charge is often localised to one layer, so we may want to adjust
         ``defect_region_radius`` and/or ``excluded_indices`` to ensure that
         only sites in other layers are used for the sampling region (plateau) -
         see example on doped docs ``Tips`` page.
 
-        The correction error is estimated by computing the standard error of
-        the mean of the sampled site potential differences, multiplied by the
-        defect charge. This is expected to be a lower bound estimate of the
-        true charge correction error.
+        The correction error is estimated from the sampling noise in the
+        potential alignment; the (multiplicity-weighted) standard error of the
+        mean of the sampled (inequivalent) site potential differences,
+        multiplied by the defect charge (see
+        :func:`~doped.corrections.get_efnv_alignment_error`). This is a lower
+        bound on the error in the charge correction, which is itself a lower
+        bound on the remnant finite-size error.
 
         If this correction is used, please cite the Kumagai & Oba (eFNV) paper:
         10.1103/PhysRevB.89.195205 and the ``pydefect`` paper: "Insights into
@@ -555,7 +564,7 @@ class DefectEntry(thermo.DefectEntry):
         Args:
             dielectric (float or int or 3x1 matrix or 3x3 matrix):
                 Total dielectric constance (ionic + static contributions), in
-                the same xyz Cartesian basis as the supercell calculations
+                the same xyz Cartesian basis as the bulk supercell calculation
                 (likely but not necessarily the same as the raw output of a
                 VASP dielectric calculation, if an oddly-defined primitive cell
                 is used). If ``None``, then the dielectric constant is taken
@@ -567,9 +576,10 @@ class DefectEntry(thermo.DefectEntry):
                 region are used for sampling the electrostatic potential far
                 from the defect (to obtain the potential alignment). If
                 ``None`` (default), uses half the largest distance between
-                parallel cell faces (as in ``pydefect``). The radius is reduced
-                as necessary (with a warning) to ensure at least 3 sites in the
-                sampling region.
+                parallel cell faces (as in ``pydefect``), reduced as necessary
+                to include at least 8 inequivalent sites in the sampling region
+                (or a quarter of all inequivalent sites if fewer, with a
+                minimum of 3 sites).
             excluded_indices (list):
                 List of site indices (in the defect supercell) to exclude from
                 the site potential sampling in the correction calculation/plot.
@@ -595,15 +605,16 @@ class DefectEntry(thermo.DefectEntry):
                 Filename to save the Kumagai site potential plots to.
                 If None, plots are not saved.
             return_correction_error (bool):
-                If True, also returns the standard error of the mean of the
-                sampled site potential differences times the defect charge
-                (which gives an estimate of the error range of the correction
-                energy). Default is False.
+                If True, also returns the (multiplicity-weighted) standard
+                error of the mean of the sampled (inequivalent) site potential
+                differences times the defect charge; a lower bound on the error
+                in the charge correction (itself a lower bound on the remnant
+                finite-size error), based on sampling noise. Default is False.
             error_tolerance (float):
-                If the estimated error in the charge correction, based on the
-                variance of the potential in the sampling region, is greater
+                If the estimated error in the charge correction (a lower bound,
+                from the sampling noise in the potential alignment) is greater
                 than this value (in eV), then a warning is raised.
-                (default: 0.05 eV)
+                (default: 0.025 eV)
             style_file (PathLike):
                 Path to a ``.mplstyle`` file to use for the plot. If ``None``
                 (default), uses the default doped style
@@ -620,7 +631,7 @@ class DefectEntry(thermo.DefectEntry):
             ``True``, and the estimated charge correction error if
             ``return_correction_error`` is ``True``.
         """
-        from doped.corrections import get_kumagai_correction
+        from doped.corrections import get_efnv_alignment_error, get_kumagai_correction
 
         if dielectric is None:
             dielectric = self.calculation_metadata.get("dielectric")
@@ -647,14 +658,13 @@ class DefectEntry(thermo.DefectEntry):
         self._check_if_multiple_finite_size_corrections()
         self.corrections_metadata.update({"kumagai_charge_correction": correction.metadata.copy()})
 
-        # check accuracy of correction:
-        efnv_corr_obj = correction.metadata["pydefect_ExtendedFnvCorrection"]
-        sampled_pot_diff_array = np.array(
-            [s.diff_pot for s in efnv_corr_obj.sites if s.distance > efnv_corr_obj.defect_region_radius]
-        )
-
-        # correction energy error can be estimated from standard error of the mean:
-        correction_error = sem(sampled_pot_diff_array) * abs(self.charge_state)
+        # check accuracy of correction; error estimated from the (multiplicity-weighted) standard error of
+        # the mean, taken over the _inequivalent_ sampled sites (as equivalent sites are not independent):
+        correction_error = get_efnv_alignment_error(
+            correction.metadata["pydefect_ExtendedFnvCorrection"]
+        ) * abs(self.charge_state)
+        if correction.metadata.get("point_charge_only") and self.charge_state:
+            correction_error = np.nan  # no site potentials, so no potential alignment (error estimate)
         self.corrections_metadata.update({"kumagai_charge_correction_error": correction_error})
         return self._check_correction_error_and_return_output(
             efnv_correction_output,
@@ -868,12 +878,12 @@ class DefectEntry(thermo.DefectEntry):
                 |DefectEntry| (default behaviour when parsing, with data in
                 ``defect_entry.calculation_metadata["eigenvalue_data"]``),
                 and/or if ``bulk_outputs`` was parsed with
-                ``parse_projected_eigen = True``.
-                Either a path to the ``VASP`` ``PROCAR(.gz)`` output file (with
-                ``LORBIT > 10`` in the ``INCAR``) or a ``pymatgen`` |Procar|
-                object, for the reference bulk supercell calculation. If
-                ``None`` (default), tries to load from a ``PROCAR(.gz)`` file
-                at ``self.calculation_metadata["bulk_path"]``.
+                ``parse_projected_eigen = True``. Either a path to the ``VASP``
+                ``PROCAR(.gz)`` output file (with ``LORBIT > 10`` in the
+                ``INCAR``) or a ``pymatgen`` |Procar| object, for the reference
+                bulk supercell calculation. If ``None`` (default), tries to
+                load from a ``PROCAR(.gz)`` file at
+                ``self.calculation_metadata["bulk_path"]``.
             force_reparse (bool):
                 Whether to force re-parsing of the eigenvalue data, even if
                 already present in the ``calculation_metadata``.
@@ -1008,14 +1018,13 @@ class DefectEntry(thermo.DefectEntry):
                 limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the (QM/DFT) reference energies
-                of the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (QM/DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the (QM/DFT)
+                reference energies of the elemental phases, in which case it is
+                the formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (QM/DFT) chemical potentials should be given.
 
                 If ``None`` (default), sets all chemical potentials to zero.
                 (Default: None)
@@ -1036,13 +1045,12 @@ class DefectEntry(thermo.DefectEntry):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
-                (Default: None)
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials). (Default: None)
             vbm (float):
                 VBM eigenvalue to use as Fermi level reference point for
                 calculating formation energy. If ``None`` (default), will use
@@ -1321,14 +1329,13 @@ class DefectEntry(thermo.DefectEntry):
                 potential limits) can then be chosen using ``limit``.
 
                 Alternatively this can be a dictionary of chemical potentials
-                for a single limit, in the format:
-                ``{element symbol: chemical potential}``.
-                If manually specifying chemical potentials this way, you can
-                set the ``el_refs`` option with the DFT reference energies of
-                the elemental phases, in which case it is the formal chemical
-                potentials (i.e. relative to the elemental references) that
-                should be given here, otherwise the absolute (DFT) chemical
-                potentials should be given.
+                for a single limit, in the format: ``{element symbol: chemical
+                potential}``. If manually specifying chemical potentials this
+                way, you can set the ``el_refs`` option with the DFT reference
+                energies of the elemental phases, in which case it is the
+                formal chemical potentials (i.e. relative to the elemental
+                references) that should be given here, otherwise the absolute
+                (DFT) chemical potentials should be given.
 
                 If ``None`` (default), sets all chemical potentials to 0
                 (inaccurate formation energies and concentrations!).
@@ -1349,13 +1356,12 @@ class DefectEntry(thermo.DefectEntry):
                 (Default: None)
             el_refs (dict):
                 Dictionary of elemental reference energies for the chemical
-                potentials in the format:
-                ``{element symbol: reference energy}`` (to determine the formal
-                chemical potentials, when ``chempots`` has been manually
-                specified as ``{element symbol: chemical potential}``).
-                Unnecessary if ``chempots`` is provided/present in format
-                generated by ``doped`` (see tutorials).
-                (Default: None)
+                potentials in the format: ``{element symbol: reference
+                energy}`` (to determine the formal chemical potentials, when
+                ``chempots`` has been manually specified as ``{element symbol:
+                chemical potential}``). Unnecessary if ``chempots`` is
+                provided/present in format generated by ``doped`` (see
+                tutorials). (Default: None)
             vbm (float):
                 VBM eigenvalue to use as Fermi level reference point for
                 calculating the formation energy. If ``None`` (default), will
@@ -1400,21 +1406,20 @@ class DefectEntry(thermo.DefectEntry):
                 the following defect concentration equation:
                 ``N_X = N*[g*exp(-E/kT) / (1 + sum(g_i*exp(-E_i/kT)))]``
                 (https://doi.org/10.1038/s41578-025-00879-y,
-                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over
-                all defects which occupy the same site as the defect of
-                interest. Otherwise, uses the standard dilute limit
-                approximation. Note that when used with
-                ``DefectEntry.equilibrium_concentration()`` here, only this
-                defect itself is considered in the sum over ``i`` in the
-                denominator (as it has no knowledge of other defect
-                concentrations), but if used with
+                https://doi.org/10.1021/jacs.5c07104) where ``i`` runs over all
+                defects which occupy the same site as the defect of interest.
+                Otherwise, uses the standard dilute limit approximation. Note
+                that when used with ``DefectEntry.equilibrium_concentration()``
+                here, only this defect itself is considered in the sum over
+                ``i`` in the denominator (as it has no knowledge of other
+                defect concentrations), but if used with
                 ``DefectThermodynamics.get_equilibrium_concentrations()`` or
                 ``DefectThermodynamics.get_fermi_level_and_concentrations()``
                 (recommended) then all defects in the system occupying the same
-                lattice site are considered.
-                If set to ``None`` (primarily intended for internal usage), the
-                standard dilute limit is used without capping the defect
-                concentration at the bulk site concentration.
+                lattice site are considered. If set to ``None`` (primarily
+                intended for internal usage), the standard dilute limit is used
+                without capping the defect concentration at the bulk site
+                concentration.
             **kwargs:
                 Additional keyword arguments to pass to
                 ``_parse_and_set_symmetries_and_degeneracies``, such as
@@ -2001,56 +2006,6 @@ def _guess_and_set_struct_oxi_states(structure: Structure) -> Structure | bool:
     return False  # if oxi states could not be guessed
 
 
-def _guess_and_set_struct_oxi_states_icsd_prob(
-    structure: Structure, try_without_max_sites: bool = False
-) -> Structure | bool:
-    """
-    Tries to guess (and set) the oxidation states of the input structure, using
-    the ``pymatgen``-tabulated ICSD oxidation state probabilities.
-
-    Args:
-        structure (|Structure|):
-            The structure for which to guess the oxidation states.
-        try_without_max_sites (bool):
-            Whether to try to guess the oxidation states
-            without using the ``max_sites=-1`` argument (``True``)(which
-            attempts to use the reduced composition for guessing oxi states) or
-            not (``False``; default).
-
-    Returns:
-        Structure:
-            The structure with oxidation states guessed and set, or ``False``
-            if oxidation states could not be guessed.
-    """
-    structure = structure.copy()  # don't modify original structure
-    if try_without_max_sites:
-        with contextlib.suppress(Exception):
-            structure.add_oxidation_state_by_guess()
-            # check all oxidation states are whole numbers:
-            if all(np.isclose(int(specie.oxi_state), specie.oxi_state) for specie in structure.species):
-                return structure
-
-    # else try to use the reduced cell since oxidation state assignment scales poorly with system size:
-    try:  # retry with broader guesses if oxi states are all zero or not whole numbers:
-        for kwargs in ({"max_sites": -1}, {"max_sites": -1, "all_oxi_states": True}, {}):
-            structure.add_oxidation_state_by_guess(**kwargs)
-            if not all(specie.oxi_state == 0 for specie in structure.species) and all(
-                np.isclose(int(specie.oxi_state), specie.oxi_state) for specie in structure.species
-            ):
-                break
-        if not all(np.isclose(int(specie.oxi_state), specie.oxi_state) for specie in structure.species):
-            return False  # non-integer (e.g. mixed-valence average) oxidation states from every guess
-    except Exception:
-        structure.add_oxidation_state_by_guess()
-
-    if all(hasattr(site.specie, "oxi_state") for site in structure.sites) and all(
-        isinstance(site.specie.oxi_state, int | float) for site in structure.sites
-    ):
-        return structure
-
-    return False
-
-
 def guess_and_set_struct_oxi_states(structure: Structure, try_without_max_sites: bool = False):
     """
     Tries to guess (and set) the oxidation states of the input structure, first
@@ -2068,8 +2023,8 @@ def guess_and_set_struct_oxi_states(structure: Structure, try_without_max_sites:
             probability guessing.
 
     Returns:
-        Structure: The structure with oxidation states guessed and set, or ``False``
-        if oxidation states could not be guessed.
+        Structure: The structure with oxidation states guessed and set, or
+        ``False`` if oxidation states could not be guessed.
     """
     if structure_with_oxi := _guess_and_set_struct_oxi_states(structure):
         return structure_with_oxi
@@ -2221,21 +2176,6 @@ def most_common_oxi(element_symbol: str) -> int:
     return next(iter(get_oxi_probabilities(element_symbol).keys()))
 
 
-def _guess_and_set_struct_oxi_states_icsd_prob_process(structure, queue, try_without_max_sites=False):
-    """
-    Implements the ``_guess_and_set_struct_oxi_states_icsd_prob`` function
-    above, but also putting the results into the supplied ``multiprocessing``
-    queue object (for use with timeouts via ``Process``).
-
-    For internal ``doped`` usage.
-    """
-    try:
-        structure_with_oxi = _guess_and_set_struct_oxi_states_icsd_prob(structure, try_without_max_sites)
-    except Exception:  # e.g. unknown elements; must put a result, else ``queue.get()`` hangs
-        structure_with_oxi = False
-    queue.put(structure_with_oxi or False)
-
-
 def _guess_and_set_oxi_states_with_timeout_icsd_prob(
     structure,
     timeout_1: float = 10,
@@ -2269,32 +2209,25 @@ def _guess_and_set_oxi_states_with_timeout_icsd_prob(
     """
     queue = _mp.SimpleQueue()
 
-    guess_oxi_process_wout_max_sites = _mp.Process(
-        target=_guess_and_set_struct_oxi_states_icsd_prob_process, args=(structure, queue, True)
-    )  # try without max sites first, if fails, try with max sites
-    guess_oxi_process_wout_max_sites.start()
-    guess_oxi_process_wout_max_sites.join(timeout=timeout_1)
-
-    if guess_oxi_process_wout_max_sites.is_alive():  # still running, revert to using max sites
-        guess_oxi_process_wout_max_sites.terminate()
-        guess_oxi_process_wout_max_sites.join()
-
+    # try without max sites first, if that times out, try with max sites:
+    for try_without_max_sites, timeout in ((True, timeout_1), (False, timeout_2)):
+        started = _mp.Event()
         guess_oxi_process = _mp.Process(
             target=_guess_and_set_struct_oxi_states_icsd_prob_process,
-            args=(structure, queue, False),
+            args=(structure, queue, try_without_max_sites, started),
         )
         guess_oxi_process.start()
-        guess_oxi_process.join(timeout=timeout_2)  # wait for pymatgen to guess oxi states,
-        # otherwise revert to all Defect oxi states being set to 0
+        # the timeouts are for the oxi state guessing itself, so first wait (up to 60 s) for the process to
+        # start up, which can be slow if run from a script importing ``doped`` (as it is then re-imported):
+        started.wait(60)
+        guess_oxi_process.join(timeout=timeout)  # wait for pymatgen to guess oxi states
+        if not guess_oxi_process.is_alive():
+            return queue.get()  # apply oxi states to structure
 
-        if guess_oxi_process.is_alive():
-            guess_oxi_process.terminate()
-            guess_oxi_process.join()
+        guess_oxi_process.terminate()  # still running
+        guess_oxi_process.join()
 
-            return False
-
-    # apply oxi states to structure:
-    return queue.get()
+    return False  # otherwise revert to all Defect oxi states being set to 0
 
 
 def _rough_oxi_state_cost_icsd_prob_from_comp(comp: str | Composition, max_sites=True) -> float:
@@ -2661,13 +2594,13 @@ class Defect(core.Defect):
                 (Default = False)
             ideal_threshold (float):
                 Threshold for increasing supercell size (beyond that which
-                satisfies ``min_image_distance`` and `min_atoms``) to achieve
+                satisfies ``min_image_distance`` and ``min_atoms``) to achieve
                 an ideal supercell matrix (i.e. a diagonal expansion of the
                 primitive or conventional cell). Supercells up to
-                ``1 + perfect_cell_threshold`` times larger (rounded up) are
-                trialled, and will instead be returned if they yield an ideal
-                transformation matrix (if ``sc_mat`` is ``None``).
-                (Default = 0.1; i.e. 10% larger than the minimum size)
+                ``1 + ideal_threshold`` times larger (rounded up) are trialled,
+                and will instead be returned if they yield an ideal
+                transformation matrix (if ``sc_mat`` is ``None``). (Default =
+                0.1; i.e. 10% larger than the minimum size)
             min_length (float):
                 Same as ``min_image_distance`` (kept for compatibility).
 

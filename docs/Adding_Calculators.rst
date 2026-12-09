@@ -36,6 +36,7 @@ and ``Outcar`` objects in :class:`~doped.core.DefectEntry` and
 backwards-compatibility conveniences for VASP users, and are always
 alternatives to the calculator-agnostic inputs (paths parsed via the
 backend, ``CalculationOutputs``, ``FermiDos``...) -- not requirements.
+TODO: Should change this? No VASP specific options, but can accept calculator-native objects and dynamically detect the type?
 
 Step 1: Output Parsing
 --------------------------
@@ -107,7 +108,7 @@ reference backend):
   auto-detection (e.g. ``["vasp_ncl", ..., "vasp_gam"]`` for VASP).
 - ``FILE_PARSING_ACTIONS``: ``{file type: what it is parsed for}``, for
   grouped multiple-files warnings.
-- ``get_planar_averaged_potentials(path, dir_type, quiet)`` /
+- ``get_planar_averaged_potentials(path, dir_type, quiet, transformation)`` /
   ``get_site_potentials(path, dir_type, quiet, outputs, total_energy)`` (and
   the corresponding ``PLANAR_POTENTIALS_FILE`` / ``SITE_POTENTIALS_FILE``
   file-name constants): lazy loading of charge-correction data, when not

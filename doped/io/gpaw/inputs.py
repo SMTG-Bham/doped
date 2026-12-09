@@ -242,7 +242,7 @@ class DefectDictSet:
         gpaw_kwargs = ",\n    ".join(f"{key}={value!r}" for key, value in settings.items())
 
         # GPAW only supports these hybrid functionals in plane-wave mode (failing at run time otherwise, or
-        # silently omitting the exact exchange in FD mode, as of GPAW 26.7.1b1):
+        # silently omitting the exact exchange in FD mode, as of GPAW 26.11.0):
         xc, mode = (  # (names, or dicts of their names & parameters)
             value if isinstance(value, dict) else {"name": value}
             for value in (settings.get("xc"), settings.get("mode"))

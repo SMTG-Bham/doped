@@ -1,0 +1,27 @@
+/* Tutorial thumbnail gallery (Tutorials.rst) */
+.tutorial-card .tutorial-thumb {
+    height: 170px;
+    object-fit: contain;
+    padding: 0.6rem;
+    background: #fff;
+    border-bottom: 1px solid #eee;
+}
+.tutorial-card {
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.tutorial-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.15) !important;
+}
+.tutorial-card .sd-card-title {
+    font-size: 0.95rem;
+    margin-bottom: 0;
+}
+.tutorial-card .sd-card-text {
+    font-size: 0.82rem;
+    color: #555;
+}
+.tutorial-card .sd-card-text a {
+    position: relative;
+    z-index: 2;  /* keep in-card links (e.g. Bilibili) clickable above the card's stretched link */
+}

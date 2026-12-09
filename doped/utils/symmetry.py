@@ -494,6 +494,34 @@ def summed_dist(
     return float(sum(dist if dist is not None else float("inf") for dist, _i, _j in site_mappings))
 
 
+def _get_min_dist(
+    structure: Structure, frac_coords: ArrayLike, other_frac_coords: ArrayLike | None = None
+) -> float:
+    """
+    Get the minimum (periodic) distance in Å between two sets of fractional
+    coordinates in ``structure``; by default between ``frac_coords`` and the
+    ``structure`` sites.
+
+    Args:
+        structure (|Structure|):
+            |Structure| (lattice) in which the coordinates are defined.
+        frac_coords (ArrayLike):
+            Fractional coordinates of the first site(s).
+        other_frac_coords (ArrayLike):
+            Fractional coordinates of the second site(s). Default is ``None``,
+            in which case the ``structure`` sites are used.
+
+    Returns:
+        float:
+            Minimum distance in Å between the two sets of sites (``np.inf`` if
+            either set is empty).
+    """
+    if other_frac_coords is None:
+        other_frac_coords = structure.frac_coords
+    dists = structure.lattice.get_all_distances(frac_coords, other_frac_coords)
+    return float(np.min(dists, initial=np.inf))
+
+
 def get_distance_matrix(fcoords: ArrayLike, lattice: Lattice) -> np.ndarray:
     """
     Get a matrix of the distances between the input fractional coordinates in
@@ -712,7 +740,7 @@ def doped_cluster_frac_coords(
                 -group_order_from_schoenflies(
                     point_symmetry_from_site(x, structure)
                 ),  # higher order = higher symmetry
-                -np.min(lattice.get_all_distances(x, structure.frac_coords), axis=1),
+                -_get_min_dist(structure, x),
                 *_frac_coords_sort_func(x),
             )
             for x in frac_coords
@@ -722,10 +750,9 @@ def doped_cluster_frac_coords(
             frac_coords_scores.items(), key=lambda x: (x[1][1], x[1][0], *x[1][2:])
         )
 
-        if (
-            np.min(lattice.get_all_distances(symmetry_favoured_site, structure.frac_coords), axis=1)
-            / np.min(lattice.get_all_distances(dist_favoured_site, structure.frac_coords), axis=1)
-        ) < symm_pref_dist_factor:
+        if _get_min_dist(structure, symmetry_favoured_site) < symm_pref_dist_factor * _get_min_dist(
+            structure, dist_favoured_site
+        ):
             unique_fcoords.append(dist_favoured_site)
         else:  # prefer symmetry over distance if difference is sufficiently small
             unique_fcoords.append(symmetry_favoured_site)
@@ -809,10 +836,11 @@ def _get_orientation_preserving_primitive(
     """
     Get the orientation-preserving primitive cell of ``structure`` (via
     ``spglib`` with ``no_idealize=True``, keeping the original Cartesian
-    orientation and origin), along with the integer primitive-to-supercell.
+    orientation and origin), along with the integer primitive-to-supercell
+    transformation matrix ``M``.
 
-    transformation matrix ``M`` (such that:
-    ``structure.lattice.matrix = M @ primitive.lattice.matrix``).
+    ``M`` is defined such that
+    ``structure.lattice.matrix = M @ primitive.lattice.matrix``.
 
     Returns ``None`` if ``structure`` is already primitive or ``spglib``
     primitive cell determination fails.
@@ -1279,7 +1307,7 @@ def get_min_dist_between_equiv_sites(
     if equiv_fcoords_1 is None or equiv_fcoords_2 is None:  # no mapping between host structure(s) and
         return np.inf  # primitive
 
-    return np.min(primitive.lattice.get_all_distances(equiv_fcoords_1, equiv_fcoords_2))
+    return _get_min_dist(primitive, equiv_fcoords_1, equiv_fcoords_2)
 
 
 def _get_symm_dataset_of_struct_with_all_equiv_sites(
@@ -1463,6 +1491,52 @@ def _schoenflies_point_symmetry(
     )
 
 
+def _get_supercell_to_prim_fold_map(
+    supercell: Structure,
+    primitive: Structure,
+    symprec: float = 0.01,
+    dist_tol_factor: float = 1.0,
+    strict: bool = True,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    Get the affine map ``f -> (f @ M + t) % 1`` taking fractional coordinates
+    in ``supercell`` to fractional coordinates in ``primitive``, as an ``(M,
+    t)`` tuple (``M`` being the integer supercell matrix relating the
+    lattices), or ``None`` if no ``StructureMatcher`` match is found.
+
+    If ``strict`` is ``True`` (default), strict ``StructureMatcher``
+    tolerances are used (see comments below), otherwise the default
+    (``doped``) ``StructureMatcher`` tolerances.
+    """
+    from doped.utils.configurations import get_transformation_from_s2_to_s1  # avoid circular import
+
+    if not strict:
+        transformation = get_transformation_from_s2_to_s1(supercell, primitive, attempt_supercell=True)
+    else:
+        # strict ``StructureMatcher`` tolerances, so that a successful match certifies a rigid isometry
+        # mapping every supercell atom onto a same-element primitive atom within ``symprec *
+        # dist_tol_factor`` Å (``stol`` is this distance tolerance in SM's normalised units: ``dist *
+        # (n/V)^(1/3)``). Any two such maps differ only by a symmetry operation of ``primitive``, so
+        # generated equivalent sites are independent of the choice made here. Cached (in
+        # ``get_transformation_from_s2_to_s1``), as the map depends only on the host pair and tolerances:
+        stol = symprec * dist_tol_factor * (len(supercell) / supercell.volume) ** (1 / 3)
+        transformation = get_transformation_from_s2_to_s1(
+            supercell,
+            primitive,
+            min_stol=stol,
+            max_stol=stol,  # min = max -> single strict trial, no upward stol scanning
+            ltol=1e-4,
+            angle_tol=0.01,
+            scale=False,  # don't rescale volumes; hydrostatic strain must fail the match
+            attempt_supercell=True,
+        )
+
+    if transformation is None:
+        return None
+    M, t, _mapping = transformation  # M: integer supercell matrix relating the lattices
+    return M, (-t @ M) % 1  # SM convention: prim_supercell_frac + t = supercell_frac
+
+
 def get_equiv_frac_coords_in_primitive(
     frac_coords: ArrayLike,
     primitive: Structure,
@@ -1511,35 +1585,16 @@ def get_equiv_frac_coords_in_primitive(
             ``equiv_coords``. ``None`` if no mapping between the primitive and
             supercell structures could be found.
     """
-    from doped.utils.configurations import get_transformation_from_s2_to_s1  # avoid circular import
-
-    # get the affine map ``f -> (f @ M + t) % 1`` taking supercell frac coords to primitive frac coords,
-    # using strict ``StructureMatcher`` tolerances so that a successful match certifies a rigid isometry
-    # mapping every supercell atom onto a same-element primitive atom within ``symprec * dist_tol_factor``
-    # Å (``stol`` is this distance tolerance in SM's normalised units: ``dist * (n/V)^(1/3)``). Any two
-    # such maps differ only by a symmetry operation of ``primitive``, so the generated equivalent sites are
-    # independent of the choice made here. Cached (in ``get_transformation_from_s2_to_s1``), as the map
-    # depends only on the host pair and tolerances:
-    stol = symprec * dist_tol_factor * (len(supercell) / supercell.volume) ** (1 / 3)
-    transformation = get_transformation_from_s2_to_s1(
-        supercell,
-        primitive,
-        min_stol=stol,
-        max_stol=stol,  # min = max -> single strict trial, no upward stol scanning
-        ltol=1e-4,
-        angle_tol=0.01,
-        scale=False,  # don't rescale volumes; hydrostatic strain must fail the match
-        attempt_supercell=True,
-    )
-    if transformation is None:
+    fold_map = _get_supercell_to_prim_fold_map(supercell, primitive, symprec, dist_tol_factor)
+    if fold_map is None:
         # no strict-tolerance match (e.g. distorted/noisy or independently-relaxed cells); retry with
         # default ``StructureMatcher`` tolerances (``ltol=0.2``, ``angle_tol=5``, ``scale=True``, scanning
         # ``stol`` upward to 0.3) -- the standard structure-equivalence criterion in ``doped`` -- so
         # approximately-equivalent hosts can still be folded, with the folded coordinates then symmetrised
         # and re-expanded below (handling small distortions of the input cells):
-        transformation = get_transformation_from_s2_to_s1(supercell, primitive, attempt_supercell=True)
+        fold_map = _get_supercell_to_prim_fold_map(supercell, primitive, strict=False)
 
-    if transformation is None:  # no mapping found even with default tolerances
+    if fold_map is None:  # no mapping found even with default tolerances
         warnings.warn(
             "Could not find a mapping between the primitive and supercell structures! You may need to "
             "tune the symprec/dist_tol parameters for this system."
@@ -1548,8 +1603,7 @@ def get_equiv_frac_coords_in_primitive(
 
     # affine fold map found, so fold the input site directly (any one orbit member suffices, as the
     # complete orbit is regenerated in the primitive cell below):
-    M, t, _mapping = transformation  # M: integer supercell matrix relating the lattices
-    translation = (-t @ M) % 1  # SM convention: prim_supercell_frac + t = supercell_frac
+    M, translation = fold_map
     dist_tol = symprec * dist_tol_factor
     # symmetrise the folded coords by averaging over their site-symmetry images, so a slightly-off-symmetry
     # input site folds to its ideal (symmetrized) primitive cell position:
@@ -2367,8 +2421,8 @@ def get_BCS_conventional_structure(
             ``tqdm`` progress bar object, to update progress. Default is
             ``None``.
         return_wyckoff_dict (bool):
-            Whether to return the Wyckoff label dict (as
-            ``{Wyckoff label: coordinates}``).
+            Whether to return the Wyckoff label dict (as ``{Wyckoff label:
+            coordinates}``).
 
     Returns:
         tuple[Structure, np.ndarray] | tuple[Structure, np.ndarray, dict[str, np.ndarray]]:
@@ -2997,9 +3051,9 @@ def _candidate_rotations_from_cluster(
             centre; that offset appears as nonzero ``t``, so image partners can
             sit up to ``~t_max`` farther from the origin than their anchors.
             Used to prune same-species image candidates;
-            ``dists[j] <= dists[anchor] + t_max + symprec``. If the origin
-            were exact, ``t_max`` could be ~0 (noise covered by ``symprec``).
-            Set by ``local_point_symmetry`` to its candidate translation bound.
+            ``dists[j] <= dists[anchor] + t_max + symprec``. If the origin were
+            exact, ``t_max`` could be ~0 (noise covered by ``symprec``). Set by
+            ``local_point_symmetry`` to its candidate translation bound.
             Default is 3.0 Å.
         min_leg (float):
             Minimum anchor-triangle leg length (in Å), ensuring a
@@ -3262,10 +3316,10 @@ def _ops_profile(rotations: Iterable[np.ndarray]) -> tuple:
 
     Returns:
         tuple:
-            Sorted tuple of ``((det, trace), count)`` pairs. E.g. for the
-            Td point group (``-43m``, order 24):
-            ``(((-1, -1), 6), ((-1, 1), 6), ((1, -1), 3), ((1, 0), 8),
-            ((1, 3), 1))`` (6 S4, 6 sigma_d, 3 C2, 8 C3, 1 E operations).
+            Sorted tuple of ``((det, trace), count)`` pairs. E.g. for the Td
+            point group (``-43m``, order 24): ``(((-1, -1), 6), ((-1, 1), 6),
+            ((1, -1), 3), ((1, 0), 8), ((1, 3), 1))`` (6 S4, 6 sigma_d, 3 C2, 8
+            C3, 1 E operations).
     """
     counts: dict[tuple[int, int], int] = {}
     for rotation in rotations:

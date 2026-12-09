@@ -3,6 +3,17 @@
 Supported Codes
 ===============
 
+``doped`` currently supports the following (DFT) codes, for generating
+calculation inputs and parsing calculation outputs:
+
+- ``VASP`` (``calculator="vasp"``): The default and most extensively tested
+  code, used throughout the :doc:`Tutorials` and :doc:`Tips` pages.
+- ``GPAW`` (``calculator="gpaw"``): Experimental; see the :doc:`GPAW_Support`
+  page for installation, usage and the current limitations.
+- ``Quantum ESPRESSO`` (``calculator="espresso"``): Experimental; see the
+  :ref:`notes below <Supported_Codes:Further Information>` on its default
+  functional and input structures.
+
 Most of ``doped`` (defect generation, site & symmetry analysis, finite-size
 charge corrections, thermodynamics, chemical potentials...) is independent of
 the code used for the underlying (DFT) calculations. The code-specific parts
@@ -16,9 +27,8 @@ the code used for the underlying (DFT) calculations. The code-specific parts
 - **Output parsing:** The ``calculator`` argument of |DefectsParser| and
   |CompetingPhasesAnalyzer|.
 
-``VASP`` is the default (``calculator="vasp"``) and most extensively tested
-code. This page summarises the key differences in the supported functionality
-and default settings between codes. To add support for another code, see
+This page summarises the key differences in the supported functionality and
+default settings between codes. To add support for another code, see
 :doc:`Adding_Calculators`.
 
 .. note::
@@ -46,9 +56,9 @@ Functionality
      - ``"gpaw"``
      - ``"espresso"``
    * - Defect supercell inputs
-     - ✓ (:class:`doped.io.vasp.inputs.DefectsSet`)
-     - ✓ (:class:`doped.io.gpaw.inputs.DefectsSet`)
-     - ✓ (:class:`doped.io.espresso.inputs.DefectsSet`)
+     - ✓ (:class:`~doped.io.vasp.inputs.DefectsSet`)
+     - ✓ (:class:`~doped.io.gpaw.inputs.DefectsSet`)
+     - ✓ (:class:`~doped.io.espresso.inputs.DefectsSet`)
    * - Defect calculation stages
      - ``vasp_gam`` (Γ-point only), ``vasp_nkred_std`` (hybrid DFT with
        ``NKRED``) and ``vasp_std`` relaxations, and ``vasp_ncl`` single-point
@@ -64,12 +74,9 @@ Functionality
      - ✓ (`k`-point convergence tests, relaxations and single-point
        calculations)
    * - Defect & competing phase parsing
-     - ✓ (|DefectsParser| & |CompetingPhasesAnalyzer|, from
-       ``vasprun.xml(.gz)`` files)
-     - ✓ (|DefectsParser| & |CompetingPhasesAnalyzer|, from ``.gpw`` restart
-       files)
-     - ✓ (|DefectsParser| & |CompetingPhasesAnalyzer|, from ``pw.x``
-       ``.xml(.gz)`` output files)
+     - ✓ (``vasprun.xml(.gz)`` files)
+     - ✓ (``.gpw`` restart files)
+     - ✓ (``pw.x`` ``.xml(.gz)`` output files)
    * - Finite-size charge corrections
      - Kumagai (eFNV; from ``OUTCAR(.gz)`` files) and Freysoldt (FNV; from
        ``LOCPOT(.gz)`` files)
@@ -171,10 +178,6 @@ Default Settings
 Further Information
 -------------------
 
-- ``VASP``: See the :doc:`Tutorials` and :doc:`Tips` pages, which use ``VASP``
-  throughout.
-- ``GPAW``: See the :doc:`GPAW_Support` page for installation, usage and the
-  current limitations (support is experimental).
 - ``Quantum ESPRESSO``: The default functional differs from that with ``VASP``
   and ``GPAW`` (semi-local, rather than hybrid, DFT), as ``pw.x`` only
   supports relaxations and non-collinear (SOC) calculations with hybrid

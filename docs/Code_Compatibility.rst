@@ -23,7 +23,7 @@ is currently provided for the codes listed on the :doc:`Supported_Codes` page (w
 differences in functionality and default settings between them), with ``VASP`` (as used in the tutorials)
 being the default. Structure files for essentially all other QM/DFT/ML codes can be easily generated using the
 :meth:`~pymatgen.core.structure.IStructure.to()` method for ``pymatgen`` 
-|Structure|\s or `ase I/O methods <https://wiki.fysik.dtu.dk/ase/ase/io/io.html#ase.io.write>`__, with the
+|Structure|\s or `ase I/O methods <https://docs.ase-lib.org/ase/io/io.html#ase.io.write>`__, with the
 |Structure| objects used for crystal structures in ``doped``.
 
 Direct I/O capabilities for other codes is a goal (such as ``CP2K``), accompanied by an update publication, so please

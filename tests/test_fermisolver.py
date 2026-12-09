@@ -551,9 +551,9 @@ class TestFermiSolverWithLoadedData(unittest.TestCase):
         """
         Test that the ``py-sc-fermi`` ``DOS`` is constructed with bandgap.
 
-        ``dos_cbm - thermo.vbm`` (the CBM position in the shifted energy
-        frame ``edos = dos.energies - thermo.vbm``), not
-        ``thermo.band_gap``, when the DOS VBM and the supercell VBM differ.
+        ``dos_cbm - thermo.vbm`` (the CBM position in the shifted energy frame
+        ``edos = dos.energies - thermo.vbm``), not ``thermo.band_gap``, when
+        the DOS VBM and the supercell VBM differ.
 
         Catches the bandgap-mismatch bug described in
         https://github.com/SMTG-Bham/doped/pull/151, where the conduction

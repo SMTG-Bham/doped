@@ -16,13 +16,11 @@ Install GPAW (which includes its PAW datasets) following the
 
 .. code-block:: bash
 
-   pip install git+https://gitlab.com/gpaw/gpaw.git  # until the next GPAW release
    pip install doped[gpaw]
 
-A ``GPAW`` version newer than 26.7.0 is required, as relaxations with hybrid
-functionals (the default) fail at the second ionic step with GPAW 26.7.0, so
-until the next ``GPAW`` release the development version is installed first, as
-above.
+``GPAW`` 26.11.0 or newer is required, as relaxations with hybrid functionals
+(the default) fail at the second ionic step with GPAW 26.7.0, and forces for
+spin-polarised hybrid calculations are incorrect in earlier versions.
 
 .. note::
 
@@ -135,6 +133,17 @@ If a relaxation is interrupted (e.g. by the job time limit), rerunning
 ``relax.py`` continues from the last step in ``relax.traj``. Delete
 ``relax.traj`` to restart from ``structure.cif``.
 
+.. warning::
+
+    With GPAW 26.11.0, the SCF cycle of spin-polarised hybrid calculations can
+    diverge in its first few iterations after the atoms have moved (i.e. from
+    the second ionic step of a relaxation), before converging again -- possibly
+    to a different magnetic state. It is therefore recommended to check the
+    total magnetic moment and SCF convergence in ``gpaw_output.txt`` along
+    relaxations of open-shell defects. Fixing the total magnetic moment (with
+    ``"fixmagmom": True`` in the ``occupations`` setting) prevents the change
+    of magnetic state.
+
 Converge the plane-wave cutoff, k-point sampling, supercell size, smearing and
 relaxation settings for the material being studied. The example settings are
 chosen to demonstrate the workflow and are not universal production settings.
@@ -153,7 +162,7 @@ calculation directory and stores the parsed entries in ``defect_dict``:
    parser = DefectsParser(
        output_path=".",
        bulk_path="MgO_bulk",
-       dielectric=8.8963,
+       dielectric=9.9934,
        calculator="gpaw",
    )
    defect_dict = parser.defect_dict

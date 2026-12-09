@@ -1,6 +1,7 @@
 # Configuration file for the Sphinx documentation builder.
 # build with ``sphinx-build . _build`` (add ``-b linkcheck`` to check links)
 
+import importlib
 import os
 import sys
 
@@ -78,6 +79,8 @@ html_theme = "renku"  # "sphinx_book_theme"
 # of the sidebar.
 html_logo = "Images/doped_logo_inverted.png"
 html_title = "doped"
+html_static_path = ["_static"]
+html_css_files = ["tutorial_gallery.css", "tables.css"]  # not custom.css; would overwrite renku theme's
 
 # If true, SmartyPants will be used to convert quotes and dashes to
 # typographically correct entities.
@@ -136,6 +139,7 @@ nitpick_ignore_regex = [  # note: these are full-match (i.e. ``re.fullmatch``) p
     ("py:class", r"(np|pd|plt|mpl|go)\..*"),  # abbreviated module names in docstring types
     ("py:class", r"pathlib\._local\..*"),  # ``pathlib.Path`` annotations, with python >= 3.13
     ("py:class", r"doped\.[\w.]*\._\w+"),  # private ``doped`` helper classes shown as bases (e.g. mixins)
+    ("py:.*", r"([\w.]+\.)?_\w+"),  # private functions/methods/constants, which are not in the API docs
     # packages with no (Python-domain) Sphinx inventories to link against:
     ("py:.*", r"(monty|tqdm|sympy|pydefect|vise|plotly|dscribe)\..*"),
     ("py:.*", r"pymatgen\.io\.espresso\..*"),
@@ -146,12 +150,22 @@ nitpick_ignore_regex = [  # note: these are full-match (i.e. ``re.fullmatch``) p
 _PMGAD_API_URL = "https://materialsproject.github.io/pymatgen-analysis-defects/api/"
 
 
+def _is_module(name):
+    # import rather than checking ``sys.modules``, as with ``sphinx-build -j`` autodoc imports modules in
+    # worker processes, while references are resolved in the main process
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        return False
+    return True
+
+
 def _link_pmgad_api(app, env, node, contnode):
     target = node.get("reftarget", "")
     if node.get("refdomain") != "py" or not target.startswith("pymatgen.analysis.defects."):
         return None
     parts = target.split(".")
-    n = max(i for i in range(3, len(parts) + 1) if ".".join(parts[:i]) in sys.modules)  # module path depth
+    n = max(i for i in range(3, len(parts) + 1) if _is_module(".".join(parts[:i])))  # module path depth
     uri = f"{_PMGAD_API_URL}{'/'.join(parts[:n])}.html#{'.'.join(parts[n:])}"  # pdoc anchors are qualnames
     return nodes.reference("", "", contnode, internal=False, refuri=uri.rstrip("#"))
 
@@ -200,7 +214,7 @@ rst_prolog = """
 .. |Defect| replace:: :class:`~doped.core.Defect`
 .. |DefectEntry| replace:: :class:`~doped.core.DefectEntry`
 .. |bulk_site_concentration| replace:: :attr:`DefectEntry.bulk_site_concentration <doped.core.DefectEntry.bulk_site_concentration>`
-.. |DefectsSet| replace:: :class:`~doped.vasp.DefectsSet`
+.. |DefectsSet| replace:: :class:`~doped.io.vasp.inputs.DefectsSet`
 .. |get_orientational_degeneracy| replace:: :func:`~doped.utils.symmetry.get_orientational_degeneracy()`
 .. |point_symmetry_from_defect_entry| replace:: :func:`~doped.utils.symmetry.point_symmetry_from_defect_entry()`
 .. |get_X_rich_poor_limit| replace:: :func:`~doped.chemical_potentials.get_X_rich_poor_limit`
@@ -212,6 +226,7 @@ rst_prolog = """
 .. |Vasprun| replace:: :class:`~pymatgen.io.vasp.outputs.Vasprun`
 .. |Procar| replace:: :class:`~pymatgen.io.vasp.outputs.Procar`
 .. |Outcar| replace:: :class:`~pymatgen.io.vasp.outputs.Outcar`
+.. |Locpot| replace:: :class:`~pymatgen.io.vasp.outputs.Locpot`
 .. |StructureMatcher| replace:: :class:`~pymatgen.core.structure_matcher.StructureMatcher`
 .. |VaspInputSet| replace:: :class:`~pymatgen.io.vasp.sets.VaspInputSet`
 .. |StructureMatcher_scan_stol| replace:: :func:`~doped.utils.efficiency.StructureMatcher_scan_stol`
