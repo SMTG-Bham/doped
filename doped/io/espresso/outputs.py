@@ -1304,8 +1304,25 @@ def _get_pwxml_dict_without_heavy_arrays(pwxml: PWxml) -> dict:
     return {**{k: v for k, v in pwxml_dict.items() if k != "output"}, "output": output}
 
 
+def _get_planar_averages(
+    volumetric_data: VolumetricData, transformation: dict | None = None, scale: float = 1.0
+) -> dict[str, np.ndarray]:
+    """
+    Get the planar averages of ``volumetric_data`` along each lattice vector
+    (of the re-oriented cell, if ``transformation`` is given; see
+    :func:`~doped.io.utils.get_transformed_planar_averages`), multiplied by
+    ``scale`` (e.g. ``Ry_to_eV`` for ``pp.x`` cube data).
+    """
+    data = volumetric_data.data["total"]
+    if transformation:
+        averages = _io_utils.get_transformed_planar_averages(data, **transformation)
+    else:
+        averages = {str(k): volumetric_data.get_average_along_axis(k) for k in [0, 1, 2]}
+    return {k: v * scale for k, v in averages.items()}
+
+
 def get_planar_averaged_potentials(
-    path: PathLike, dir_type: str = "bulk", quiet: bool = False
+    path: PathLike, dir_type: str = "bulk", quiet: bool = False, transformation: dict | None = None
 ) -> dict[str, np.ndarray]:
     """
     Get the planar-averaged electrostatic potentials along each lattice vector
@@ -1322,6 +1339,12 @@ def get_planar_averaged_potentials(
         quiet (bool):
             Whether to skip the multiple-files warning if several matching
             files are found. Default is ``False``.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages along the lattice vectors of a
+            re-oriented supercell (see ``orient_defect_supercell_like_bulk``).
+            Default is ``None`` (no transformation).
 
     Returns:
         dict[str, np.ndarray]:
@@ -1337,13 +1360,11 @@ def get_planar_averaged_potentials(
             action="parse the electrostatic potential and compute the FNV charge correction.",
             dir_type=dir_type,
         )
-    cube = get_cube(cube_path)
-
     # ``pp.x`` writes the potential in Ry, and ``VolumetricData.from_cube`` converts only the lattice
     # (bohr -> Å), reading the volumetric data verbatim -- so convert to eV here, to match the ``LOCPOT``
     # convention expected by the FNV correction. The cube sign convention already matches ``LOCPOT``, so
     # no sign flip (unlike ``get_atomic_site_potentials``, which negates both for the eFNV convention):
-    return {str(k): cube.get_average_along_axis(k) * Ry_to_eV for k in [0, 1, 2]}
+    return _get_planar_averages(get_cube(cube_path), transformation, scale=Ry_to_eV)
 
 
 def get_site_potentials(
@@ -1414,6 +1435,7 @@ def get_potentials_from_input(
     dir_type: str = "",
     entry_energy: float | None = None,
     run_metadata: dict | None = None,
+    transformation: dict | None = None,
     beta: float | dict[str, float] | None = None,
 ):
     r"""
@@ -1451,6 +1473,14 @@ def get_potentials_from_input(
         run_metadata (dict):
             Accepted for protocol compatibility and **ignored**; see
             ``entry_energy``.
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`, to
+            instead get the planar averages of a cube (path or
+            ``VolumetricData`` object) along the lattice vectors of a
+            re-oriented supercell (see ``orient_defect_supercell_like_bulk``).
+            Already-parsed potentials are returned as-is. Default is ``None``
+            (no transformation).
         beta (float):
             Gaussian broadening width in Å, used when sampling the atomic site
             potentials (only used for ``potential_type="site"``). Default is
@@ -1465,14 +1495,15 @@ def get_potentials_from_input(
     if isinstance(potentials_input, PathLike):
         if os.path.isdir(potentials_input):  # calculation directory; locate the cube within it
             if potential_type == "planar":
-                return get_planar_averaged_potentials(potentials_input, dir_type=dir_type)
+                return get_planar_averaged_potentials(
+                    potentials_input, dir_type=dir_type, transformation=transformation
+                )
             return get_site_potentials(potentials_input, dir_type=dir_type, beta=beta)
 
         if potential_type == "planar":  # direct path to a ``.cube(.gz)`` file
-            cube = get_cube(potentials_input)
             # Ry -> eV, to match the ``LOCPOT`` convention expected by the FNV correction (as in
             # ``get_planar_averaged_potentials``); no sign flip, as the cube sign already matches:
-            return {str(k): cube.get_average_along_axis(k) * Ry_to_eV for k in [0, 1, 2]}
+            return _get_planar_averages(get_cube(potentials_input), transformation, scale=Ry_to_eV)
         return get_atomic_site_potentials(potentials_input, beta=beta)["site_potentials"]
 
     if isinstance(potentials_input, VolumetricData):
@@ -1481,7 +1512,7 @@ def get_potentials_from_input(
         # parsed by the user with ``VolumetricData.from_cube`` is still in Ry, so should be supplied
         # as a *path* here instead, so that the Ry -> eV conversion is applied:
         if potential_type == "planar":
-            return {str(k): potentials_input.get_average_along_axis(k) for k in [0, 1, 2]}
+            return _get_planar_averages(potentials_input, transformation)
         return get_atomic_site_potentials(potentials_input, beta=beta)["site_potentials"]
 
     if not isinstance(potentials_input, dict | list | np.ndarray):
