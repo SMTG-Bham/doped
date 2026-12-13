@@ -1514,8 +1514,8 @@ def get_ccd_correction(
             calculation (in charge state ``q``), or the corresponding
             ``pymatgen`` |Outcar| object. If the site potentials of the
             displaced or relaxed structures are not available, only the point
-            charge term of the correction is computed (with a warning;
-            ``"point_charge_only"`` is then set in the ``metadata``).
+            charge term of the correction is computed (with a warning, and
+            ``"point_charge_only"`` set in the ``metadata``).
         defect_outcar (PathLike or |Outcar|):
             Path to the ``VASP`` ``OUTCAR`` file from the `relaxed` structure
             calculation (in charge state ``q``), or the corresponding
@@ -1551,24 +1551,12 @@ def get_ccd_correction(
         energy and potentials of the effective charge) and
         ``effective_charge`` in the ``metadata``.
     """
-    if unused := [k for k in ("bulk_outcar", "bulk_supercell") if k in kwargs]:
-        raise ValueError(
-            f"{' and '.join(f'`{k}`' for k in unused)} cannot be used with the configuration coordinate "
-            f"diagram correction, for which the reference is the relaxed structure calculation in the "
-            f"same charge state (`defect_entry`, or `defect_supercell` and `defect_outcar`), rather than "
-            f"the bulk supercell."
-        )
-    if defect_entry is not None and (
-        conflicting := [k for k in ("charge_state", "defect_supercell") if k in kwargs]
-    ):
-        raise ValueError(
-            f"{' and '.join(f'`{k}`' for k in conflicting)} should only be provided if `defect_entry` is "
-            f"`None`; otherwise the charge state and relaxed structure of `defect_entry` are used."
-        )
     defect_coords = kwargs.pop("defect_coords", None)
     if defect_entry is None:  # bare calculation outputs for the relaxed structure
-        charge_state = kwargs.pop("charge_state", None)
-        relaxed_supercell = kwargs.pop("defect_supercell", None)
+        charge_state, relaxed_supercell = (
+            kwargs.pop("charge_state", None),
+            kwargs.pop("defect_supercell", None),
+        )
         calculation_metadata: dict = {}
         if charge_state is None or relaxed_supercell is None:
             raise ValueError(
@@ -1585,18 +1573,11 @@ def get_ccd_correction(
         dielectric = calculation_metadata.get("dielectric")
         _check_if_None_and_raise_error_if_so(dielectric, "Dielectric constant", "dielectric")
 
-    charge_difference = charge_state - other_charge_state
-    effective_charge = charge_difference * displacement
-    if point_charges:  # multiple point charges for the charge difference; scaled to the effective charges
-        if not np.isclose(total := sum(q for q, _coords in point_charges), charge_difference):
-            raise ValueError(
-                f"The sum of the supplied point charges ({total:+.3f}) does not match the charge "
-                f"difference of the two states (`charge_state - other_charge_state` = "
-                f"{charge_difference:+.3f})!"
-            )
+    effective_charge = (charge_state - other_charge_state) * displacement
+    if point_charges:  # (for the charge difference of the two states)
         point_charges = [(q * displacement, coords) for q, coords in point_charges]
 
-    # eFNV with the displaced / relaxed structures (in the same charge state) as the 'defect' / 'bulk':
+    # eFNV for the effective charge, with the displaced / relaxed structures as the 'defect' / 'bulk':
     efnv_entry = _get_bare_defect_entry(
         effective_charge,
         defect_coords,
@@ -1604,35 +1585,23 @@ def get_ccd_correction(
         defect_supercell=displaced_supercell,
         bulk_supercell=relaxed_supercell,
     )
-    for key, outcar, site_potentials in [
-        ("defect", displaced_outcar, None),
-        ("bulk", defect_outcar, calculation_metadata.get("defect_site_potentials")),
-    ]:
-        if outcar is not None:
-            site_potentials = _check_if_pathlike_and_get_locpot_or_core_pots(  # noqa: PLW2901
+    efnv_entry.calculation_metadata = {  # site potentials (parsed once, for both dielectric tensors)
+        "defect_site_potentials": displaced_outcar,
+        "bulk_site_potentials": calculation_metadata.get("defect_site_potentials")
+        if defect_outcar is None
+        else defect_outcar,
+    }
+    for key, outcar in efnv_entry.calculation_metadata.items():
+        if isinstance(outcar, PathLike | Outcar):
+            efnv_entry.calculation_metadata[key] = _check_if_pathlike_and_get_locpot_or_core_pots(
                 outcar, obj_type="outcar", dir_type="defect"
             )
-        if site_potentials is not None:
-            efnv_entry.calculation_metadata[f"{key}_site_potentials"] = site_potentials
-
-    defect_region_radius = kwargs.pop("defect_region_radius", None)
-    efnv_results = []
-    for eps in (ion_clamped_dielectric, dielectric):
-        with warnings.catch_warnings():  # point-charge-only warning, if applicable, is given below
-            warnings.filterwarnings("ignore", message="The site potentials")
-            efnv_results.append(
-                get_kumagai_correction(
-                    efnv_entry,
-                    eps,
-                    defect_region_radius=defect_region_radius,
-                    point_charges=point_charges,
-                    verbose=False,
-                    **kwargs,
-                )
-            )
-        defect_region_radius = (
-            efnv_results[0].metadata["pydefect_ExtendedFnvCorrection"].defect_region_radius
+    efnv_results = [  # (``bulk_outcar`` not applicable here, with the relaxed structure as the reference)
+        get_kumagai_correction(
+            efnv_entry, eps, bulk_outcar=None, point_charges=point_charges, verbose=False, **kwargs
         )
+        for eps in (ion_clamped_dielectric, dielectric)
+    ]
 
     # point charge energy and potentials of the effective charge; the differences of those with the
     # ion-clamped and total dielectric tensors:
@@ -1653,22 +1622,17 @@ def get_ccd_correction(
             for site, total_site in zip(efnv_ion_clamped.sites, efnv_total.sites, strict=True)
         ],
     )
+    metadata = {  # (with ``point_charge_only`` and/or ``point_charges``, if applicable)
+        **efnv_results[0].metadata,
+        "pydefect_ExtendedFnvCorrection": ccd_correction,
+        "effective_charge": effective_charge,
+    }
     result = CorrectionResult(
-        correction_energy=ccd_correction.correction_energy,
-        metadata={"pydefect_ExtendedFnvCorrection": ccd_correction, "effective_charge": effective_charge},
+        correction_energy=ccd_correction.point_charge_correction
+        if "point_charge_only" in metadata
+        else ccd_correction.correction_energy,
+        metadata=metadata,
     )
-    if point_charges:  # store the (effective) multiple point charge model, for reproducibility
-        result.metadata["point_charges"] = efnv_results[0].metadata["point_charges"]
-    if "point_charge_only" in efnv_results[0].metadata:
-        result.correction_energy = ccd_correction.point_charge_correction
-        result.metadata["point_charge_only"] = True
-        if effective_charge:
-            warnings.warn(
-                "The site potentials (from the `OUTCAR` files of the displaced and relaxed structure "
-                "calculations) are not available, so only the point charge term of the configuration "
-                "coordinate diagram correction is computed, without the potential alignment term."
-            )
-
     if verbose:
         print(
             f"Calculated configuration coordinate diagram correction is {result.correction_energy:.3f} eV"

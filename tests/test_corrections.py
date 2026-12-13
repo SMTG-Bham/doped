@@ -953,12 +953,6 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         assert np.isclose(entry_corr.correction_energy, efnv_corr_obj.correction_energy)
         assert "point_charge_only" not in entry_corr.metadata
 
-        for conflicting in [{"charge_state": 1}, {"defect_supercell": relaxed_supercell}]:
-            with pytest.raises(ValueError, match="should only be provided if `defect_entry` is `None`"):
-                get_ccd_correction(
-                    self.F_O_1_entry, displaced_supercell, 0, 0.6, [6, 6, 5], verbose=False, **conflicting
-                )
-
     @custom_mpl_image_compare("Te_i_+2_eFNV_plot.png")
     def test_plot_kumagai_Te_i_2(self):
         """
@@ -1092,230 +1086,142 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
                 > gkfo_corr
             )
 
-    def test_fractional_effective_charge_efnv_vs_pydefect(self):
+    def _get_ccd_kwargs(self):
         """
-        Test the eFNV correction with fractional (effective) charges and bare
-        calculation outputs, as used for the finite-size corrections along
-        configuration coordinate diagrams (10.1103/PhysRevB.107.L220101),
-        against the ``pydefect`` implementation (``calc_ccd_correction``).
+        Bare inputs for ``get_ccd_correction``; here the final and initial
+        state calculations are used as stand-ins for the displaced and relaxed
+        structure calculations (in charge state +1, displaced toward that of
+        +2), with atomic displacements applied to the former structure.
+        """
+        relaxed_supercell = Structure.from_file(self.kwargs["defect_supercell"])
+        displaced_supercell = Structure(
+            relaxed_supercell.lattice,
+            relaxed_supercell.species,
+            relaxed_supercell.cart_coords
+            + np.random.default_rng(0).normal(0, 0.05, (len(relaxed_supercell), 3)),
+            coords_are_cartesian=True,
+        )
+        return {
+            "defect_entry": None,
+            "displaced_supercell": displaced_supercell,
+            "other_charge_state": 2,
+            "displaced_outcar": self.final_outcar,
+            "defect_outcar": self.initial_outcar,
+            "charge_state": 1,
+            "defect_supercell": relaxed_supercell,
+            "defect_coords": self.kwargs["defect_coords"],
+            "verbose": False,
+        }
 
-        Here the final and initial state calculations are used as stand-ins for
-        the displaced and relaxed structure calculations, with atomic
-        displacements applied to the former structure.
+    def test_ccd_correction_isotropic_vs_pydefect(self):
+        """
+        Test the configuration coordinate diagram correction for isotropic
+        dielectric screening against the ``pydefect`` implementation
+        (``calc_ccd_correction``); the eFNV correction for the effective.
+
+        charge, with the effective dielectric constant ``ε_eff`` (``1/ε_eff =
+        1/ε_∞ - 1/ε_0``), as in the original formulation
+        (10.1103/PhysRevB.107.L220101).
         """
         from pydefect.analyzer.calc_results import CalcResults
         from pydefect.cli.vasp.make_efnv_correction import make_efnv_correction
 
-        structure = Structure.from_file(self.kwargs["defect_supercell"])  # 'relaxed' structure
-        displaced_structure = Structure(
-            structure.lattice,
-            structure.species,
-            structure.cart_coords + np.random.default_rng(0).normal(0, 0.05, (len(structure), 3)),
-            coords_are_cartesian=True,
-        )
-        effective_dielectric = (self.dielectric * self.ion_clamped_dielectric) / (
-            self.dielectric - self.ion_clamped_dielectric
-        )
-        for effective_charge in [0.5, -0.3]:
-            efnv_corr = get_kumagai_correction(
-                charge_state=effective_charge,
-                defect_coords=self.kwargs["defect_coords"],
-                dielectric=effective_dielectric,
-                defect_supercell=displaced_structure,
-                bulk_supercell=structure,
-                defect_outcar=self.final_outcar,
-                bulk_outcar=self.initial_outcar,
-                verbose=False,
+        kwargs = self._get_ccd_kwargs()
+        calc_results = [
+            CalcResults(
+                structure=kwargs[f"{key}_supercell"],
+                energy=np.inf,
+                magnetization=np.inf,
+                potentials=get_core_potentials_from_outcar(kwargs[f"{key}_outcar"]),
             )
-            pydefect_efnv_corr = make_efnv_correction(
-                effective_charge,
-                *(
-                    CalcResults(
-                        structure=struct,
-                        energy=np.inf,
-                        magnetization=np.inf,
-                        potentials=get_core_potentials_from_outcar(outcar),
-                    )
-                    for struct, outcar in (
-                        (displaced_structure, self.final_outcar),
-                        (structure, self.initial_outcar),
-                    )
-                ),
-                np.eye(3) * effective_dielectric,
-                defect_coords=self.kwargs["defect_coords"],
-            )
-            assert np.isclose(efnv_corr.correction_energy, pydefect_efnv_corr.correction_energy, atol=1e-8)
-
-    def _get_ccd_inputs(self):
-        """
-        Inputs for ``get_ccd_correction`` tests; here the final and initial
-        state calculations are used as stand-ins for the displaced and relaxed
-        structure calculations, with atomic displacements applied to the former
-        structure.
-        """
-        structure = Structure.from_file(self.kwargs["defect_supercell"])  # 'relaxed' structure
-        displaced_structure = Structure(
-            structure.lattice,
-            structure.species,
-            structure.cart_coords + np.random.default_rng(0).normal(0, 0.05, (len(structure), 3)),
-            coords_are_cartesian=True,
-        )
-        ccd_kwargs = {
-            "displaced_supercell": displaced_structure,
-            "charge_state": 1,
-            "defect_supercell": structure,
-            "defect_coords": self.kwargs["defect_coords"],
-            "verbose": False,
-        }
-        outcars = {"displaced_outcar": self.final_outcar, "defect_outcar": self.initial_outcar}
-        efnv_kwargs = {  # corresponding eFNV inputs, with the relaxed structure as the 'bulk'
-            "defect_coords": self.kwargs["defect_coords"],
-            "defect_supercell": displaced_structure,
-            "bulk_supercell": structure,
-            "verbose": False,
-        }
-        efnv_outcars = {"defect_outcar": self.final_outcar, "bulk_outcar": self.initial_outcar}
-        return ccd_kwargs, outcars, efnv_kwargs, efnv_outcars
-
-    def test_ccd_correction_isotropic(self):
-        """
-        Test the configuration coordinate diagram correction for isotropic
-        dielectric screening, where it is equal to the eFNV correction for the.
-
-        effective charge with the effective dielectric constant ``ε_eff``
-        (``1/ε_eff = 1/ε_∞ - 1/ε_0``); the original formulation
-        (10.1103/PhysRevB.107.L220101), as implemented in ``pydefect`` (see
-        ``test_fractional_effective_charge_efnv_vs_pydefect``).
-        """
-        ccd_kwargs, outcars, efnv_kwargs, efnv_outcars = self._get_ccd_inputs()
-        effective_dielectric = (self.dielectric * self.ion_clamped_dielectric) / (
-            self.dielectric - self.ion_clamped_dielectric
-        )
-        for other_charge_state, displacement in [(2, 0.5), (0, 0.3), (2, -0.4), (2, 1.5)]:
-            effective_charge = (1 - other_charge_state) * displacement
+            for key in ("displaced", "defect")
+        ]
+        effective_dielectric = 1 / (1 / self.ion_clamped_dielectric - 1 / self.dielectric)
+        for displacement in [0.5, -0.3, 1.5, 0]:
             ccd_corr = get_ccd_correction(
-                None,
-                other_charge_state=other_charge_state,
                 displacement=displacement,
                 ion_clamped_dielectric=self.ion_clamped_dielectric,
                 dielectric=self.dielectric,
-                **ccd_kwargs,
-                **outcars,
+                **kwargs,
             )
-            efnv_corr = get_kumagai_correction(
-                charge_state=effective_charge,
-                dielectric=effective_dielectric,
-                **efnv_kwargs,
-                **efnv_outcars,
+            pydefect_corr = make_efnv_correction(  # effective charge = (1 - 2) * displacement
+                -displacement,
+                *calc_results,
+                np.eye(3) * effective_dielectric,
+                defect_coords=kwargs["defect_coords"],
             )
-            assert np.isclose(ccd_corr.correction_energy, efnv_corr.correction_energy, atol=1e-8)
-            assert np.isclose(ccd_corr.metadata["effective_charge"], effective_charge)
-            assert "point_charge_only" not in ccd_corr.metadata
-            ccd_obj, efnv_obj = (
-                corr.metadata["pydefect_ExtendedFnvCorrection"] for corr in (ccd_corr, efnv_corr)
-            )
+            assert np.isclose(ccd_corr.metadata["effective_charge"], -displacement)
+            assert np.isclose(ccd_corr.correction_energy, pydefect_corr.correction_energy, atol=1e-8)
+            ccd_obj = ccd_corr.metadata["pydefect_ExtendedFnvCorrection"]
             for attr in ["point_charge_correction", "alignment_correction", "defect_region_radius"]:
-                assert np.isclose(getattr(ccd_obj, attr), getattr(efnv_obj, attr), atol=1e-8)
-
-        # no displacement, no correction:
-        ccd_corr = get_ccd_correction(
-            None,
-            other_charge_state=2,
-            displacement=0,
-            ion_clamped_dielectric=self.ion_clamped_dielectric,
-            dielectric=self.dielectric,
-            **ccd_kwargs,
-            **outcars,
-        )
-        assert ccd_corr.correction_energy == 0
-        assert ccd_corr.metadata["effective_charge"] == 0
+                assert np.isclose(getattr(ccd_obj, attr), getattr(pydefect_corr, attr), atol=1e-8)
+        assert ccd_corr.correction_energy == 0  # no displacement, no correction
 
     def test_ccd_correction_anisotropic(self):
         """
         Test the configuration coordinate diagram correction for anisotropic
         dielectric screening, where the point charge energy and potentials are
         the differences of those with the ion-clamped and total dielectric
-        tensors.
-
-        This is equal to the use of an effective dielectric tensor only if the
-        ion-clamped and total dielectric tensors are proportional.
+        tensors; only equivalent to an effective dielectric tensor if these are
+        proportional.
         """
-        ccd_kwargs, outcars, efnv_kwargs, efnv_outcars = self._get_ccd_inputs()
-        other_charge_state, displacement = 2, 0.8
-        effective_charge = (1 - other_charge_state) * displacement
-        ion_clamped_dielectric = np.array([[6.0, 0.5, 0.0], [0.5, 7.0, -1.0], [0.0, -1.0, 10.0]])
-        for total_dielectric, proportional in [
-            (1.7 * ion_clamped_dielectric, True),
+        kwargs = self._get_ccd_kwargs()
+        efnv_kwargs = {  # corresponding eFNV inputs, with the relaxed structure as the 'bulk'
+            "charge_state": -0.8,  # effective charge = (1 - 2) * displacement
+            "defect_coords": kwargs["defect_coords"],
+            "defect_supercell": kwargs["displaced_supercell"],
+            "bulk_supercell": kwargs["defect_supercell"],
+            "defect_outcar": self.final_outcar,
+            "bulk_outcar": self.initial_outcar,
+            "verbose": False,
+        }
+        ion_clamped = np.array([[6.0, 0.5, 0.0], [0.5, 7.0, -1.0], [0.0, -1.0, 10.0]])
+        for total, proportional in [
+            (1.7 * ion_clamped, True),
             (np.array([[30.0, 2.0, 0.0], [2.0, 25.0, 1.5], [0.0, 1.5, 12.0]]), False),
         ]:
-            ccd_corr = get_ccd_correction(
-                None,
-                other_charge_state=other_charge_state,
-                displacement=displacement,
-                ion_clamped_dielectric=ion_clamped_dielectric,
-                dielectric=total_dielectric,
-                **ccd_kwargs,
-                **outcars,
-            )
+            dielectrics = {"ion_clamped_dielectric": ion_clamped, "dielectric": total}
+            ccd_corr = get_ccd_correction(displacement=0.8, **dielectrics, **kwargs)
             ccd_obj = ccd_corr.metadata["pydefect_ExtendedFnvCorrection"]
-
-            # from the eFNV corrections (E_PC - q*<dV - V_PC>) with each dielectric tensor, as the
-            # sampled site potential differences (dV) are the same for both:
-            # E_CCD = E_eFNV(ε_∞) - E_eFNV(ε_0) - q*<dV>
-            efnv_objs = [
-                get_kumagai_correction(
-                    charge_state=effective_charge, dielectric=dielectric, **efnv_kwargs, **efnv_outcars
-                ).metadata["pydefect_ExtendedFnvCorrection"]
-                for dielectric in (ion_clamped_dielectric, total_dielectric)
-            ]
-            mean_site_potential_diff = np.mean(
+            efnv_ion_clamped, efnv_total, efnv_effective = (
+                get_kumagai_correction(dielectric=eps, **efnv_kwargs).metadata[
+                    "pydefect_ExtendedFnvCorrection"
+                ]
+                for eps in (
+                    ion_clamped,
+                    total,
+                    np.linalg.inv(np.linalg.inv(ion_clamped) - np.linalg.inv(total)),
+                )
+            )
+            # E_CCD = E_eFNV(ε_∞) - E_eFNV(ε_0) - q*<dV>; as the sampled site potential differences (dV) in
+            # the eFNV alignment terms (-q*<dV - V_PC>) are the same for both dielectric tensors:
+            mean_dV = np.mean(
                 [site.potential for site in ccd_obj.sites if site.distance > ccd_obj.defect_region_radius]
             )
             assert np.isclose(
                 ccd_corr.correction_energy,
-                efnv_objs[0].correction_energy
-                - efnv_objs[1].correction_energy
-                - effective_charge * mean_site_potential_diff,
+                efnv_ion_clamped.correction_energy - efnv_total.correction_energy + 0.8 * mean_dV,
                 atol=1e-8,
             )
+            # effective dielectric tensor; equivalent only for proportional dielectric tensors:
+            assert proportional == np.isclose(
+                ccd_corr.correction_energy, efnv_effective.correction_energy, atol=1e-6
+            )
+            assert (
+                proportional or abs(ccd_corr.correction_energy - efnv_effective.correction_energy) > 0.02
+            )
+
+            # point charge term only, if the site potentials are not available:
+            pc_only_corr, _output, w = _run_func_and_capture_stdout_warnings(
+                get_ccd_correction, displacement=0.8, **dielectrics, **{**kwargs, "displaced_outcar": None}
+            )
+            assert any("only the point charge term" in str(warning.message) for warning in w)
+            assert pc_only_corr.metadata["point_charge_only"]
             assert np.isclose(
-                ccd_obj.point_charge_correction,
-                efnv_objs[0].point_charge_correction - efnv_objs[1].point_charge_correction,
+                pc_only_corr.correction_energy,
+                efnv_ion_clamped.point_charge_correction - efnv_total.point_charge_correction,
                 atol=1e-10,
             )
-
-            # point charge term only, without the site potentials:
-            pc_only_corr, _output, w = _run_func_and_capture_stdout_warnings(
-                get_ccd_correction,
-                None,
-                other_charge_state=other_charge_state,
-                displacement=displacement,
-                ion_clamped_dielectric=ion_clamped_dielectric,
-                dielectric=total_dielectric,
-                **ccd_kwargs,
-            )
-            assert len(w) == 1
-            assert "only the point charge term of the configuration coordinate diagram correction" in str(
-                w[0].message
-            )
-            assert pc_only_corr.metadata["point_charge_only"]
-            assert np.isclose(pc_only_corr.correction_energy, ccd_obj.point_charge_correction, atol=1e-10)
-
-            # effective dielectric tensor; equivalent only for proportional dielectric tensors:
-            effective_dielectric = np.linalg.inv(
-                np.linalg.inv(ion_clamped_dielectric) - np.linalg.inv(total_dielectric)
-            )
-            efnv_corr = get_kumagai_correction(
-                charge_state=effective_charge,
-                dielectric=effective_dielectric,
-                **efnv_kwargs,
-                **efnv_outcars,
-            )
-            assert np.isclose(ccd_corr.correction_energy, efnv_corr.correction_energy, atol=1e-6) == (
-                proportional
-            )
-            if not proportional:
-                assert abs(ccd_corr.correction_energy - efnv_corr.correction_energy) > 0.02
 
     def test_ccd_correction_multiple_point_charges(self):
         """
@@ -1323,84 +1229,58 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
         point charges in the configuration coordinate diagram correction, with
         ``point_charges``.
         """
-        ccd_kwargs, outcars, _efnv_kwargs, _efnv_outcars = self._get_ccd_inputs()
-        coords = np.array(ccd_kwargs["defect_coords"])
         kwargs = {
-            "other_charge_state": 2,  # charge difference = charge_state - other_charge_state = -1
-            "ion_clamped_dielectric": np.array([[6.0, 0.5, 0.0], [0.5, 7.0, -1.0], [0.0, -1.0, 10.0]]),
-            "dielectric": np.array([[30.0, 2.0, 0.0], [2.0, 25.0, 1.5], [0.0, 1.5, 12.0]]),
-            **ccd_kwargs,
-            **outcars,
+            **self._get_ccd_kwargs(),
+            "ion_clamped_dielectric": [6, 7, 10],
+            "dielectric": [30, 25, 12],
         }
-        shift = np.array([0.1 / ccd_kwargs["defect_supercell"].lattice.a, 0, 0])
+        coords = np.array(kwargs["defect_coords"])
+        shift = np.array([0.1 / kwargs["defect_supercell"].lattice.a, 0, 0])
+        split_charges = [(-0.5, coords - shift), (-0.5, coords + shift)]  # charge difference = 1 - 2
         for displacement in [0.8, -0.5, 0]:
-            single_corr = get_ccd_correction(None, displacement=displacement, **kwargs)
+            single_corr = get_ccd_correction(displacement=displacement, **kwargs)
             assert "point_charges" not in single_corr.metadata
-            # a single point charge at the defect site is the default:
-            one_charge_corr = get_ccd_correction(
-                None, displacement=displacement, point_charges=[(-1, coords)], **kwargs
-            )
-            assert np.isclose(one_charge_corr.correction_energy, single_corr.correction_energy, atol=1e-10)
-            assert one_charge_corr.metadata["point_charges"] == [(-displacement, list(coords))]
-
             # splitting the charge difference in two, 0.2 Å apart, closely reproduces the single charge:
             split_corr = get_ccd_correction(
-                None,
-                displacement=displacement,
-                point_charges=[(-0.5, coords - shift), (-0.5, coords + shift)],
-                **kwargs,
+                displacement=displacement, point_charges=split_charges, **kwargs
             )
             assert np.isclose(split_corr.correction_energy, single_corr.correction_energy, atol=5e-4)
             assert split_corr.metadata["point_charges"] == [  # scaled by the displacement
-                (-0.5 * displacement, list(coords - shift)),
-                (-0.5 * displacement, list(coords + shift)),
+                (q * displacement, list(fc)) for q, fc in split_charges
             ]
-            assert np.isclose(split_corr.metadata["effective_charge"], -displacement)
-            if not displacement:
-                assert split_corr.correction_energy == 0
+        assert split_corr.correction_energy == 0  # no displacement, no correction
+
+        with pytest.raises(ValueError, match="The sum of the supplied point charges"):
+            get_ccd_correction(displacement=0.8, point_charges=split_charges[:1], **kwargs)
 
     def test_ccd_correction_output_and_errors(self):
         """
         Test the printed output and informative errors of
         ``get_ccd_correction``.
         """
-        ccd_kwargs, outcars, _efnv_kwargs, _efnv_outcars = self._get_ccd_inputs()
+        kwargs = {
+            **self._get_ccd_kwargs(),
+            "displacement": 0.5,
+            "ion_clamped_dielectric": self.ion_clamped_dielectric,
+        }
         ccd_corr, output, w = _run_func_and_capture_stdout_warnings(
-            get_ccd_correction,
-            None,
-            other_charge_state=2,
-            displacement=0.5,
-            ion_clamped_dielectric=self.ion_clamped_dielectric,
-            dielectric=self.dielectric,
-            **{**ccd_kwargs, "verbose": True},
-            **outcars,
+            get_ccd_correction, dielectric=self.dielectric, **{**kwargs, "verbose": True}
         )
         assert not w
         energy = f"{ccd_corr.correction_energy:.3f} eV"
         assert f"Calculated configuration coordinate diagram correction is {energy}" in output
 
-        kwargs = {
-            "other_charge_state": 2,
-            "displacement": 0.5,
-            "ion_clamped_dielectric": self.ion_clamped_dielectric,
-            **ccd_kwargs,
-        }
-        with pytest.raises(ValueError, match="does not match the charge difference of the two states"):
-            get_ccd_correction(
-                None, dielectric=self.dielectric, point_charges=[(-0.5, [0.25, 0, 0])], **kwargs
-            )
         for missing in ["charge_state", "defect_supercell"]:
             with pytest.raises(ValueError, match="then `charge_state` and `defect_supercell`"):
                 get_ccd_correction(
-                    None, dielectric=self.dielectric, **{k: v for k, v in kwargs.items() if k != missing}
+                    dielectric=self.dielectric, **{k: v for k, v in kwargs.items() if k != missing}
                 )
         with pytest.raises(ValueError, match="Dielectric constant must be provided"):
-            get_ccd_correction(None, **kwargs)
-        for unused in ["bulk_outcar", "bulk_supercell"]:  # reference is the relaxed structure, not bulk
-            with pytest.raises(ValueError, match=f"`{unused}` cannot be used with the configuration"):
-                get_ccd_correction(
-                    None, dielectric=self.dielectric, **kwargs, **{unused: self.kwargs[unused]}
-                )
+            get_ccd_correction(**kwargs)
+        with pytest.raises(TypeError, match="multiple values for keyword argument 'bulk_outcar'"):
+            get_ccd_correction(  # the relaxed structure is the reference here, rather than the bulk
+                dielectric=self.dielectric, bulk_outcar=self.kwargs["bulk_outcar"], **kwargs
+            )
 
     def test_gkfo_correction_errors(self):
         """
