@@ -1121,7 +1121,7 @@ def get_potentials_from_input(
         )
 
     if transformation and isinstance(potentials_input, Locpot):
-        return _io_utils.get_transformed_planar_averages(potentials_input.data["total"], **transformation)
+        return _io_utils.get_planar_averages(potentials_input, transformation)
 
     return potentials_input
 
@@ -1246,10 +1246,7 @@ def get_planar_averaged_potentials(
     locpot_path, multiple = _get_output_files_and_check_if_multiple("LOCPOT", path)
     if multiple and not quiet:
         _multiple_files_warning("LOCPOT", path, locpot_path, dir_type=dir_type)
-    locpot = get_locpot(locpot_path)
-    if transformation:
-        return _io_utils.get_transformed_planar_averages(locpot.data["total"], **transformation)
-    return {str(k): locpot.get_average_along_axis(k) for k in [0, 1, 2]}
+    return _io_utils.get_planar_averages(get_locpot(locpot_path), transformation)
 
 
 def get_site_potentials(

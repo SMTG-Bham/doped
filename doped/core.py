@@ -4,6 +4,7 @@ Core functions and classes for defects in doped.
 
 import collections
 import contextlib
+import copy
 import warnings
 from collections.abc import Iterable
 from functools import cached_property
@@ -775,10 +776,16 @@ class DefectEntry(thermo.DefectEntry):
                 )
             outputs_dict[label] = outputs
 
+        oriented_defect_outputs = outputs_dict["defect"]
+        if self.calculation_metadata.get("defect_supercell_transformation"):  # re-oriented at parsing, so
+            # match outputs to it, using a shallow copy to not modify supplied outputs:
+            oriented_defect_outputs = copy.copy(outputs_dict["defect"])
+            oriented_defect_outputs.structure = self.defect_supercell
+
         with cache_species(Structure):
             band_orb, vbm_info, cbm_info = get_band_edge_info(
                 bulk_outputs=outputs_dict["bulk"],
-                defect_outputs=outputs_dict["defect"],
+                defect_outputs=oriented_defect_outputs,
                 defect_supercell_site=self.defect_supercell_site,
             )
 
