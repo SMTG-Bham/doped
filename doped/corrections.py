@@ -42,7 +42,9 @@ they should be used here.
 
 import contextlib
 import warnings
+from dataclasses import replace
 from itertools import combinations
+from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -51,10 +53,11 @@ from monty.json import MontyDecoder
 from pymatgen.analysis.defects.corrections import freysoldt
 from pymatgen.analysis.defects.utils import CorrectionResult
 from pymatgen.core.periodic_table import Element
+from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
-from doped.analysis import _custom_formatwarning
+from doped.analysis import _custom_formatwarning, defect_site_from_structures, guess_defect_position
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
@@ -127,6 +130,94 @@ def _check_if_pathlike_and_get_locpot_or_core_pots(
         )
 
     return locpot_or_outcar
+
+
+def _get_defect_frac_coords_from_structures(
+    defect_supercell: Structure, bulk_supercell: Structure
+) -> np.ndarray:
+    """
+    Determine the fractional coordinates of the defect (charge) in the defect
+    supercell, by comparison to the bulk supercell.
+
+    For point defects, this is the defect site as determined by
+    :func:`~doped.analysis.defect_site_from_structures` (i.e. the vacated site
+    for vacancies, or the relaxed defect site otherwise). If this fails; e.g.
+    for polarons or displaced structures, where the 'defect' and 'bulk'
+    supercells have the same composition, the position is instead `estimated`
+    from the differences in local atomic environments between the structures,
+    with :func:`~doped.analysis.guess_defect_position`.
+
+    Args:
+        defect_supercell (|Structure|): Defect/polaron supercell structure.
+        bulk_supercell (|Structure|):
+            Bulk supercell structure, with the same lattice and origin as
+            ``defect_supercell``.
+
+    Returns:
+        np.ndarray:
+            Fractional coordinates of the defect in the defect supercell.
+    """
+    try:  # exact site for point defects (where the defect and bulk compositions differ):
+        return defect_site_from_structures(  # type: ignore[union-attr]
+            defect_supercell, bulk_supercell, _parameter_order_warn=False
+        ).frac_coords
+    except Exception:  # e.g. polarons (same composition as bulk); estimate from local structural changes
+        return defect_supercell.lattice.get_fractional_coords(
+            guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
+        )
+
+
+def _get_bare_defect_entry(
+    charge_state: float | None,
+    frac_coords: np.ndarray | list | None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
+    **supercells: Structure | PathLike | None,
+) -> SimpleNamespace:
+    """
+    Get a minimal stand-in for a |DefectEntry|, to compute finite-size charge
+    corrections directly from bare calculation outputs (``defect_entry =
+    None``), e.g. for polarons or defect calculations not parsed with
+    ``doped``.
+
+    Args:
+        charge_state (int or float):
+            Charge state of the defect/polaron supercell.
+        frac_coords (ArrayLike):
+            Fractional coordinates of the defect/polaron charge in the
+            supercell. If ``None`` (and ``point_charges`` is not given), these
+            are determined from ``supercells`` if provided (see
+            ``_get_defect_frac_coords_from_structures``), or otherwise left as
+            ``None``.
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs, if a multiple point charge
+            model is used (in place of ``frac_coords``). Default is ``None``.
+        **supercells (|Structure| or PathLike):
+            The required ``defect_supercell`` and/or ``bulk_supercell``, as
+            |Structure| objects or paths to structure files (e.g. ``CONTCAR``).
+
+    Returns:
+        ``SimpleNamespace`` with the |DefectEntry| attributes used by the
+        charge correction functions.
+    """
+    if frac_coords is None and point_charges:
+        frac_coords = point_charges[0][1]  # not used in this case, but must be defined
+    if any(i is None for i in (charge_state, *supercells.values())):
+        required = ", ".join(f"`{i}`" for i in ["charge_state", *supercells])
+        raise ValueError(f"If `defect_entry` is not provided, then {required} must be!")
+    structures = {
+        k: v if isinstance(v, Structure) else Structure.from_file(v) for k, v in supercells.items()
+    }
+    if frac_coords is None and structures:  # determine the defect site from the supercells
+        frac_coords = _get_defect_frac_coords_from_structures(
+            structures["defect_supercell"], structures["bulk_supercell"]
+        )
+    return SimpleNamespace(
+        name=None,
+        charge_state=charge_state,
+        calculation_metadata={},
+        sc_defect_frac_coords=frac_coords,
+        **structures,
+    )
 
 
 def _check_and_unwrap_point_charges(
@@ -1138,3 +1229,368 @@ def get_kumagai_correction(
         fig.savefig(filename, bbox_inches="tight", transparent=True)
 
     return kumagai_correction_result, fig
+
+
+def get_gkfo_correction(
+    defect_entry,
+    final_outcar: PathLike | Outcar,
+    additional_charge: int,
+    ion_clamped_dielectric: float | np.ndarray | list,
+    dielectric: float | np.ndarray | list | None = None,
+    defect_outcar: PathLike | Outcar | None = None,
+    verbose: bool = True,
+    **kwargs,
+) -> CorrectionResult:
+    """
+    Function to compute the GKFO (Gake-Kumagai-Freysoldt-Oba) finite-size
+    correction for a `vertical` (e.g. optical) transition of a defect, from an
+    initial charge state ``q`` (the input ``defect_entry``) to a final charge
+    state ``q + additional_charge`` at the same (fixed) geometry.
+
+    For vertical transitions, the added charge is only screened electronically
+    (by the ion-clamped / high-frequency dielectric constant), as the ions are
+    fixed at the positions of the initial charge state, so the standard
+    (e)FNV corrections cannot be used for the final state. The returned
+    correction energy applies to the total energy `difference` between the
+    final and initial states (``E_final - E_initial``; i.e. the vertical
+    transition energy), so that the finite-size correction for the total
+    energy of the final state is the eFNV correction of the initial state plus
+    this GKFO correction. In the (unphysical) limit of no ionic screening,
+    where ``ion_clamped_dielectric`` equals the total ``dielectric``, this
+    reduces to the difference of the eFNV corrections for the two charge
+    states.
+
+    This uses the ``pydefect`` implementation, with the eFNV correction of the
+    initial state from :func:`~doped.corrections.get_kumagai_correction`. If
+    this correction is used, please cite the GKFO paper:
+    10.1103/PhysRevB.101.020102, and the ``pydefect`` paper:
+    10.1103/PhysRevMaterials.5.123803. Multiple point charge models
+    (``point_charges``) and ``excluded_indices`` are not supported.
+
+    The individual terms of the correction can be inspected by printing the
+    ``pydefect`` ``GkfoCorrection`` object in the output ``metadata``, which
+    can also be plotted with ``pydefect``'s
+    ``SitePotentialMplPlotter.from_gkfo_corr()``.
+
+    Args:
+        defect_entry (|DefectEntry|):
+            |DefectEntry| object for the `initial` state of the transition
+            (i.e. the relaxed defect in charge state ``q``). If ``None``, the
+            bare calculation outputs for the initial state must be provided
+            (``charge_state``, ``defect_supercell``, ``bulk_supercell``,
+            ``dielectric``, ``defect_outcar`` and ``bulk_outcar``, and
+            optionally ``defect_coords``), as for
+            :func:`~doped.corrections.get_kumagai_correction`.
+        final_outcar (PathLike or |Outcar|):
+            Path to the output ``VASP`` ``OUTCAR`` file for the `final` state
+            of the transition (i.e. the defect supercell calculation with
+            charge ``q + additional_charge``, at the `same geometry` and with
+            the same site ordering as the initial state), or the corresponding
+            ``pymatgen`` |Outcar| object.
+        additional_charge (int):
+            Change in charge state for the transition (final minus initial),
+            which must be +1 or -1; e.g. -1 for an electron excited from the
+            valence band to the defect, or +1 for a defect electron excited to
+            the conduction band.
+        ion_clamped_dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Ion-clamped (high-frequency / electronic) dielectric constant, in
+            the same xyz Cartesian basis as the supercell calculations.
+        dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Total dielectric constant (ionic + electronic contributions), in
+            the same xyz Cartesian basis as the supercell calculations. If
+            ``None``, then the dielectric constant is taken from the
+            ``defect_entry`` ``calculation_metadata`` if available.
+        defect_outcar (PathLike or |Outcar|):
+            Path to the output ``VASP`` ``OUTCAR`` file from the `initial`
+            state defect supercell calculation, or the corresponding
+            ``pymatgen`` |Outcar| object. If ``None``, will try to use the
+            ``defect_site_potentials`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
+        verbose (bool):
+            Whether to print the correction energy (default = True).
+        **kwargs:
+            Additional keyword arguments for
+            :func:`~doped.corrections.get_kumagai_correction`, used to compute
+            the eFNV correction of the initial state (e.g. ``bulk_outcar``,
+            ``defect_region_radius``, ``defect_coords``).
+
+    Returns:
+        ``CorrectionResult`` with the GKFO correction energy, and the
+        ``pydefect`` ``GkfoCorrection`` object in the ``metadata``.
+    """
+    if abs(additional_charge) != 1:
+        raise ValueError(f"`additional_charge` must be +1 or -1, but got {additional_charge}!")
+    if kwargs.get("point_charges") or kwargs.get("excluded_indices"):
+        raise NotImplementedError(
+            "The GKFO correction is not implemented for multiple point charges or `excluded_indices`."
+        )
+    with vise_handling():  # avoid vise issues (warning suppression, logging, Windows bug)
+        from pydefect.analyzer.calc_results import CalcResults
+        from pydefect.cli.vasp.make_gkfo_correction import make_gkfo_correction
+
+    if defect_entry is None:  # bare calculation outputs
+        defect_entry = _get_bare_defect_entry(
+            kwargs.pop("charge_state", None),
+            kwargs.pop("defect_coords", None),
+            **{k: kwargs.pop(k, None) for k in ["defect_supercell", "bulk_supercell"]},
+        )
+    if dielectric is None:
+        dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
+
+    efnv_correction = get_kumagai_correction(  # eFNV correction of the initial state
+        defect_entry, dielectric, defect_outcar=defect_outcar, verbose=False, **kwargs
+    ).metadata["pydefect_ExtendedFnvCorrection"]
+
+    structure = _get_defect_supercell(defect_entry).copy()
+    structure.remove_oxidation_states()  # pydefect needs structure without oxidation states
+    final_potentials, initial_potentials = (
+        _get_and_check_metadata(defect_entry, "defect_site_potentials", "Defect OUTCAR")
+        if outcar is None
+        else _check_if_pathlike_and_get_locpot_or_core_pots(outcar, obj_type="outcar", dir_type="defect")
+        for outcar in (final_outcar, defect_outcar)
+    )
+    if not len(final_potentials) == len(initial_potentials) == len(structure):
+        raise ValueError(
+            f"The initial ({len(initial_potentials)}) and final ({len(final_potentials)}) state site "
+            f"potentials must match the sites of the defect supercell ({len(structure)}); the vertical "
+            f"transition calculations must have the same structure and site ordering!"
+        )
+
+    gkfo_correction = make_gkfo_correction(
+        efnv_correction,
+        additional_charge,
+        *(
+            CalcResults(structure=structure, energy=np.inf, magnetization=np.inf, potentials=potentials)
+            for potentials in (final_potentials, initial_potentials)
+        ),
+        freysoldt._get_dielectric_tensor(dielectric),
+        freysoldt._get_dielectric_tensor(ion_clamped_dielectric),
+        **{k: v for k, v in kwargs.items() if k == "accuracy"},
+    )
+    if verbose:
+        print(f"Calculated GKFO correction is {gkfo_correction.correction_energy:.3f} eV")
+
+    return CorrectionResult(
+        correction_energy=gkfo_correction.correction_energy,
+        metadata={"pydefect_GkfoCorrection": gkfo_correction},
+    )
+
+
+def get_ccd_correction(
+    defect_entry,
+    displaced_supercell: Structure | PathLike,
+    other_charge_state: int,
+    displacement: float,
+    ion_clamped_dielectric: float | np.ndarray | list,
+    dielectric: float | np.ndarray | list | None = None,
+    displaced_outcar: PathLike | Outcar | None = None,
+    defect_outcar: PathLike | Outcar | None = None,
+    verbose: bool = True,
+    **kwargs,
+) -> CorrectionResult:
+    """
+    Function to compute the finite-size correction for a `displaced` structure
+    along a configuration coordinate (CC) diagram, following Kumagai
+    (10.1103/PhysRevB.107.L220101).
+
+    The points along a CC diagram are calculated at fixed atomic positions,
+    displaced from the relaxed structure of the defect in charge state ``q``
+    (the input ``defect_entry``) toward (or away from) the relaxed structure of
+    another charge state (``other_charge_state``). The ions then no longer
+    fully screen the defect charge, with the ionic displacements acting as a
+    polarisation charge which interacts with its periodic images, giving a
+    finite-size error which depends on the displacement. The returned
+    correction energy applies to the total energy `difference` between the
+    displaced and relaxed structures (both in charge state ``q``); i.e. it is
+    the `additional` correction for the displaced structure, on top of the
+    usual finite-size charge correction for the relaxed structure (from e.g.
+    :func:`~doped.corrections.get_kumagai_correction`).
+
+    This is an eFNV-type correction for an effective charge of
+    ``(q - other_charge_state) * displacement``, with the potential alignment
+    term obtained from the difference of the site potentials in the displaced
+    and relaxed structures. The point charge energy and potential of this
+    effective charge are given by the difference between ion-clamped and total
+    dielectric screening; i.e. the differences of those with the ion-clamped
+    (``ε_∞``) and total (``ε_0``) dielectric tensors. For isotropic screening,
+    this is equivalent to an effective dielectric constant ``ε_eff``, where
+    ``1/ε_eff = 1/ε_∞ - 1/ε_0``, as in the original formulation (and likewise
+    whenever the two dielectric tensors are proportional), with the difference
+    form used here being the general form for anisotropic screening.
+
+    If this correction is used, please cite the Kumagai paper:
+    10.1103/PhysRevB.107.L220101 and the ``pydefect`` paper:
+    10.1103/PhysRevMaterials.5.123803 (for the underlying eFNV implementation).
+
+    Args:
+        defect_entry (|DefectEntry|):
+            |DefectEntry| object for the `relaxed` defect, in the charge state
+            (``q``) of the displaced structure calculation. If ``None``, the
+            bare calculation outputs for the relaxed structure must be provided
+            (``charge_state``, ``defect_supercell``, ``dielectric`` and
+            ``defect_outcar``, and optionally ``defect_coords``; see
+            ``**kwargs``).
+        displaced_supercell (|Structure| or PathLike):
+            Displaced structure (or path to its structure file; e.g.
+            ``POSCAR``), with the same site ordering as ``displaced_outcar``.
+        other_charge_state (int):
+            Charge state of the other state in the CC diagram, toward whose
+            relaxed structure the atomic positions are displaced.
+        displacement (float):
+            Fractional displacement of ``displaced_supercell``, from the
+            relaxed structure in charge state ``q`` (0) to the relaxed
+            structure in ``other_charge_state`` (1). Can be negative, or
+            greater than 1.
+        ion_clamped_dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Ion-clamped (high-frequency) dielectric constant (i.e. only the
+            electronic contribution), in the same xyz Cartesian basis as the
+            supercell calculations.
+        dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Total dielectric constant (ionic + electronic contributions), in
+            the same xyz Cartesian basis as the supercell calculations. If
+            ``None``, then the dielectric constant is taken from the
+            ``defect_entry`` ``calculation_metadata`` if available.
+        displaced_outcar (PathLike or |Outcar|):
+            Path to the ``VASP`` ``OUTCAR`` file from the displaced structure
+            calculation (in charge state ``q``), or the corresponding
+            ``pymatgen`` |Outcar| object. If the site potentials of the
+            displaced or relaxed structures are not available, only the point
+            charge term of the correction is computed (with a warning;
+            ``"point_charge_only"`` is then set in the ``metadata``).
+        defect_outcar (PathLike or |Outcar|):
+            Path to the ``VASP`` ``OUTCAR`` file from the `relaxed` structure
+            calculation (in charge state ``q``), or the corresponding
+            ``pymatgen`` |Outcar| object. If ``None``, will try to use the
+            ``defect_site_potentials`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
+        verbose (bool):
+            Whether to print the correction energy (default = True).
+        **kwargs:
+            Additional keyword arguments for
+            :func:`~doped.corrections.get_kumagai_correction` (e.g.
+            ``defect_region_radius``, ``excluded_indices``), and/or the bare
+            calculation outputs for the relaxed structure if ``defect_entry``
+            is ``None``; ``charge_state`` (``q``), ``defect_supercell`` (the
+            relaxed structure, or path to its structure file) and
+            ``defect_coords`` (fractional coordinates of the defect; estimated
+            from the differences in atomic environments of the displaced and
+            relaxed structures if not provided, so specifying this is
+            recommended).
+
+    Returns:
+        ``CorrectionResult`` with the correction energy, and the corresponding
+        ``pydefect`` ``ExtendedFnvCorrection`` object (with the point charge
+        energy and potentials of the effective charge) and
+        ``effective_charge`` in the ``metadata``.
+    """
+    if kwargs.get("point_charges"):
+        raise NotImplementedError(
+            "The configuration coordinate diagram correction is not implemented for multiple point "
+            "charges."
+        )
+    if unused := [k for k in ("bulk_outcar", "bulk_supercell") if k in kwargs]:
+        raise ValueError(
+            f"{' and '.join(f'`{k}`' for k in unused)} cannot be used with the configuration coordinate "
+            f"diagram correction, for which the reference is the relaxed structure calculation in the "
+            f"same charge state (`defect_entry`, or `defect_supercell` and `defect_outcar`), rather than "
+            f"the bulk supercell."
+        )
+    if defect_entry is not None and (
+        conflicting := [k for k in ("charge_state", "defect_supercell") if k in kwargs]
+    ):
+        raise ValueError(
+            f"{' and '.join(f'`{k}`' for k in conflicting)} should only be provided if `defect_entry` is "
+            f"`None`; otherwise the charge state and relaxed structure of `defect_entry` are used."
+        )
+    defect_coords = kwargs.pop("defect_coords", None)
+    if defect_entry is None:  # bare calculation outputs for the relaxed structure
+        charge_state = kwargs.pop("charge_state", None)
+        relaxed_supercell = kwargs.pop("defect_supercell", None)
+        calculation_metadata: dict = {}
+        if charge_state is None or relaxed_supercell is None:
+            raise ValueError(
+                "If `defect_entry` is not provided, then `charge_state` and `defect_supercell` (the "
+                "relaxed structure) must be!"
+            )
+    else:
+        _monty_decode_nested_dicts(defect_entry.calculation_metadata)
+        charge_state, relaxed_supercell = defect_entry.charge_state, _get_defect_supercell(defect_entry)
+        calculation_metadata = defect_entry.calculation_metadata
+        if defect_coords is None:  # _relaxed_ defect coords (except for vacancies)
+            defect_coords = _get_defect_supercell_frac_coords(defect_entry)
+    if dielectric is None:
+        dielectric = calculation_metadata.get("dielectric")
+        _check_if_None_and_raise_error_if_so(dielectric, "Dielectric constant", "dielectric")
+
+    effective_charge = (charge_state - other_charge_state) * displacement
+    # eFNV with the displaced / relaxed structures (in the same charge state) as the 'defect' / 'bulk':
+    efnv_entry = _get_bare_defect_entry(
+        effective_charge,
+        defect_coords,
+        defect_supercell=displaced_supercell,
+        bulk_supercell=relaxed_supercell,
+    )
+    for key, outcar, site_potentials in [
+        ("defect", displaced_outcar, None),
+        ("bulk", defect_outcar, calculation_metadata.get("defect_site_potentials")),
+    ]:
+        if outcar is not None:
+            site_potentials = _check_if_pathlike_and_get_locpot_or_core_pots(  # noqa: PLW2901
+                outcar, obj_type="outcar", dir_type="defect"
+            )
+        if site_potentials is not None:
+            efnv_entry.calculation_metadata[f"{key}_site_potentials"] = site_potentials
+
+    defect_region_radius = kwargs.pop("defect_region_radius", None)
+    efnv_results = []
+    for eps in (ion_clamped_dielectric, dielectric):
+        with warnings.catch_warnings():  # point-charge-only warning, if applicable, is given below
+            warnings.filterwarnings("ignore", message="The site potentials")
+            efnv_results.append(
+                get_kumagai_correction(
+                    efnv_entry, eps, defect_region_radius=defect_region_radius, verbose=False, **kwargs
+                )
+            )
+        defect_region_radius = (
+            efnv_results[0].metadata["pydefect_ExtendedFnvCorrection"].defect_region_radius
+        )
+
+    # point charge energy and potentials of the effective charge; the differences of those with the
+    # ion-clamped and total dielectric tensors:
+    efnv_ion_clamped, efnv_total = (
+        result.metadata["pydefect_ExtendedFnvCorrection"] for result in efnv_results
+    )
+    ccd_correction = replace(
+        efnv_ion_clamped,
+        point_charge_correction=efnv_ion_clamped.point_charge_correction
+        - efnv_total.point_charge_correction,
+        sites=[
+            replace(
+                site,
+                pc_potential=None
+                if site.pc_potential is None
+                else site.pc_potential - total_site.pc_potential,
+            )
+            for site, total_site in zip(efnv_ion_clamped.sites, efnv_total.sites, strict=True)
+        ],
+    )
+    result = CorrectionResult(
+        correction_energy=ccd_correction.correction_energy,
+        metadata={"pydefect_ExtendedFnvCorrection": ccd_correction, "effective_charge": effective_charge},
+    )
+    if "point_charge_only" in efnv_results[0].metadata:
+        result.correction_energy = ccd_correction.point_charge_correction
+        result.metadata["point_charge_only"] = True
+        if effective_charge:
+            warnings.warn(
+                "The site potentials (from the `OUTCAR` files of the displaced and relaxed structure "
+                "calculations) are not available, so only the point charge term of the configuration "
+                "coordinate diagram correction is computed, without the potential alignment term."
+            )
+
+    if verbose:
+        print(
+            f"Calculated configuration coordinate diagram correction is {result.correction_energy:.3f} eV"
+        )
+
+    return result
