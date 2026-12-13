@@ -458,16 +458,7 @@ def _get_planar_averaged_potential_from_calc(
         else:  # PW mode
             v_ext = v_ext.ifft(grid=calc.dft.pot_calc.fine_grid).gather(broadcast=True).data * Ha
 
-    if transformation:
-        return _io_utils.get_transformed_planar_averages(v_ext, **transformation)
-
-    planar_averages = {}
-    for i in range(3):
-        axes = [0, 1, 2]
-        axes.remove(i)
-        planar_averages[str(i)] = v_ext.mean(axis=tuple(axes))
-
-    return planar_averages
+    return _io_utils.get_planar_averages(v_ext, transformation)
 
 
 def get_gpaw_site_potentials(

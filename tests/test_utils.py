@@ -225,3 +225,110 @@ def assert_df_rows_equal(df, expected_rows, check_len=False):
                 )
             else:
                 assert actual == entry, f"Row {i}, column {ii}: {actual} != {entry}"
+
+
+def _outcar_site_potentials(calc_dirs: dict) -> dict:
+    """
+    Get the VASP ``OUTCAR`` core potentials of the defect and bulk
+    calculations, for comparing against sampled site potentials.
+
+    These are parsed here rather than by ``get_kumagai_correction`` (which
+    passes already-parsed lists straight through), as defect entries taken from
+    a ``DefectsGenerator`` have no energies for its ``OUTCAR`` energy check.
+
+    Args:
+        calc_dirs (dict):
+            ``{"defect"/"bulk": calculation directory}``, each with an
+            ``OUTCAR.gz``.
+
+    Returns:
+        dict: ``{"defect"/"bulk": list of core potentials}``.
+    """
+    from doped.io.vasp.outputs import get_core_potentials_from_outcar
+
+    return {
+        key: list(get_core_potentials_from_outcar(f"{path}/OUTCAR.gz")) for key, path in calc_dirs.items()
+    }
+
+
+def _sampled_site_potentials(sampled: dict, entry) -> dict:
+    """
+    Get the sampled defect and bulk site potentials, checking that their sites
+    match those of the ``entry`` supercells (in the same order), to which the
+    potentials are mapped for the eFNV correction.
+
+    Args:
+        sampled (dict):
+            ``{"defect"/"bulk": output dict}`` of
+            ``doped.io.utils.get_atomic_site_potentials`` (or a backend wrapper
+            of it).
+        entry (DefectEntry):
+            The defect entry, with ``defect_supercell`` and ``bulk_supercell``.
+
+    Returns:
+        dict: ``{"defect"/"bulk": list of site potentials}``.
+    """
+    site_potentials = {}
+    for key, sampled_dict in sampled.items():
+        structure = entry.defect_supercell if key == "defect" else entry.bulk_supercell
+        assert sampled_dict["atoms"] == [site.specie.symbol for site in structure]
+        frac_coords = structure.lattice.get_fractional_coords(sampled_dict["positions"])
+        frac_diffs = frac_coords - structure.frac_coords
+        assert np.allclose(frac_diffs - np.round(frac_diffs), 0, atol=1e-4)
+        site_potentials[key] = list(sampled_dict["site_potentials"])
+    return site_potentials
+
+
+def _assert_site_potentials_match(name: str, entry, dielectric, site_potentials: dict, reference: dict):
+    """
+    Assert that the mean (defect - bulk) ``site_potentials`` over the eFNV
+    sampling region match the ``reference`` ones to within 3 mV for each
+    element, and the eFNV corrections to within 5 meV.
+
+    Absolute potentials are not compared, as sampled and ``OUTCAR`` site
+    potentials differ by an element-dependent offset (of tens of eV), which
+    cancels in the (defect - bulk) differences.
+
+    Args:
+        name (str): Label for assertion messages.
+        entry (DefectEntry): The defect entry.
+        dielectric (float | list): The dielectric constant (tensor).
+        site_potentials (dict):
+            ``{"defect"/"bulk": list of site potentials}`` to check.
+        reference (dict):
+            ``{"defect"/"bulk": list of site potentials}`` to compare against.
+    """
+    from doped.corrections import get_kumagai_correction
+
+    reference_correction = get_kumagai_correction(
+        entry,
+        dielectric=dielectric,
+        defect_site_potentials=reference["defect"],
+        bulk_site_potentials=reference["bulk"],
+        verbose=False,
+    )
+    reference_efnv = reference_correction.metadata["pydefect_ExtendedFnvCorrection"]
+    radius = reference_efnv.defect_region_radius
+    correction = get_kumagai_correction(
+        entry,
+        dielectric=dielectric,
+        defect_site_potentials=site_potentials["defect"],
+        bulk_site_potentials=site_potentials["bulk"],
+        defect_region_radius=radius,  # the same sampling region (the default depends on the site
+        # potentials, so can otherwise differ)
+        verbose=False,
+    )
+
+    differences: dict[str, list[float]] = {}
+    for site, reference_site in zip(
+        correction.metadata["pydefect_ExtendedFnvCorrection"].sites, reference_efnv.sites, strict=True
+    ):
+        assert site.specie == reference_site.specie
+        if reference_site.distance > radius:  # in the sampling region
+            differences.setdefault(site.specie, []).append(site.potential - reference_site.potential)
+
+    assert len(differences) > 1, differences  # multiple elements sampled
+    for element, values in differences.items():
+        assert abs(np.mean(values)) < 3e-3, f"{name} {element}: {np.mean(values)}"
+    difference = correction.correction_energy - reference_correction.correction_energy
+    assert abs(difference) < 5e-3, f"{name}: {difference}"

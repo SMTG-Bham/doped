@@ -194,14 +194,24 @@ class CalculationOutputs(MSONable):
         """
         Set the calculation ``structure`` (e.g. to a re-oriented supercell; see
         ``orient_defect_supercell_like_bulk``), also updating the calculator
-        objects in ``raw`` (e.g. the VASP |Vasprun| and its computed entry),
-        which otherwise keep the original structure.
+        objects in ``raw`` (e.g. the VASP |Vasprun|) and the cached computed
+        entry (if any; rebuilt with the new structure, keeping its energy,
+        parameters, data and ``entry_id``), which otherwise keep the original
+        structure.
         """
         self.structure = structure
-        if (raw_vr := self.raw.get("vasprun")) is not None:  # VASP-specific by design; a no-op
-            # for other backends (and for outputs parsed without keeping the raw objects):
+        if (raw_vr := self.raw.get("vasprun")) is not None:  # run object, if kept
             raw_vr.final_structure = structure.copy()
-            self.raw["computed_entry"] = raw_vr.get_computed_entry()
+        if (entry := self.raw.get("computed_entry")) is not None:  # rebuilt here rather than with
+            # ``raw_vr.get_computed_entry()``, which not all run objects support (e.g. espresso ``PWxml``):
+            self.raw["computed_entry"] = ComputedStructureEntry(
+                structure.copy(),
+                entry.uncorrected_energy,
+                energy_adjustments=entry.energy_adjustments,
+                parameters=entry.parameters,
+                data=entry.data,
+                entry_id=entry.entry_id,
+            )
 
     def spin_degeneracy(self, charge_state: int | None = None) -> int:
         """

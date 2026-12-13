@@ -22,6 +22,7 @@ from doped.io import get_calculation_outputs
 from doped.io.outputs import CalculationOutputs
 from doped.parsing import defect_site_from_structures
 from doped.utils import vise_handling
+from doped.utils.configurations import orient_defect_supercell_like_bulk
 from doped.utils.plotting import _add_legend, doped_plot_style
 
 # TODO: Move VASP-specific code/docstrings out of this module! (And similarly check other modules)
@@ -584,12 +585,20 @@ def get_eigenvalue_analysis(
                 ).structure
             return outputs_or_path.final_structure  # calculator-native object (e.g. VASP ``Vasprun``)
 
+        defect_structure, bulk_structure = _structure_of(defect_outputs), _structure_of(bulk_outputs)
+        oriented = orient_defect_supercell_like_bulk(defect_structure, bulk_structure)
         defect_entry = template_defect_entry_from_structures(
-            _structure_of(defect_outputs),
-            _structure_of(bulk_outputs),
+            oriented[0] if oriented else defect_structure,
+            bulk_structure,
             oxi_state="Undetermined",
             multiplicity=1,
         )
+        if oriented:  # mismatching supercell definitions; defect outputs then matched to the re-oriented
+            # ``defect_entry.defect_supercell`` in ``_load_and_parse_eigenvalue_data`` (as for parsing):
+            defect_entry.calculation_metadata["defect_supercell_transformation"] = {
+                "matrix": oriented[1].tolist(),
+                "translation": oriented[2].tolist(),
+            }
         defect_entry.calculation_metadata["calculator"] = calculator
         defect_entry.calculation_metadata.update(  # so the backend can locate the calculation files:
             {
