@@ -4708,6 +4708,15 @@ class ReorderedParsingTestCase(unittest.TestCase):
                         # 3 sites are exactly at the default eFNV sampling radius here, so are each sampled
                         # or not depending on numerical noise (~2 meV difference for each), hence ``atol``:
                         assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=0.01)
+
+                        # eigenvalue data re-parsed from the (original-frame) outputs on disk, so P-ratios
+                        # must use the defect neighbours in the re-oriented (bulk) frame:
+                        p_ratios = []
+                        for e in (entry, ref_entry):
+                            e.get_eigenvalue_analysis(plot=False)
+                            band_orb = e.calculation_metadata["eigenvalue_data"]["band_orb"]
+                            p_ratios.append([o.participation_ratio for o in band_orb.orbital_infos[0][0]])
+                        assert np.allclose(*p_ratios)
                     else:  # FNV
                         assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=1e-4)
                         assert np.isclose(  # from LOCPOT file, with planar averages again re-oriented
