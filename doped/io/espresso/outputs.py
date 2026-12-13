@@ -685,7 +685,7 @@ def calculation_outputs_from_pwxml(
         planar_averaged_potentials=planar_averaged_potentials,
         site_potentials=site_potentials,
         run_metadata={  # espresso namelists + pseudopotential filenames
-            "parameters": pwxml.parameters,
+            "espresso_parameters": pwxml.parameters,  # same key as competing phase ``entry.data``
             "pseudo_filenames": pwxml.potcar_spec,
             "kpoints": _get_qe_kpoints_grid(pwxml),
             "kpoints_shift": _get_qe_kpoints_shift(pwxml),
@@ -797,7 +797,8 @@ def _compare_qe_input_parameters(
     between two calculations.  Analogous to ``_compare_incar_tags`` for VASP.
 
     The ``ref_params`` and ``entry_params`` dicts are the nested parameter
-    dicts stored in ``entry.data["qe_input"]`` (i.e. ``PWxml.parameters``).
+    dicts stored in ``entry.data["espresso_parameters"]`` (i.e.
+    ``PWxml.parameters``).
 
     Returns ``True`` if no critical mismatches, otherwise a list of
     ``(parameter, value_in_entry, value_in_reference)`` tuples.
@@ -925,8 +926,8 @@ def _qe_input_parameters(pwxml_or_parameters) -> dict:
     """
     The espresso input-parameter dict (``PWxml.parameters``) from either a
     ``PWxml`` object or an already-extracted parameters dict (as stored in
-    ``CalculationOutputs.run_metadata["parameters"]``, which -- unlike the raw
-    ``PWxml`` -- survives serialisation).
+    ``CalculationOutputs.run_metadata["espresso_parameters"]``, which -- unlike
+    the raw ``PWxml`` -- survives serialisation).
     """
     if isinstance(pwxml_or_parameters, dict):
         return pwxml_or_parameters
@@ -943,7 +944,7 @@ def _get_qe_kpoints_grid(pwxml, actual_kpoints=None) -> list[int] | None:
         pwxml (``PWxml`` or dict):
             Parsed espresso ``.xml`` output, or its already-extracted
             ``PWxml.parameters`` dict (as stored in
-            ``CalculationOutputs.run_metadata["parameters"]``).
+            ``CalculationOutputs.run_metadata["espresso_parameters"]``).
         actual_kpoints (np.ndarray or list):
             The irreducible k-points of the calculation, used only for the
             Γ-only check below. If ``None`` (default), taken from
@@ -1372,10 +1373,11 @@ def compare_calculation_settings(
 
     Args:
         settings (dict):
-            The calculation settings; ``"qe_input"`` (``PWxml.parameters``, or
-            ``"parameters"`` as in ``CalculationOutputs.run_metadata``) and
-            ``"pseudo_filenames"``, plus ``"kpoints"``, ``"kpoints_shift"`` &
-            ``"actual_kpoints"`` for defect/bulk calculations.
+            The calculation settings (as in ``CalculationOutputs.run_metadata``
+            or competing phase ``entry.data``); ``"espresso_parameters"``
+            (``PWxml.parameters``) and ``"pseudo_filenames"``, plus
+            ``"kpoints"``, ``"kpoints_shift"`` & ``"actual_kpoints"`` for
+            defect/bulk calculations.
         reference_settings (dict):
             The settings of the reference calculation (e.g. the bulk
             supercell).
@@ -1396,9 +1398,9 @@ def compare_calculation_settings(
     entry_name, ref_name = labels["name_1"], labels["name_2"]
     ignore_params = {"occupations", "smearing", "degauss"} | ({"nqx"} if competing_phases else set())
     mismatches = {
-        "mismatching_QE_input_params": _compare_qe_input_parameters(
-            reference_settings.get("qe_input") or reference_settings.get("parameters") or {},
-            settings.get("qe_input") or settings.get("parameters") or {},
+        "mismatching_espresso_parameters": _compare_qe_input_parameters(
+            reference_settings.get("espresso_parameters") or {},
+            settings.get("espresso_parameters") or {},
             ignore_params=ignore_params,
             ref_name=ref_name,
             entry_name=entry_name,
@@ -1461,7 +1463,7 @@ def check_run_compatibility(
             ``calculation_metadata`` updates: the ``"run_metadata"`` dict
             (espresso input parameters, pseudopotential filenames & k-points,
             plus serialised ``PWxml`` dicts where the parsed ``PWxml`` objects
-            are available), and ``"mismatching_QE_input_params"``,
+            are available), and ``"mismatching_espresso_parameters"``,
             ``"mismatching_pseudo_filenames"`` & ``"mismatching_kpoints"``
             entries (``False``, or the mismatching values).
     """
@@ -1472,7 +1474,7 @@ def check_run_compatibility(
         stored: dict = (outputs.run_metadata or {}) if is_outputs else {}
         pwxml = (outputs.raw or {}).get("pwxml") if is_outputs else outputs
 
-        parameters = stored.get("parameters") or _qe_input_parameters(pwxml)
+        parameters = stored.get("espresso_parameters") or _qe_input_parameters(pwxml)
         actual_kpoints = stored.get("actual_kpoints")
         if actual_kpoints is None:
             actual_kpoints = getattr(pwxml, "actual_kpoints", None)
@@ -1484,7 +1486,7 @@ def check_run_compatibility(
             kpoints_shift = _get_qe_kpoints_shift(parameters)
 
         settings[label] = {
-            "qe_input": parameters,
+            "espresso_parameters": parameters,
             "pseudo_filenames": list(
                 stored.get("pseudo_filenames") or getattr(pwxml, "potcar_spec", None) or []
             ),
@@ -1514,9 +1516,9 @@ def check_run_compatibility(
 
 
 MISMATCH_WARNING_SPECS = {
-    "mismatching_QE_input_params": {
+    "mismatching_espresso_parameters": {
         "object_name": "espresso input parameters",
-        "data_key": "qe_input",
+        "data_key": "espresso_parameters",
         "per_defect_warning_prefix": "There are mismatching espresso input parameters",
         "transform": set,
         "format": (
@@ -1767,9 +1769,10 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
         ComputedStructureEntry:
             The parsed entry, with ``entry.data`` containing the calculation
             summary info (``"summary"``; band gap & total magnetization),
-            settings (``"qe_input"``, ``"kpoints"``, ``"pseudo_filenames"``),
-            convergence (``"converged_electronic"``, ``"converged_ionic"``)
-            and the folder it was parsed from (``"folder"``).
+            settings (``"espresso_parameters"``, ``"kpoints"``,
+            ``"pseudo_filenames"``), convergence (``"converged_electronic"``,
+            ``"converged_ionic"``) and the folder it was parsed from
+            (``"folder"``).
     """
     # TODO: a directory ``path`` raises ``IsADirectoryError`` here (only a file path works);
     # resolve it with ``_resolve_calc_output_path`` first, as ``get_calculation_outputs`` does
@@ -1801,7 +1804,7 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
             "elements": unique_symbols,
             "nelements": len(unique_symbols),
             "kpoints": ([kpoints_grid] if kpoints_grid is not None else list(pwxml.kpoints_frac)),
-            "qe_input": pwxml.parameters,
+            "espresso_parameters": pwxml.parameters,
             "pseudo_filenames": list(pwxml.potcar_spec),
             "summary": summary_dict,
             "converged_electronic": pwxml.converged_electronic,

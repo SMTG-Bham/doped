@@ -253,7 +253,7 @@ class EspressoCalculationOutputsTestCase(unittest.TestCase):
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             compatibility = check_run_compatibility(defect_pwxml, bulk_pwxml)
-        assert compatibility["mismatching_QE_input_params"] is False
+        assert compatibility["mismatching_espresso_parameters"] is False
         assert not [x for x in w if "mismatch" in str(x.message).lower()]
         assert not [x for x in w if "could not be serialised" in str(x.message)]
         assert "defect_vasprun_dict" in compatibility["run_metadata"]
@@ -264,7 +264,7 @@ class EspressoCalculationOutputsTestCase(unittest.TestCase):
         agnostic mismatch-warning machinery.
         """
         metadata = {
-            "mismatching_QE_input_params": [("ecutwfc", 60.0, 50.0)],
+            "mismatching_espresso_parameters": [("ecutwfc", 60.0, 50.0)],
             "mismatching_pseudo_filenames": [("O.pbe-n-kjpaw_psl.0.1.UPF", "O.pbe-rrkjus.UPF")],
             "mismatching_kpoints": [((2, 2, 2), (3, 3, 3))],
         }
@@ -762,6 +762,10 @@ class EspressoInputsTestCase(unittest.TestCase):
                     assert system["tot_magnetization"] == ("0" if kind == "bulk" else "1")
                     assert pw_in["control"]["calculation"] == ("'scf'" if kind == "bulk" else "'relax'")
                     assert len(pw_in["sites"]) == int(system["nat"])
+                # more ionic steps for relaxations (as ``NSW = 200`` for VASP), not set for single-points:
+                assert pw_in["control"].get("nstep") == (
+                    "200" if kind == "defect" and stage != "espresso_ncl" else None
+                )
             assert parsed["espresso_gamma", "defect"]["k_points"].split()[:2] == ["K_POINTS", "{gamma}"]
 
         with warnings.catch_warnings():
@@ -919,7 +923,7 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
         assert sorted(entry.name for entry in cpa.entries) == ["Mg", "Mg", "MgO", "O2"]  # hcp & dhcp Mg
         assert cpa.chempots == loadfn(os.path.join(base, "MgO_chempots_QE.json"))
         for entry in cpa.entries:  # settings checked vs the MgO (bulk) entry; k-points not compared
-            assert entry.data["mismatching_QE_input_params"] is False
+            assert entry.data["mismatching_espresso_parameters"] is False
             assert entry.data["mismatching_pseudo_filenames"] is False
             assert "mismatching_kpoints" not in entry.data
 
@@ -934,10 +938,10 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
             warnings.simplefilter("ignore")
             entries = CompetingPhasesAnalyzer("MgO", base, calculator="espresso").entries
         o2 = next(entry for entry in entries if entry.name == "O2")
-        o2.data["qe_input"]["basis"]["ecutwfc"] = 25.0  # Ha (50 Ry), vs 40 Ha (80 Ry) for MgO
+        o2.data["espresso_parameters"]["basis"]["ecutwfc"] = 25.0  # Ha (50 Ry), vs 40 Ha (80 Ry) for MgO
         o2.data["pseudo_filenames"] = ["O.pbe-rrkjus.UPF"]
         mg = next(entry for entry in entries if entry.name == "Mg")
-        mg.data["qe_input"]["dft"]["functional"] = "PBESOL"
+        mg.data["espresso_parameters"]["dft"]["functional"] = "PBESOL"
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             CompetingPhasesAnalyzer("MgO", entries, calculator="espresso")

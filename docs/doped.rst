@@ -20,3 +20,4 @@ Modules
    doped.io
    doped.VASP_sets
    doped.GPAW_sets
+   doped.QE_sets

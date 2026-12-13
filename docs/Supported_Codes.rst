@@ -90,7 +90,8 @@ Functionality
    * - Bulk DOS parsing (for Fermi level & concentration analysis)
      - ✓ (``vasprun.xml(.gz)`` files)
      - ✗ (a ``pymatgen`` ``FermiDos`` object can be supplied instead)
-     - Implemented (with ``dos.x`` outputs), but not yet tested
+     - ✓ (``dos.x`` outputs, with the ``pw.x`` ``.xml`` of the DOS
+       calculation alongside)
    * - Spin-orbit coupling (SOC)
      - ``vasp_ncl`` inputs (by default if any element has an atomic number
        Z >= 31), and parsing
@@ -189,4 +190,6 @@ Further Information
   relaxations and single-point calculations. The ``espresso_ncl`` (SOC) and
   competing phase single-point inputs are written without the structure (the
   ``CELL_PARAMETERS`` and ``ATOMIC_POSITIONS`` cards) by default, which
-  should be added from the preceding relaxation.
+  should be added from the preceding relaxation, e.g. by re-writing them with
+  the relaxed structure and ``positions=True`` (see
+  :meth:`~doped.io.espresso.inputs.DefectRelaxSet.write_ncl`).

@@ -1,7 +1,7 @@
 # Quantum ESPRESSO pw.x input defaults for k-point / cutoff convergence
 # testing of competing phases. Any pseudopotential library can be used; these
-# cutoffs suit the default filenames in QE_PSEUDO_LIBRARY.json, and should be
-# adjusted to whatever your chosen pseudopotentials recommend.
+# cutoffs are placeholders, to be set for your chosen pseudopotentials (many of
+# the QE_PSEUDO_LIBRARY.json defaults recommend a higher ecutrho, e.g. O: 400).
 
 # Keys are espresso namelists. Empty namelists ({}) are intentional and must be
 # kept: the namelist is still written to pw.in, and user_*_settings are

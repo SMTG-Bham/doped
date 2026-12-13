@@ -57,7 +57,15 @@ DEFAULT_PSEUDO_DIR = "./pseudo_folder_name/"
 
 # espresso ``pw.x`` input defaults, loaded from the YAML/JSON sets in ``doped/io/espresso/QE_sets``
 default_qe_set: dict = loadfn(os.path.join(QE_SETS_DIR, "QE_Convergence_set.yaml"))
+"""
+Default (semi-local DFT) ``pw.x`` namelist settings, from
+``QE_sets/QE_Convergence_set.yaml``.
+"""
 default_qe_HSE_set: dict = loadfn(os.path.join(QE_SETS_DIR, "HSE_set.yaml"))
+"""
+Default ``pw.x`` namelist settings for HSE06 hybrid DFT (``use_hse=True``),
+from ``QE_sets/HSE_set.yaml``.
+"""
 # aliases used by the competing-phase input generation functions below (moved from ``outputs.py``):
 _qe_convergence_defaults = default_qe_set
 _qe_hse_relax_defaults = default_qe_HSE_set
@@ -831,18 +839,19 @@ class DefectDictSet(DopedDictSet):
 
     Extends :class:`DopedDictSet` with the defect-specific settings: the
     supercell charge state (espresso's ``tot_charge``), a fixed-cell ``relax``
-    by default (the defect supercell keeps the bulk supercell volume), no
-    symmetry (``nosym``), a spin-polarised starting point, and Gaussian
-    smearing (``degauss`` = 0.05 eV) with the spin state set by the
-    electron-count parity (``tot_magnetization`` = 0 or 1 for an even or odd
-    number of electrons) for collinear spin-polarised calculations, unless set
-    in ``user_system_settings`` (e.g. ``tot_magnetization`` for magnetic
-    hosts). The functional of the pseudopotentials (i.e. semi-local DFT) is
-    used by default; set ``use_hse=True`` for HSE06 hybrid DFT (the default
-    with the other ``doped`` calculator backends, and typically recommended for
-    accurate defect calculations in insulating systems), for which ``pw.x``
-    requires norm-conserving pseudopotentials for relaxations and noncollinear
-    (SOC) calculations.
+    by default (the defect supercell keeps the bulk supercell volume) with up
+    to 200 ionic steps (``nstep``, as ``NSW = 200`` for VASP), no symmetry
+    (``nosym``), a spin-polarised starting point, and Gaussian smearing
+    (``degauss`` = 0.05 eV) with the spin state set by the electron-count
+    parity (``tot_magnetization`` = 0 or 1 for an even or odd number of
+    electrons) for collinear spin-polarised calculations, unless set in
+    ``user_system_settings`` (e.g. ``tot_magnetization`` for magnetic hosts).
+    The functional of the pseudopotentials (i.e. semi-local DFT) is used by
+    default; set ``use_hse=True`` for HSE06 hybrid DFT (the default with the
+    other ``doped`` calculator backends, and typically recommended for accurate
+    defect calculations in insulating systems), for which ``pw.x`` requires
+    norm-conserving pseudopotentials for relaxations and noncollinear (SOC)
+    calculations.
     """
 
     def __init__(
@@ -898,6 +907,9 @@ class DefectDictSet(DopedDictSet):
             "tot_charge": charge_state,
         }
         user_system_settings.setdefault("nosym", True)  # symmetry breaking extremely likely for defects
+        user_control_settings = kwargs.pop("user_control_settings", None) or {}
+        if "relax" in calculation:  # more ionic steps than the pw.x default (50), as NSW = 200 for VASP
+            user_control_settings = {"nstep": 200, **user_control_settings}
         # Gaussian smearing (as ``ISMEAR = 0``, ``SIGMA = 0.05`` eV for VASP defect calculations), and
         # the spin state set by the electron-count parity for collinear spin-polarised calculations (as
         # ``NUPDOWN`` = 0/1 for VASP); user settings take precedence:
@@ -924,6 +936,7 @@ class DefectDictSet(DopedDictSet):
             starting_magnetization=starting_magnetization,
             use_hse=use_hse,
             user_system_settings=user_system_settings,
+            user_control_settings=user_control_settings,
             **kwargs,
         )
 
@@ -1348,7 +1361,22 @@ class DefectRelaxSet(MSONable):
         for ``POSCAR`` files with ``vasp_ncl``), as the relaxed structure from
         the :attr:`espresso_std` (or :attr:`espresso_gamma`) relaxation should
         be added (``pw.x`` exits with an error without it). If it is desired,
-        set ``positions=True``.
+        set ``positions=True``. For example, to write it with the relaxed
+        structure from ``espresso_std`` (passing the same keyword arguments as
+        for the original set):
+
+        .. code-block:: python
+
+            from doped.io import get_calculation_outputs
+
+            relaxed = get_calculation_outputs(
+                "v_O_+2/espresso_std", calculator="espresso"
+            ).structure
+            ncl_set = DefectRelaxSet(relaxed, charge_state=2, soc=True)
+            ncl_set.write_ncl("v_O_+2", positions=True)
+
+        and likewise with :meth:`write_std` (``rattle=False``) to continue from
+        an ``espresso_gamma`` relaxation.
 
         Args:
             defect_dir (PathLike):
