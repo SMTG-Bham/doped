@@ -1352,6 +1352,87 @@ def get_potentials_from_input(
     return potentials_input
 
 
+def compare_calculation_settings(
+    settings: dict,
+    reference_settings: dict,
+    competing_phases: bool = False,
+    warn: bool = False,
+) -> dict[str, Any]:
+    r"""
+    Compare the energy-affecting calculation settings (input parameters,
+    pseudopotentials and k-point sampling with espresso) of a calculation to
+    those of a reference calculation.
+
+    Used for both defect & bulk supercell calculations (by
+    :func:`check_run_compatibility`) and competing phases (by
+    |CompetingPhasesAnalyzer| when ``check_compatibility=True`` (default), with
+    ``entry.data`` settings). Smearing settings (``occupations``, ``smearing``
+    & ``degauss``) are not compared, as these can legitimately differ between
+    calculations (e.g. metals & insulators).
+
+    Args:
+        settings (dict):
+            The calculation settings; ``"qe_input"`` (``PWxml.parameters``, or
+            ``"parameters"`` as in ``CalculationOutputs.run_metadata``) and
+            ``"pseudo_filenames"``, plus ``"kpoints"``, ``"kpoints_shift"`` &
+            ``"actual_kpoints"`` for defect/bulk calculations.
+        reference_settings (dict):
+            The settings of the reference calculation (e.g. the bulk
+            supercell).
+        competing_phases (bool):
+            Whether these are competing phase calculations, for which k-points
+            and EXX q-point grids (``nqx``) are not compared. Default is
+            ``False``.
+        warn (bool):
+            Whether to warn about each type of mismatch found. Default is
+            ``False``.
+
+    Returns:
+        dict:
+            The mismatches (``False`` if matching) of each compared type of
+            setting, under its :data:`MISMATCH_WARNING_SPECS` key.
+    """
+    labels = _io_utils._MISMATCH_WARNING_CONTEXTS[competing_phases]  # e.g. "defect" & "bulk", for warnings
+    entry_name, ref_name = labels["name_1"], labels["name_2"]
+    ignore_params = {"occupations", "smearing", "degauss"} | ({"nqx"} if competing_phases else set())
+    mismatches = {
+        "mismatching_QE_input_params": _compare_qe_input_parameters(
+            reference_settings.get("qe_input") or reference_settings.get("parameters") or {},
+            settings.get("qe_input") or settings.get("parameters") or {},
+            ignore_params=ignore_params,
+            ref_name=ref_name,
+            entry_name=entry_name,
+            warn=warn,
+        ),
+        "mismatching_pseudo_filenames": _compare_pseudo_symbols(
+            reference_settings.get("pseudo_filenames") or [],
+            settings.get("pseudo_filenames") or [],
+            only_matching_elements=True,
+        ),
+    }
+    if warn and mismatches["mismatching_pseudo_filenames"] is not True:
+        warnings.warn(
+            f"The pseudopotentials for your {entry_name} and {ref_name} calculations do not match, which "
+            f"is likely to cause errors in the parsed results. Found the following differences:\n"
+            f"(in the format: (pseudopotential in {entry_name} calculation, pseudopotential in {ref_name} "
+            f"calculation)):\n{mismatches['mismatching_pseudo_filenames']}\n"
+            f"The same pseudopotentials should be used for all calculations for accurate results!"
+        )
+    if not competing_phases:
+        mismatches["mismatching_kpoints"] = _compare_qe_kpoints(
+            reference_settings.get("kpoints"),
+            settings.get("kpoints"),
+            reference_settings.get("kpoints_shift"),
+            settings.get("kpoints_shift"),
+            reference_settings.get("actual_kpoints"),
+            settings.get("actual_kpoints"),
+            ref_name=ref_name,
+            entry_name=entry_name,
+            warn=warn,
+        )
+    return {key: False if value is True else value for key, value in mismatches.items()}  # True = match
+
+
 def check_run_compatibility(
     defect_outputs: CalculationOutputs | PWxml,
     bulk_outputs: CalculationOutputs | PWxml,
@@ -1385,6 +1466,7 @@ def check_run_compatibility(
             entries (``False``, or the mismatching values).
     """
     run_metadata: dict[str, Any] = {}
+    settings: dict[str, dict] = {}
     for label, outputs in [("defect", defect_outputs), ("bulk", bulk_outputs)]:
         is_outputs = isinstance(outputs, CalculationOutputs)
         stored: dict = (outputs.run_metadata or {}) if is_outputs else {}
@@ -1401,13 +1483,16 @@ def check_run_compatibility(
         if kpoints_shift is None:
             kpoints_shift = _get_qe_kpoints_shift(parameters)
 
-        run_metadata[f"{label}_qe_input"] = parameters
-        run_metadata[f"{label}_pseudo_filenames"] = list(
-            stored.get("pseudo_filenames") or getattr(pwxml, "potcar_spec", None) or []
-        )
-        run_metadata[f"{label}_kpoints"] = list(kpoints) if kpoints is not None else None
-        run_metadata[f"{label}_kpoints_shift"] = list(kpoints_shift) if kpoints_shift is not None else None
-        run_metadata[f"{label}_actual_kpoints"] = actual_kpoints
+        settings[label] = {
+            "qe_input": parameters,
+            "pseudo_filenames": list(
+                stored.get("pseudo_filenames") or getattr(pwxml, "potcar_spec", None) or []
+            ),
+            "kpoints": list(kpoints) if kpoints is not None else None,
+            "kpoints_shift": list(kpoints_shift) if kpoints_shift is not None else None,
+            "actual_kpoints": actual_kpoints,
+        }
+        run_metadata.update({f"{label}_{key}": value for key, value in settings[label].items()})
 
         if pwxml is not None:
             try:
@@ -1422,47 +1507,8 @@ def check_run_compatibility(
                     f"reading it may fail. Got error:\n  {type(exc).__name__}: {exc}\n"
                 )
 
-    qe_input_mismatches = _compare_qe_input_parameters(
-        run_metadata["bulk_qe_input"],
-        run_metadata["defect_qe_input"],
-        # smearing can legitimately differ between defect & bulk:
-        ignore_params={"occupations", "smearing", "degauss"},
-        ref_name="bulk",
-        entry_name="defect",
-        warn=warn,
-    )
-    pseudo_mismatches = _compare_pseudo_symbols(
-        run_metadata["bulk_pseudo_filenames"],
-        run_metadata["defect_pseudo_filenames"],
-        only_matching_elements=True,
-    )
-    if warn and not isinstance(pseudo_mismatches, bool):
-        warnings.warn(
-            f"The pseudopotentials for your defect and bulk calculations do not match, which is "
-            f"likely to cause errors in the parsed results. Found the following differences:\n"
-            f"(in the format: (pseudopotential in defect calculation, pseudopotential in bulk "
-            f"calculation)):"
-            f"\n{pseudo_mismatches}\n"
-            f"The same pseudopotentials should be used for all calculations for accurate results!"
-        )
-    kpoint_mismatches = _compare_qe_kpoints(
-        run_metadata["bulk_kpoints"],
-        run_metadata["defect_kpoints"],
-        run_metadata["bulk_kpoints_shift"],
-        run_metadata["defect_kpoints_shift"],
-        run_metadata["bulk_actual_kpoints"],
-        run_metadata["defect_actual_kpoints"],
-        warn=warn,
-    )
-
     return {
-        "mismatching_QE_input_params": (
-            qe_input_mismatches if not isinstance(qe_input_mismatches, bool) else False
-        ),
-        "mismatching_pseudo_filenames": (
-            pseudo_mismatches if not isinstance(pseudo_mismatches, bool) else False
-        ),
-        "mismatching_kpoints": kpoint_mismatches if not isinstance(kpoint_mismatches, bool) else False,
+        **compare_calculation_settings(settings["defect"], settings["bulk"], warn=warn),
         "run_metadata": run_metadata,
     }
 
@@ -1764,115 +1810,3 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
         }
     )
     return entry
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# competing-phase entry compatibility checks
-# ──────────────────────────────────────────────────────────────────────────
-
-
-def check_entry_compatibility(entries, template_candidates=None) -> None:
-    r"""
-    Check the compatibility of parsed competing phase entries, by comparing
-    their espresso input parameters and pseudopotential filenames against those
-    of a reference (template) entry, and warning about any mismatches (which
-    can cause errors in the parsed energies, and thus the chemical potential
-    limits).
-
-    Mismatches are also recorded in ``entry.data`` under
-    ``"mismatching_QE_input_params"`` / ``"mismatching_pseudo_filenames"``,
-    matching the corresponding keys set by :func:`check_run_compatibility` for
-    defect & bulk supercell calculations. Entries without ``"qe_input"`` /
-    ``"pseudo_filenames"`` data (e.g. ``ComputedEntry``\s supplied directly by
-    the user, rather than parsed from calculation outputs) are simply skipped
-    for the corresponding check.
-
-    Args:
-        entries (list[ComputedEntry]):
-            The competing phase entries to check.
-        template_candidates (list[ComputedEntry]):
-            Priority-ordered candidate entries from which to take the
-            reference (template) calculation settings; the first with the
-            relevant data is used. Default is ``None``, in which case
-            ``entries`` is used.
-    """
-    if template_candidates is None:
-        template_candidates = entries
-
-    # espresso input parameter consistency check (analogous to the VASP ``INCAR`` check):
-    entries_with_qe_input = [entry for entry in template_candidates if entry.data.get("qe_input")]
-    if entries_with_qe_input:
-        qe_input_template_entry = entries_with_qe_input[0]
-        for entry in entries:
-            if not entry.data.get("qe_input"):  # no settings data for this entry (e.g. a user-supplied
-                continue  # ``ComputedEntry``); skip rather than compare against nothing
-            qe_input_mismatches = _compare_qe_input_parameters(
-                qe_input_template_entry.data["qe_input"],
-                entry.data["qe_input"],
-                ignore_params={"occupations", "smearing", "degauss"},  # set per-phase; see docstring
-                warn=False,
-            )  # warned collectively below if any mismatches
-            entry.data["mismatching_QE_input_params"] = (
-                qe_input_mismatches if not isinstance(qe_input_mismatches, bool) else False
-            )
-
-        mismatching_qe_input_warnings = sorted(
-            [
-                (entry.name, set(entry.data.get("mismatching_QE_input_params")))
-                for entry in entries
-                if entry.data.get("mismatching_QE_input_params")
-            ],
-            key=lambda x: (len(x[1]), x[0]),
-            reverse=True,
-        )  # sort by number of mismatches, reversed
-        if mismatching_qe_input_warnings:
-            warnings.warn(
-                f"There are mismatching espresso input parameters for (some of) your competing phases "
-                f"calculations which are likely to cause errors in the parsed results (energies & thus "
-                f"chemical potential limits). Found the following differences:\n"
-                f"(in the format: 'Entries: (espresso parameter, value in entry calculation, value in "
-                f"reference calculation))'; cutoffs in Ry:"
-                f"\n{_format_mismatching_qe_input_warning(mismatching_qe_input_warnings)}\n"
-                f"Where {qe_input_template_entry.name} was used as the reference entry calculation.\n"
-                f"In general, the same espresso input settings should be used in all final calculations "
-                f"for parameters which can affect energies!"
-            )
-
-    # pseudopotential consistency check (analogous to the VASP ``POTCAR`` check):
-    entries_with_pseudos = [entry for entry in template_candidates if entry.data.get("pseudo_filenames")]
-    if entries_with_pseudos:
-        pseudo_template_entry = entries_with_pseudos[0]
-        for entry in entries:
-            if not entry.data.get("pseudo_filenames"):  # no settings data for this entry; skip
-                continue
-            pseudo_mismatches = _compare_pseudo_symbols(
-                pseudo_template_entry.data["pseudo_filenames"],
-                entry.data["pseudo_filenames"],
-                only_matching_elements=True,
-            )  # warned collectively below if any mismatches
-            entry.data["mismatching_pseudo_filenames"] = (
-                pseudo_mismatches if not isinstance(pseudo_mismatches, bool) else False
-            )
-
-        mismatching_pseudo_warnings = sorted(
-            [
-                (entry.name, entry.data.get("mismatching_pseudo_filenames"))
-                for entry in entries
-                if entry.data.get("mismatching_pseudo_filenames")
-            ],
-            key=lambda x: (len(x[1]), x[0]),
-            reverse=True,
-        )  # sort by number of mismatches, reversed
-        if mismatching_pseudo_warnings:
-            joined_info_string = "\n".join(
-                [f"{name}: {mismatching}" for name, mismatching in mismatching_pseudo_warnings]
-            )
-            warnings.warn(
-                f"There are mismatching pseudopotential filenames for (some of) your competing phases "
-                f"calculations which are likely to cause errors in the parsed results (energies & thus "
-                f"chemical potential limits). Found the following differences:\n"
-                f"(in the format: (entry pseudopotential, reference pseudopotential)):"
-                f"\n{joined_info_string}\n"
-                f"Where {pseudo_template_entry.name} was used as the reference entry calculation.\n"
-                f"The same pseudopotentials should be used in all final calculations!"
-            )
