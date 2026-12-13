@@ -36,8 +36,9 @@ from test_utils import (
 )
 
 from doped.generation import DefectsGenerator, get_defect_name_from_entry
+from doped.io import get_calculation_outputs
 from doped.io.outputs import CalculationOutputs
-from doped.io.utils import get_transformed_planar_averages
+from doped.io.utils import get_planar_averages, get_transformed_planar_averages
 from doped.io.vasp.outputs import (
     calculation_outputs_from_vasprun,
     compare_incar_tags,
@@ -4747,6 +4748,45 @@ class ReorderedParsingTestCase(unittest.TestCase):
                         # 3 sites are exactly at the default eFNV sampling radius here, so are each sampled
                         # or not depending on numerical noise (~2 meV difference for each), hence ``atol``:
                         assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=0.01)
+
+                        # eigenvalue data re-parsed from the (original-frame) outputs on disk, so P-ratios
+                        # must use the defect neighbours in the re-oriented (bulk) frame:
+                        p_ratios = []
+                        for e in (entry, ref_entry):
+                            e.get_eigenvalue_analysis(plot=False)
+                            band_orb = e.calculation_metadata["eigenvalue_data"]["band_orb"]
+                            p_ratios.append([o.participation_ratio for o in band_orb.orbital_infos[0][0]])
+                        assert np.allclose(*p_ratios)
+
+                        # likewise with supplied (original-frame) defect outputs, which are not modified:
+                        defect_outputs = get_calculation_outputs(defect_path, parse_projected_eigen=True)
+                        original_structure = defect_outputs.structure
+                        entry.get_eigenvalue_analysis(
+                            defect_outputs=defect_outputs, force_reparse=True, plot=False
+                        )
+                        band_orb = entry.calculation_metadata["eigenvalue_data"]["band_orb"]
+                        assert np.allclose(
+                            [o.participation_ratio for o in band_orb.orbital_infos[0][0]], p_ratios[1]
+                        )
+                        assert defect_outputs.structure is original_structure
+                        assert defect_outputs.projected_eigenvalues is None  # still cleared
+
+                        # and for the standalone function (outputs supplied, no ``DefectEntry``):
+                        p_ratios = [
+                            [
+                                o.participation_ratio
+                                for s in get_eigenvalue_analysis(
+                                    bulk_outputs=b_path, defect_outputs=defect_path, plot=False
+                                ).states
+                                for o in (
+                                    s.vbm_info.orbital_info,
+                                    s.cbm_info.orbital_info,
+                                    *s.localized_orbitals,
+                                )
+                            ]
+                            for b_path in (new_bulk_path, bulk_path)
+                        ]
+                        assert np.allclose(*p_ratios)
                     else:  # FNV
                         assert np.isclose(entry.get_ediff(), ref_entry.get_ediff(), atol=1e-4)
                         assert np.isclose(  # from LOCPOT file, with planar averages again re-oriented
@@ -4783,6 +4823,24 @@ def test_get_transformed_planar_averages():
         assert np.allclose(
             planar_averages[str(axis)], new_data.mean(axis=tuple(i for i in range(3) if i != axis))
         )
+
+
+def test_get_planar_averages():
+    """
+    Test ``get_planar_averages`` gives the same planar averages for grid data
+    and for a spin-polarised ``Locpot`` (with ``spin_up``/``spin_down`` data,
+    for which ``total`` is a deprecated alias in ``pymatgen-core``, and so an
+    error in these tests), with and without a (here identity) transformation.
+    """
+    data = np.random.default_rng(0).random((8, 8, 10))
+    locpot = Locpot(Structure(np.eye(3) * 5, ["H"], [[0, 0, 0]]), {"spin_up": data, "spin_down": data})
+    identity = {"matrix": np.eye(3), "translation": np.zeros(3), "lengths": data.shape}
+    for transformation in (None, identity):
+        from_grid, from_locpot = (get_planar_averages(x, transformation) for x in (data, locpot))
+        for axis in range(3):
+            expected = data.mean(axis=tuple(i for i in range(3) if i != axis))
+            assert np.allclose(from_grid[str(axis)], expected)
+            assert np.allclose(from_locpot[str(axis)], expected)
 
 
 def test_guess_defect_position_with_bulk_supercell():

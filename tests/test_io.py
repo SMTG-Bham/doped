@@ -74,6 +74,37 @@ class CalculationOutputsTestCase(unittest.TestCase):
         assert reloaded.raw == {}  # raw objects not serialised
         assert np.isclose(reloaded.get_computed_entry().energy, outputs.energy)  # bare-entry fallback
 
+    def test_set_structure(self):
+        """
+        Test that ``set_structure`` updates the raw run object and rebuilds the
+        cached computed entry from itself (so it works for run objects without
+        a working ``get_computed_entry()``, such as espresso ``PWxml``).
+        """
+        from types import SimpleNamespace
+
+        from pymatgen.core.entries import ComputedStructureEntry
+
+        from doped.io.outputs import CalculationOutputs
+
+        outputs = get_calculation_outputs(self.defect_dir, parse_projected_eigen=False)
+        entry = outputs.raw["computed_entry"]
+        outputs.raw["vasprun"] = SimpleNamespace()  # no ``get_computed_entry()``
+        new_structure = outputs.structure.copy()
+        new_structure.translate_sites(range(len(new_structure)), [0.1, 0.2, 0.3])
+        outputs.set_structure(new_structure)
+
+        new_entry = outputs.get_computed_entry()
+        assert isinstance(new_entry, ComputedStructureEntry)
+        assert outputs.structure == outputs.raw["vasprun"].final_structure == new_entry.structure
+        assert new_entry.structure == new_structure
+        for attr in ["energy", "parameters", "data", "entry_id"]:
+            assert getattr(new_entry, attr) == getattr(entry, attr)
+
+        bare = CalculationOutputs(structure=outputs.structure, energy=outputs.energy)  # no raw objects
+        bare.set_structure(new_structure)
+        assert bare.structure == new_structure
+        assert bare.get_computed_entry().structure == new_structure
+
     def test_require(self):
         """
         Test the informative error for missing optional outputs.
