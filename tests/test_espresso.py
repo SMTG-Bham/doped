@@ -10,14 +10,16 @@ corrections, using the MgO example data in ``examples/MgO_qe``.
 #  2026-06-10 in 3bc32eaf, so its paths no longer resolve) and has the anisotropic test file
 #  concatenated into it from line 845 onwards, so porting is not a copy-paste job. Also note the API
 #  drift: ``test_analysis`` -> ``test_parsing``, ``RunParser`` is gone (use
-#  ``doped.io.espresso.outputs.get_atomic_site_potentials``), ``code=`` -> ``calculator=``, ``beta`` is
-#  now in Å rather than bohr (so ``beta=3`` -> ``beta=3 * BOHR_TO_ANGSTROM``), and ``pp_folder`` is no
-#  longer a ``DefectsParser`` kwarg. Still to port, with the data each needs:
-#  - ``Mg_O_Unrelaxed_+1``: its correction, and the comparison against VASP at matching ENCUT (this is
-#    the tightest QE/VASP check, as the ionic positions are identical). Needs
-#    ``examples/MgO_qe/Unrelaxed`` (already added here) and ``examples/MgO/ENCUT_400_Defects`` (90 MB,
-#    already gzipped). Note it sits in a sibling folder of ``Defects/``, so it needs its own parse --
-#    the stored ``MgO_defect_dict.json`` still has it as a 5th entry, from the old flat layout.
+#  ``doped.io.espresso.outputs.get_potentials_from_input(cube_path, potential_type="site", beta=...)``,
+#  which reads the cube and converts Ry to eV), ``code=`` -> ``calculator=``, ``beta`` is now in Å rather
+#  than bohr (so ``beta=3`` -> ``beta=3 * BOHR_TO_ANGSTROM``), and ``pp_folder`` is no longer a
+#  ``DefectsParser`` kwarg. Still to port, with the data each needs:
+#  - ``Mg_O_Unrelaxed_+1``: its parsed correction (via ``DefectParser``). The comparison against VASP
+#    at identical ionic positions (the tightest QE/VASP check) is now in
+#    ``EspressoSitePotentialsTestCase``, using the reduced VASP single-point data in
+#    ``tests/data/vasp/MgO_LOCPOT_vs_OUTCAR`` (so ``examples/MgO/ENCUT_400_Defects`` is not needed).
+#    Note it sits in a sibling folder of ``Defects/``, so it needs its own parse -- the stored
+#    ``MgO_defect_dict.json`` has it as a 5th entry, from the old flat layout.
 #  - ``DefectsParser`` behaviour: the projected-magnetisation warning, ``check_DefectsParser``,
 #    ``skip_corrections``, the no-dielectric warning, the band-gap error, serial (no multiprocessing)
 #    parsing, and the JSON round-trip. Needs nothing new.
@@ -32,16 +34,18 @@ corrections, using the MgO example data in ``examples/MgO_qe``.
 #  - The whole anisotropic Sb2Si2Te6 set (``v_Sb_-3``, with a tensor dielectric, and with/without SOC):
 #    the same four groups again. Needs ``examples/Sb2Si2Te6_qe`` (194 MB raw, ~50 MB gzipped); note
 #    three ``examples/Sb2Si2Te6/*.json`` files differ between that branch and this one.
-#  - DOS: ``examples/MgO_qe/DOS`` is added here but nothing exercises it yet (``FermiSolver`` with
-#    espresso; see the tracking issue). ``examples/MgO_qe/Competing_phases`` is parsed in
-#    ``EspressoCompetingPhasesTestCase`` below.
+#  - DOS: ``examples/MgO_qe/DOS`` parsing is tested in ``EspressoBulkDosTestCase`` below, but not yet
+#    ``FermiSolver`` with espresso (see the tracking issue). ``examples/MgO_qe/Competing_phases`` is
+#    parsed in ``EspressoCompetingPhasesTestCase`` below.
 
+import glob
 import os
 import re
 import shutil
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -55,7 +59,13 @@ from pymatgen.io.vasp import VolumetricData
 # collection of) this module without it:
 pytest.importorskip("pymatgen.io.espresso")
 
-from test_utils import api_key, requires_api_key
+from test_utils import (
+    _assert_site_potentials_match,
+    _outcar_site_potentials,
+    _sampled_site_potentials,
+    api_key,
+    requires_api_key,
+)
 
 from doped.chemical_potentials import CompetingPhases, CompetingPhasesAnalyzer
 from doped.io import get_calculation_outputs
@@ -67,23 +77,30 @@ from doped.io.espresso.inputs import (
     _warn_if_hybrid_with_us_paw_pseudos,
 )
 from doped.io.espresso.outputs import (
-    _FALLBACK_SMEARING_WIDTH,
-    BOHR_TO_ANGSTROM,
     MISMATCH_WARNING_SPECS,
-    PAW_COMPENSATION_RADII,
+    _get_cube_site_potentials,
     check_run_compatibility,
-    get_atomic_site_potentials,
     get_competing_phase_entry,
+    get_cube,
     get_espresso_run,
+    get_planar_averaged_potentials,
+    get_potentials_from_input,
+    get_site_potentials,
 )
-from doped.io.utils import _warn_calculation_mismatches
-from doped.parsing import DefectsParser
+from doped.io.utils import (
+    BOHR_TO_ANGSTROM,
+    PAW_COMPENSATION_RADII,
+    _warn_calculation_mismatches,
+    get_atomic_site_potentials,
+)
+from doped.io.vasp.outputs import get_locpot
+from doped.parsing import DefectParser, DefectsParser
 
-MGO_DIELECTRIC = 8.8963
+MGO_DIELECTRIC = 9.9934
 
 # Kumagai (eFNV) corrections for the same Mg_O defects from VASP, parsed from
 # ``examples/MgO/Defects/Pre_Calculated_Results`` with the dielectric constant above:
-VASP_CORRECTIONS = {"Mg_O_+1": 0.1988, "Mg_O_+2": 0.7233, "Mg_O_+3": 1.5717, "Mg_O_+4": 2.5860}
+VASP_CORRECTIONS = {"Mg_O_+1": 0.1862, "Mg_O_+2": 0.6728, "Mg_O_+3": 1.4581, "Mg_O_+4": 2.3834}
 
 
 def _parse_mgo_qe(**kwargs) -> dict:
@@ -119,7 +136,7 @@ class EspressoMgOCorrectionsTestCase(unittest.TestCase):
         assert set(self.corrections) == set(VASP_CORRECTIONS)
 
     def test_kumagai_corrections(self):
-        expected = {"Mg_O_+1": 0.1973, "Mg_O_+2": 0.7253, "Mg_O_+3": 1.5760, "Mg_O_+4": 2.5951}
+        expected = {"Mg_O_+1": 0.1847, "Mg_O_+2": 0.6749, "Mg_O_+3": 1.4625, "Mg_O_+4": 2.3926}
         for name, value in expected.items():
             actual = self.corrections[name]
             assert np.isclose(actual, value, atol=2e-3), f"{name}: {actual}"
@@ -156,7 +173,7 @@ class EspressoBetaTestCase(unittest.TestCase):
         agreement with VASP than the per-element default.
         """
         corrections = _parse_mgo_qe(beta=1.2 * BOHR_TO_ANGSTROM)
-        expected = {"Mg_O_+1": 0.1609, "Mg_O_+2": 0.6566, "Mg_O_+3": 1.4714, "Mg_O_+4": 2.4662}
+        expected = {"Mg_O_+1": 0.1483, "Mg_O_+2": 0.6062, "Mg_O_+3": 1.3579, "Mg_O_+4": 2.2636}
         for name, value in expected.items():
             assert np.isclose(corrections[name], value, atol=2e-3), f"{name}: {corrections[name]}"
 
@@ -184,6 +201,28 @@ class EspressoCalculationOutputsTestCase(unittest.TestCase):
                     warnings.simplefilter("ignore")  # pymatgen-io-espresso ``NotImplementedForQE`` etc.
                     outputs = get_calculation_outputs(tmpdir, calculator="espresso")
             assert outputs.charge == charge, f"{name}: {outputs.charge}"
+
+    def test_load_potentials(self):
+        """
+        ``load_site_potentials``/``load_planar_averaged_potentials`` (read from
+        one cube) give the same (eV) potentials as the standalone espresso
+        parsing functions.
+        """
+        path = os.path.join(os.path.dirname(__file__), "../examples/MgO_qe/Defects/MgO_bulk/espresso_std")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # pymatgen-io-espresso ``NotImplementedForQE`` etc.
+            outputs = get_calculation_outputs(
+                path,
+                calculator="espresso",
+                load_site_potentials=True,
+                load_planar_averaged_potentials=True,
+                parse_projected_eigen=False,
+            )
+        assert np.array_equal(outputs.site_potentials, get_site_potentials(path, quiet=True))
+        planar = get_planar_averaged_potentials(path, quiet=True)
+        assert set(outputs.planar_averaged_potentials) == {0, 1, 2}  # int axis keys
+        for axis, average in planar.items():
+            assert np.array_equal(outputs.planar_averaged_potentials[int(axis)], average)
 
     def test_smearing_not_compared_between_defect_and_bulk(self):
         """
@@ -244,77 +283,117 @@ class EspressoCalculationOutputsTestCase(unittest.TestCase):
         assert "(defect k-points, bulk k-points)" in messages[2]
 
 
-class SitePotentialSmearingTestCase(unittest.TestCase):
+class EspressoReorientedSupercellTestCase(unittest.TestCase):
     """
-    Tests for the Gaussian-smeared atomic-site potentials sampled from
-    volumetric potential outputs (``pp.x`` ``.cube``, VASP ``LOCPOT``), used
-    for the eFNV finite-size charge correction.
+    Parsing defect supercells which are re-oriented to match the bulk supercell
+    (see ``orient_defect_supercell_like_bulk``), with espresso outputs.
     """
 
-    def test_smearing_matches_analytic_plane_wave_on_odd_grid(self):
+    def setUp(self):
+        defects_dir = os.path.join(os.path.dirname(__file__), "../examples/MgO_qe/Defects")
+        self.defect_path = os.path.join(defects_dir, "Mg_O_+1", "espresso_std")
+        self.bulk_path = os.path.join(defects_dir, "MgO_bulk", "espresso_std")
+
+    def test_transformed_planar_averaged_potentials(self):
         """
-        Smearing a single plane wave must scale it by exactly ``exp(-beta^2
-        |G|^2 / 2)``, on odd FFT grids as well as even ones.
-
-        ``n = 35`` with ``h = 17`` places the wave in the Nyquist-most
-        frequency bin, which is the one (and only) bin where an
-        ``arange(-n//2, n//2)`` frequency ladder assigns the wrong Miller
-        index for odd ``n`` (``-18`` rather than ``+17``, i.e. ``|G|^2`` 12%
-        too large), giving a site potential ~23% too small here.
+        Planar-averaged potentials along the lattice vectors of a re-oriented
+        cell, from each espresso input type: an identity transformation gives
+        the untransformed potentials (so the Ry -> eV conversion is applied
+        once), and a grid-commensurate origin shift rolls them.
         """
-        n, h, a, beta = 35, 17, 10.0, 0.3  # odd grid; Nyquist-most bin; cubic cell (Å); beta (Å)
-        structure = Structure(Lattice.cubic(a), ["H"], [[0.0, 0.0, 0.0]])
-        wave = np.cos(2 * np.pi * h * np.arange(n) / n)  # varies along the first lattice vector only
-        data = np.broadcast_to(wave[:, None, None], (n, n, n)).copy()
+        cube_path = os.path.join(self.defect_path, "Mg_O_+1.cube.gz")
+        untransformed = get_planar_averaged_potentials(self.defect_path)
+        lengths = [len(untransformed[axis]) for axis in "012"]
+        grid_shift = (1, 2, 3)
+        rolled = {axis: np.roll(untransformed[axis], grid_shift[int(axis)]) for axis in "012"}
+        assert all(np.abs(rolled[axis] - untransformed[axis]).max() > 0.1 for axis in "012")  # (eV)
 
-        volumetric_data = VolumetricData(structure, {"total": data})
-        # the sampled potentials are negated, for the ``doped``/``pydefect`` eFNV sign convention:
-        site_potential = get_atomic_site_potentials(volumetric_data, beta=beta)["site_potentials"][0]
+        frac_shift = np.divide(grid_shift, lengths)
+        for translation, expected in [(np.zeros(3), untransformed), (frac_shift, rolled)]:
+            transformation = {"matrix": np.eye(3), "translation": translation, "lengths": lengths}
+            for potentials, scale in [
+                (get_planar_averaged_potentials(self.defect_path, transformation=transformation), 1),
+                (get_potentials_from_input(self.defect_path, transformation=transformation), 1),
+                (get_potentials_from_input(cube_path, transformation=transformation), 1),
+                # (already-parsed ``VolumetricData`` is taken to be in eV, so is not converted from Ry):
+                (get_potentials_from_input(get_cube(cube_path), transformation=transformation), Ry_to_eV),
+            ]:
+                for axis in "012":
+                    np.testing.assert_allclose(potentials[axis] * scale, expected[axis], rtol=0, atol=1e-8)
 
-        # exact; as this site lies on a grid point; the wrong Miller index would shift the result by ~23%:
-        assert np.isclose(site_potential, -np.exp(-0.5 * beta**2 * (2 * np.pi * h / a) ** 2), rtol=1e-12)
-
-    def test_per_element_smearing_widths(self):
+    def test_set_structure(self):
         """
-        With ``beta=None`` (the default), each site must be sampled from the
-        grid smeared with *its own* element's width (``rc``, from
-        ``PAW_COMPENSATION_RADII``), with elements missing from that table
-        falling back to the median tabulated radius with a warning.
+        Setting the structure of espresso ``CalculationOutputs`` (as done for
+        re-oriented defect supercells) also updates the raw ``PWxml``, without
+        a cached computed entry (``PWxml.get_computed_entry`` is unusable).
         """
-        assert np.isclose(_FALLBACK_SMEARING_WIDTH, np.median(list(PAW_COMPENSATION_RADII.values())))
-        assert 0.6 < _FALLBACK_SMEARING_WIDTH < 0.7  # bohr; within 25% of the heavy elements it serves
-        a, n = 8.0, 20
-        structure = Structure(
-            Lattice.cubic(a),
-            ["Cd", "Te", "Cd", "Tc"],  # Tc is not in ``PAW_COMPENSATION_RADII``
-            [[0, 0, 0], [0.5, 0.5, 0.5], [0.25, 0.5, 0.75], [0.75, 0.25, 0.5]],
-        )
-        axis = np.arange(n) / n
-        data = (  # deterministic, non-separable, with enough structure to resolve the widths apart
-            np.sin(2 * np.pi * axis)[:, None, None]
-            * np.cos(6 * np.pi * axis)[None, :, None]
-            * np.sin(8 * np.pi * axis)[None, None, :]
-            + np.cos(4 * np.pi * (axis[:, None, None] + axis[None, :, None] + axis[None, None, :]))
-        )
-        volumetric_data = VolumetricData(structure, {"total": data})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # pymatgen-io-espresso ``NotImplementedForQE`` etc.
+            outputs = get_calculation_outputs(self.defect_path, calculator="espresso")
+        new_structure = outputs.structure.copy()
+        new_structure.translate_sites(range(len(new_structure)), [0.1, 0.2, 0.3])
 
-        with pytest.warns(
-            UserWarning, match=r"No PAW compensation-charge radius is tabulated for \['Tc'\]"
-        ):
-            per_element = get_atomic_site_potentials(volumetric_data)["site_potentials"]
+        outputs.set_structure(new_structure)
+        assert outputs.structure == new_structure
+        assert outputs.raw["pwxml"].final_structure == new_structure
+        assert "computed_entry" not in outputs.raw
+        entry = outputs.get_computed_entry()
+        assert entry.structure == new_structure
+        assert entry.energy == outputs.energy
 
-        # widths are tabulated in bohr, and so converted here for this (eV, Å) ``VolumetricData`` input:
-        for width_bohr, sites in [
-            (PAW_COMPENSATION_RADII["Cd"], [0, 2]),
-            (PAW_COMPENSATION_RADII["Te"], [1]),
-            (_FALLBACK_SMEARING_WIDTH, [3]),  # the fallback width (table median), for Tc
-        ]:
-            single = get_atomic_site_potentials(volumetric_data, beta=width_bohr * BOHR_TO_ANGSTROM)[
-                "site_potentials"
-            ]
-            assert np.allclose(per_element[sites], single[sites], rtol=0, atol=1e-12)
-            others = [i for i in range(len(structure)) if i not in sites]
-            assert not np.any(np.isclose(per_element[others], single[others], rtol=0, atol=1e-12))
+    def test_reoriented_defect_supercell_parsing(self):
+        """
+        Defect parsing with re-orientation of the defect supercell (forced
+        here, with an identity transformation, as the example supercells
+        already match), which sets the structure of the espresso outputs and
+        transforms the defect potentials for the FNV correction (both when
+        parsing and from the calculation folders), giving the same results as
+        without re-orientation.
+        """
+
+        def _identity_reorientation(defect_supercell, bulk_supercell):
+            return defect_supercell.copy(), np.eye(3, dtype=int), np.zeros(3)
+
+        kwargs = {"bulk_path": self.bulk_path, "dielectric": MGO_DIELECTRIC, "calculator": "espresso"}
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            ref_dp = DefectParser.from_paths(self.defect_path, **kwargs)
+            with patch("doped.parsing.orient_defect_supercell_like_bulk", _identity_reorientation):
+                dp = DefectParser.from_paths(self.defect_path, **kwargs)
+            for parser in [ref_dp, dp]:
+                parser.load_FNV_data()  # (eFNV is used by default)
+                parser.defect_entry.get_freysoldt_correction(
+                    defect_planar_averaged_potentials=self.defect_path,
+                    bulk_planar_averaged_potentials=self.bulk_path,
+                )
+        assert sum("re-oriented to match the bulk supercell" in str(x.message) for x in w) == 1
+
+        entry, ref_entry = dp.defect_entry, ref_dp.defect_entry
+        assert entry.calculation_metadata["defect_supercell_transformation"] == {
+            "matrix": np.eye(3).tolist(),
+            "translation": [0, 0, 0],
+        }
+        assert "defect_supercell_transformation" not in ref_entry.calculation_metadata
+        assert entry.sc_entry.structure == ref_entry.sc_entry.structure
+        assert entry.sc_entry.energy == ref_entry.sc_entry.energy
+        for key in ["bulk_planar_averaged_potentials", "defect_planar_averaged_potentials"]:
+            for axis in "012":
+                np.testing.assert_allclose(
+                    entry.calculation_metadata[key][axis],
+                    ref_entry.calculation_metadata[key][axis],
+                    rtol=0,
+                    atol=1e-8,
+                )
+        for correction in ["kumagai_charge_correction", "freysoldt_charge_correction"]:
+            assert np.isclose(entry.corrections[correction], ref_entry.corrections[correction], atol=1e-6)
+
+
+class EspressoSitePotentialsTestCase(unittest.TestCase):
+    """
+    Atomic-site potentials sampled from espresso ``pp.x`` cubes (with the
+    shared ``doped.io.utils.get_atomic_site_potentials``, which is tested in
+    ``tests/test_corrections.py``; ``AtomicSitePotentialsTestCase``).
+    """
 
     @staticmethod
     def _cube_file(path, structure, data):
@@ -337,15 +416,12 @@ class SitePotentialSmearingTestCase(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as file:
             file.write("\n".join(lines) + "\n")
 
-    def test_beta_units_and_dict_input(self):
+    def test_cube_units(self):
         """
-        ``beta`` is in Å for every input type (``.cube`` potentials are in Ry
-        and their geometry in bohr, but ``beta`` is not), and can be given as a
-        ``{element symbol: width}`` dict, with unlisted elements taking their
-        tabulated default.
+        ``beta`` is in Å for ``.cube`` inputs as for any other (``.cube``
+        potentials are in Ry and their geometry in bohr, but ``beta`` is not),
+        with the cube site potentials converted from Ry to eV.
         """
-        import tempfile
-
         a, n = 8.0, 8
         structure = Structure(
             Lattice.cubic(a), ["Cd", "Te", "Cd"], [[0, 0, 0], [0.5, 0.5, 0.5], [0.25, 0.5, 0.75]]
@@ -357,25 +433,58 @@ class SitePotentialSmearingTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:  # same beta must mean the same width for both
             cube_path = os.path.join(tmpdir, "potential.cube")
             self._cube_file(cube_path, structure, data)
-            cube = get_atomic_site_potentials(cube_path, beta=0.3)["site_potentials"]
+            cube = _get_cube_site_potentials(get_cube(cube_path), beta=0.3)["site_potentials"]
+            from_input = get_potentials_from_input(cube_path, potential_type="site", beta=0.3)
         locpot_like = get_atomic_site_potentials(volumetric_data, beta=0.3)["site_potentials"]
         assert np.allclose(cube, Ry_to_eV * locpot_like, rtol=1e-8)  # only the potential units differ
+        assert np.array_equal(from_input, cube)
+        # already-parsed ``VolumetricData`` is taken to be in eV (no Ry conversion):
+        from_volumetric_data = get_potentials_from_input(volumetric_data, potential_type="site", beta=0.3)
+        assert np.array_equal(from_volumetric_data, locpot_like)
 
-        # a dict sets the width per element, with any not given taking the tabulated default:
-        default = PAW_COMPENSATION_RADII["Te"] * BOHR_TO_ANGSTROM
-        mixed = get_atomic_site_potentials(volumetric_data, beta={"Cd": 0.4})["site_potentials"]
-        for width, sites in [(0.4, [0, 2]), (default, [1])]:
-            single = get_atomic_site_potentials(volumetric_data, beta=width)["site_potentials"]
-            assert np.allclose(mixed[sites], single[sites], rtol=0, atol=1e-12)
-            others = [i for i in range(len(structure)) if i not in sites]
-            assert not np.any(np.isclose(mixed[others], single[others], rtol=0, atol=1e-12))
+    def test_site_potentials_match_vasp(self):
+        r"""
+        For the same (unrelaxed) MgO ``Mg_O_+1`` and bulk supercells, the
+        espresso site potentials (sampled from its ``pp.x`` cubes) match
+        VASP's, from both the ``OUTCAR``\s and the (equally-sampled)
+        ``LOCPOT``\s (see ``test_utils._assert_site_potentials_match``): the
+        closest espresso/VASP comparison, as only the code (and
+        pseudopotentials) differ. The VASP data is the single-point data in
+        ``tests/data/vasp/MgO_LOCPOT_vs_OUTCAR`` (see its ``README.md``), whose
+        ionic positions match the espresso ``examples/MgO_qe/Unrelaxed``
+        calculation.
 
-        # keys for elements absent from the structure are ignored without warning, as the same dict
-        # is used for the bulk and every defect supercell:
-        assert np.array_equal(
-            mixed,
-            get_atomic_site_potentials(volumetric_data, beta={"Cd": 0.4, "Mg": 0.3})["site_potentials"],
-        )
+        Currently the largest differences are 0.6 mV (O) and 0.2 meV against
+        the ``OUTCAR``\s, and 1.2 mV (O) and 0.4 meV against the ``LOCPOT``\s.
+        """
+        examples_dir = os.path.join(os.path.dirname(__file__), "../examples")
+        mgo_dir = os.path.join(os.path.dirname(__file__), "data/vasp/MgO_LOCPOT_vs_OUTCAR")
+        with warnings.catch_warnings():  # parsing warnings are not under test here
+            warnings.simplefilter("ignore")
+            entry = loadfn(f"{examples_dir}/MgO/MgO_defects_generator.json.gz")["Mg_O_+1"]
+        vasp_dirs = {"defect": f"{mgo_dir}/Mg_O_+1", "bulk": f"{mgo_dir}/MgO_bulk"}
+        espresso_dirs = {
+            "defect": f"{examples_dir}/MgO_qe/Unrelaxed/Mg_O_Unrelaxed_+1/espresso_std",
+            "bulk": f"{examples_dir}/MgO_qe/Defects/MgO_bulk/espresso_std",
+        }
+        sampled = {}
+        for key, path in espresso_dirs.items():
+            (cube_path,) = glob.glob(f"{path}/*.cube*")
+            sampled[key] = _get_cube_site_potentials(get_cube(cube_path))
+        espresso = _sampled_site_potentials(sampled, entry)
+
+        locpot_sampled = {
+            key: get_atomic_site_potentials(get_locpot(f"{path}/LOCPOT.gz"))
+            for key, path in vasp_dirs.items()
+        }
+        for reference_name, reference in (
+            ("OUTCAR", _outcar_site_potentials(vasp_dirs)),
+            ("LOCPOT", _sampled_site_potentials(locpot_sampled, entry)),
+        ):
+            with self.subTest(reference_name):
+                _assert_site_potentials_match(
+                    f"espresso vs {reference_name}", entry, MGO_DIELECTRIC, espresso, reference
+                )
 
 
 def _parse_pw_in(path: str) -> dict:
@@ -809,3 +918,74 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
         cpa = CompetingPhasesAnalyzer("MgO", base, calculator="espresso")
         assert sorted(entry.name for entry in cpa.entries) == ["Mg", "Mg", "MgO", "O2"]  # hcp & dhcp Mg
         assert cpa.chempots == loadfn(os.path.join(base, "MgO_chempots_QE.json"))
+        for entry in cpa.entries:  # settings checked vs the MgO (bulk) entry; k-points not compared
+            assert entry.data["mismatching_QE_input_params"] is False
+            assert entry.data["mismatching_pseudo_filenames"] is False
+            assert "mismatching_kpoints" not in entry.data
+
+    def test_mgo_competing_phases_mismatch_warnings(self):
+        """
+        Mismatching espresso settings between competing phases (vs the MgO bulk
+        entry) are warned about; smearing (metallic Mg vs MgO) and k-points are
+        not compared.
+        """
+        base = os.path.join(os.path.dirname(__file__), "../examples/MgO_qe/Competing_phases")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            entries = CompetingPhasesAnalyzer("MgO", base, calculator="espresso").entries
+        o2 = next(entry for entry in entries if entry.name == "O2")
+        o2.data["qe_input"]["basis"]["ecutwfc"] = 25.0  # Ha (50 Ry), vs 40 Ha (80 Ry) for MgO
+        o2.data["pseudo_filenames"] = ["O.pbe-rrkjus.UPF"]
+        mg = next(entry for entry in entries if entry.name == "Mg")
+        mg.data["qe_input"]["dft"]["functional"] = "PBESOL"
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            CompetingPhasesAnalyzer("MgO", entries, calculator="espresso")
+        messages = [str(x.message) for x in w if "There are mismatching" in str(x.message)]
+        assert len(messages) == 2, messages
+        assert "Entries ['O2']: [('ecutwfc', 50.0, 80.0)]" in messages[0]
+        assert "Entries ['Mg']: [('functional', 'PBESOL', 'PBE')]" in messages[0]
+        assert "O2: [('O.pbe-rrkjus.UPF', 'O.pbe-n-kjpaw_psl.0.1.UPF')]" in messages[1]
+        assert all("Where MgO was used as the reference entry calculation" in m for m in messages)
+
+
+class EspressoBulkDosTestCase(unittest.TestCase):
+    """
+    Parsing espresso bulk DOS (``dos.x`` ``fildos``) outputs for Fermi level
+    and carrier concentration analyses.
+    """
+
+    def test_bulk_dos_from_path(self):
+        """
+        A ``fildos`` file (or its directory) given as ``bulk_dos`` is parsed
+        with the espresso XML found alongside it, which gives the structure and
+        valence electron count (``nelec``) for the ``FermiDos`` normalisation;
+        matching the stored ``bulk_dos`` of ``MgO_thermo_QE.json``.
+
+        Without the XML, an informative error is raised rather than (silently)
+        normalising to the all-electron count, which here would inflate carrier
+        concentrations by 2.5x (2160 vs 864 electrons).
+        """
+        examples_dir = os.path.join(os.path.dirname(__file__), "../examples/MgO_qe")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            thermo = loadfn(f"{examples_dir}/Competing_phases/MgO_thermo_QE.json")
+        stored = thermo.bulk_dos
+        assert thermo.calculator == "espresso"
+        assert stored.nelecs == 864  # 108 x (2 + 6) valence electrons, not the all-electron 2160
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shutil.copy(f"{examples_dir}/DOS/MgO_bulk_tetrahedra.dos", tmpdir)
+            shutil.copy(f"{examples_dir}/Defects/MgO_bulk/espresso_std/espresso.xml", tmpdir)
+            for path in (tmpdir, f"{tmpdir}/MgO_bulk_tetrahedra.dos"):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # pymatgen-io-espresso ``NotImplementedForQE`` etc.
+                    thermo.bulk_dos = path
+                assert thermo.bulk_dos.nelecs == stored.nelecs
+                assert np.isclose(thermo.bulk_dos.structure.volume, stored.structure.volume)
+                assert np.allclose(thermo.bulk_dos.energies, stored.energies)
+                assert np.allclose(thermo.bulk_dos.tdos, stored.tdos)
+
+            os.remove(f"{tmpdir}/espresso.xml")
+            with pytest.raises(ValueError, match="alongside the"):
+                thermo.bulk_dos = tmpdir

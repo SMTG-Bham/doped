@@ -18,15 +18,11 @@ from pymatgen.io.espresso.utils import parse_pwvals
 from pymatgen.io.vasp import VolumetricData
 from pymatgen.io.vasp.inputs import UnknownPotcarWarning
 from pymatgen.util.typing import PathLike
-from scipy.ndimage import map_coordinates
 
 from doped.io import utils as _io_utils
 from doped.io.outputs import CalculationOutputs
 from doped.io.utils import _multiple_files_warning, find_archived_fname
-from doped.io.vasp.outputs import (  # ``LOCPOT``/|Vasprun| helpers, reused for the shared code paths
-    get_locpot,
-    get_magnetization_from_vasprun,
-)
+from doped.io.vasp.outputs import get_magnetization_from_vasprun  # |Vasprun| helper, reused here
 
 SUBFOLDER_PRIORITY = [
     "espresso_ncl",
@@ -39,49 +35,6 @@ Priority order when auto-detecting (espresso) calculation subfolders.
 
 Part of the ``doped.io`` backend protocol.
 """
-
-
-BOHR_TO_ANGSTROM = 0.529177
-
-# fmt: off
-PAW_COMPENSATION_RADII: dict[str, float] = {
-    "H": 0.2846, "He": 0.4743, "Li": 0.6325, "Be": 0.4743,
-    "B": 0.3795, "C": 0.3795, "N": 0.3447, "O": 0.3984,
-    "F": 0.3795, "Ne": 0.5692, "Na": 0.7052, "Mg": 0.6166,
-    "Al": 0.6483, "Si": 0.6325, "P": 0.5692, "S": 0.4522,
-    "Cl": 0.4743, "Ar": 0.5060, "K": 0.6609, "Ca": 0.6957,
-    "Sc": 0.7336, "Ti": 0.7273, "V": 0.7084, "Cr": 0.6641,
-    "Mn": 0.7242, "Fe": 0.6325, "Co": 0.6008, "Ni": 0.6894,
-    "Cu": 0.6325, "Zn": 0.6957, "Ga": 0.6957, "Ge": 0.6008,
-    "As": 0.6325, "Se": 0.5060, "Br": 0.6641, "Kr": 0.6957,
-    "Rb": 0.7273, "Sr": 0.7495, "Y": 0.7621, "Zr": 0.7495,
-    "Nb": 0.7589, "Mo": 0.7178, "Ru": 0.7368, "Rh": 0.7242,
-    "Pd": 0.7115, "Ag": 0.7495, "Cd": 0.7147, "In": 0.6799,
-    "Sn": 0.7147, "Sb": 0.6894, "Te": 0.6831, "I": 0.6957,
-    "Xe": 0.6356, "Cs": 0.6325, "Ba": 0.6957, "La": 0.6594,
-    "Ce": 0.6594, "Pr": 0.6594, "Nd": 0.6594, "Pm": 0.6594,
-    "Sm": 0.6594, "Eu": 0.6594, "Gd": 0.6594, "Tb": 0.6594,
-    "Dy": 0.6594, "Ho": 0.6594, "Er": 0.6594, "Tm": 0.6594,
-    "Yb": 0.6594, "Lu": 0.6594, "Hf": 0.7748, "Ta": 0.7874,
-    "W": 0.7621, "Re": 0.7906, "Os": 0.7463, "Ir": 0.7558,
-    "Pt": 0.7716, "Au": 0.7906, "Hg": 0.7684, "Tl": 0.7115,
-    "Pb": 0.7242, "Bi": 0.7242, "Rn": 0.6388,
-}
-# fmt: on
-"""
-Gaussian compensation-charge radii (``rc``, in bohr) of the default ``GPAW``
-PAW datasets (``gpaw-data`` 1.1.0).
-
-These are used directly as the default per-element Gaussian smearing width when
-sampling atomic site potentials from a volumetric potential file, i.e.
-``beta = rc`` (see :func:`get_atomic_site_potentials`). Note that it is
-``rc / sqrt(2)`` which exactly reproduces ``GPAW``'s own compensation-charge
-weighting (its shape function is ``exp(-(r/rc)^2)``, i.e. ``exp(-G^2 rc^2/4)``
-in reciprocal space), but the quantity being matched here is the core
-electrostatic potential (following the VASP convention, as expected by
-``pydefect``'s eFNV implementation), which is a wider average; ``beta = rc``.
-"""
-_FALLBACK_SMEARING_WIDTH = float(np.median(list(PAW_COMPENSATION_RADII.values())))  # bohr, ~0.66
 
 
 CALC_OUTPUT_MASK = ("espresso.xml", ".xml", "espresso.xml.gz", ".xml.gz")
@@ -373,7 +326,7 @@ def get_cube(cube_path: PathLike) -> VolumetricData:
     except FileNotFoundError:
         raise FileNotFoundError(
             f"Cube file not found at {cube_path}(.gz/.xz/.bz/.lzma). Needed for calculating the "
-            f"Freysoldt (FNV) image charge correction!"
+            f"Freysoldt (FNV) / Kumagai (eFNV) image charge corrections!"
         ) from None
     return cube
 
@@ -393,9 +346,7 @@ def _get_bulk_cube_dict(bulk_path: PathLike, quiet: bool = False, filename: Path
             dir_type="bulk",
         )
 
-    bulk_cube = get_cube(bulk_cube_path)
-    # Ry -> eV as in ``get_planar_averaged_potentials``; see the note there:
-    return {str(k): bulk_cube.get_average_along_axis(k) * Ry_to_eV for k in [0, 1, 2]}
+    return _get_cube_planar_averages(get_cube(bulk_cube_path))
 
 
 def _handle_infinite_band_gap(
@@ -485,169 +436,6 @@ def get_magnetization_from_espressorun(pwxml: PWxml) -> int | float | np.ndarray
         return get_magnetization_from_vasprun(pwxml)
 
     return None
-
-
-def get_atomic_site_potentials(
-    volumetric_data_path: PathLike | VolumetricData, beta: float | dict[str, float] | None = None
-):
-    """
-    Calculate the Gaussian-averaged site potentials, for the Kumagai (eFNV)
-    finite-size charge correction.
-
-    Args:
-        volumetric_data_path (PathLike | VolumetricData):
-            Path to a ``pp.x`` ``.cube(.gz)`` file or a VASP ``LOCPOT``, or an
-            already-parsed ``VolumetricData`` object.
-        beta (float | dict[str, float]):
-            Gaussian broadening width at the atomic sites, in Å. If ``None``
-            (default), a per-element width is used for each site: ``rc``, that
-            element's PAW compensation-charge radius
-            (:data:`PAW_COMPENSATION_RADII`). Can be set to a single float
-            (used for every site) or to a ``{element symbol: width}`` dict,
-            with any elements not given taking the default ``rc`` value.
-            Elements missing from the table take the median tabulated radius
-            (~0.66 bohr = 0.35 Å), with a warning.
-
-    Returns:
-        dict:
-            ``{"positions": Cartesian site coordinates (Å), "site_potentials":
-            potentials at those sites (eV), "atoms": site element symbols}``,
-            each ordered as ``VolumetricData.structure.sites``.
-    """
-    if isinstance(volumetric_data_path, VolumetricData):
-        volumetric_data = volumetric_data_path
-        is_cube = False
-    elif str(volumetric_data_path).endswith((".cube", ".cube.gz")):
-        volumetric_data = VolumetricData.from_cube(volumetric_data_path)
-        is_cube = True
-    else:
-        volumetric_data = get_locpot(volumetric_data_path)
-        is_cube = False
-
-    nx, ny, nz = volumetric_data.dim
-    lattice = volumetric_data.structure.lattice
-
-    reci_latt = lattice.reciprocal_lattice
-    # integer Miller indices along each reciprocal axis, in the same order as ``np.fft.fftn`` output
-    nx_idx, ny_idx, nz_idx = (np.fft.fftfreq(n, 1 / n) for n in (nx, ny, nz))
-
-    Nx, Ny, Nz = np.meshgrid(nx_idx, ny_idx, nz_idx, indexing="ij")
-    # G = n1*b1 + n2*b2 + n3*b3; compute |G|^2 using the reciprocal metric tensor to correctly handle
-    # non-orthorhombic cells:
-    recip_matrix = reci_latt.matrix  # rows are b1, b2, b3
-    metric = recip_matrix @ recip_matrix.T  # G_ij = bi . bj
-    g2 = (
-        Nx**2 * metric[0, 0]
-        + Ny**2 * metric[1, 1]
-        + Nz**2 * metric[2, 2]
-        + 2 * Nx * Ny * metric[0, 1]
-        + 2 * Nx * Nz * metric[0, 2]
-        + 2 * Ny * Nz * metric[1, 2]
-    )
-    # espresso cubes give the potential in Ry; VASP LOCPOTs give it in eV already. ``beta`` is in Å
-    # for both, so the broadening below needs no unit handling (``g2`` is in Å^-2):
-    pot = volumetric_data.data["total"] * -Ry_to_eV if is_cube else -volumetric_data.data["total"]
-
-    sites = volumetric_data.structure.sites
-    atoms = [site.specie.symbol for site in sites]
-    betas = _site_smearing_widths(atoms, beta)
-
-    v_G = np.fft.fftn(pot)  # forward transform shared by all widths
-    frac_coords = np.mod(volumetric_data.structure.frac_coords, 1.0)
-    v_R_atomic_sites = np.empty(len(atoms))
-    for width in np.unique(betas):  # one broadening + inverse FFT + interpolation per distinct width
-        sampled = betas == width
-        v_R = np.real(np.fft.ifftn(v_G * np.exp(-0.5 * width**2 * g2)))  # Gaussian broadening
-        v_R_atomic_sites[sampled] = interpolate_potentials_at_atomic_sites(
-            v_R, volumetric_data, frac_coords=frac_coords[sampled]
-        )
-
-    return {
-        "positions": np.array([site.coords for site in sites]),  # (N, 3) array, not 1D-array list
-        "site_potentials": v_R_atomic_sites,
-        "atoms": atoms,
-    }
-
-
-def _site_smearing_widths(atoms: list[str], beta: float | dict[str, float] | None) -> np.ndarray:
-    """
-    Gaussian smearing width (in Å) for each site, for sampling atomic-site
-    potentials.
-
-    Args:
-        atoms (list[str]):
-            Element symbol of each site.
-        beta (float | dict[str, float]):
-            A single width (Å) to use for every site, or a
-            ``{element symbol: width (Å)}`` dict setting the width for some
-            or all elements. Elements not given -- and every element if
-            ``None`` -- take the default ``rc``, from
-            :data:`PAW_COMPENSATION_RADII`, or its median (with a warning)
-            for elements absent from that table.
-
-    Returns:
-        np.ndarray: The smearing width (Å) for each site.
-    """
-    if beta is not None and not isinstance(beta, dict):
-        return np.full(len(atoms), float(beta))
-
-    # note no warning for ``beta`` keys absent from ``atoms``: the same dict is used for the bulk and every
-    # defect supercell, so an element missing from `one` of them is normal:
-    beta = beta or {}
-    defaulted = {atom for atom in atoms if atom not in beta}
-    if missing := sorted(defaulted.difference(PAW_COMPENSATION_RADII)):
-        warnings.warn(
-            f"No PAW compensation-charge radius is tabulated for {missing}, so the median tabulated "
-            f"radius ({_FALLBACK_SMEARING_WIDTH:.2f} bohr) is used as the Gaussian smearing width for "
-            f"these sites when sampling the atomic site potentials. Set `beta` explicitly to override "
-            f"this."
-        )
-
-    # ``PAW_COMPENSATION_RADII`` is tabulated in bohr (atomic units, as PAW/pseudopotential datasets give
-    # it) while ``beta`` is in Å throughout the public API, so the defaults are converted here:
-    widths = []
-    for atom in atoms:
-        if atom in beta:
-            widths.append(beta[atom])
-        elif atom in PAW_COMPENSATION_RADII:
-            widths.append(PAW_COMPENSATION_RADII[atom] * BOHR_TO_ANGSTROM)
-        else:
-            widths.append(_FALLBACK_SMEARING_WIDTH * BOHR_TO_ANGSTROM)
-
-    return np.array(widths)
-
-
-def interpolate_potentials_at_atomic_sites(
-    smoothed_potential: np.ndarray,
-    volumetric_data: VolumetricData,
-    frac_coords: np.ndarray | None = None,
-):
-    """
-    Interpolate ``smoothed_potential`` (using the ``volumetric_data`` grid) at
-    the atomic sites of its structure.
-
-    Args:
-        smoothed_potential (np.ndarray):
-            Potential on the ``(nx, ny, nz)`` grid of ``volumetric_data``.
-        volumetric_data (VolumetricData):
-            Supplies the grid dimensions and the structure whose sites are
-            sampled.
-        frac_coords (np.ndarray):
-            Fractional coordinates to sample at, if only a subset of the
-            sites is wanted (e.g. those sharing one smearing width). Default
-            is ``None``; i.e. all sites in ``volumetric_data.structure``.
-
-    Returns:
-        np.ndarray:
-            The potential at each site, ordered as ``frac_coords`` if given
-            and otherwise as ``volumetric_data.structure.sites``.
-    """
-    if frac_coords is None:
-        frac_coords = volumetric_data.structure.frac_coords
-
-    return map_coordinates(  # ``"grid-wrap"`` applies PBC
-        smoothed_potential, (frac_coords * volumetric_data.dim).T, order=3, mode="grid-wrap"
-    )  # ``map_coordinates`` takes coord in grid-index space (so multiply by dim and transpose)
 
 
 def _resolve_calc_output_path(path: PathLike) -> PathLike:
@@ -760,7 +548,7 @@ def get_calculation_outputs(
             Gaussian broadening width (in Å) used when sampling the atomic site
             potentials, only used if ``load_site_potentials``. Default is
             ``None``; i.e. per-element widths from
-            :data:`PAW_COMPENSATION_RADII`.
+            :data:`~doped.io.utils.PAW_COMPENSATION_RADII`.
         **kwargs:
             Additional keyword arguments to pass to :func:`get_espresso_run`.
 
@@ -792,16 +580,14 @@ def get_calculation_outputs(
                 dir_type=label,
             )
 
+        cube = get_cube(cube_path)  # one ``pp.x`` cube serves both potential types
         if load_planar_averaged_potentials:
-            cube = get_cube(cube_path)
-            # int axis keys, matching the ``CalculationOutputs.planar_averaged_potentials`` annotation;
-            # Ry -> eV as in ``get_planar_averaged_potentials``, to match the ``LOCPOT`` convention
-            # expected by the FNV correction:
+            # int axis keys, matching the ``CalculationOutputs.planar_averaged_potentials`` annotation:
             planar_averaged_potentials = {
-                axis: cube.get_average_along_axis(axis) * Ry_to_eV for axis in [0, 1, 2]
+                int(axis): average for axis, average in _get_cube_planar_averages(cube).items()
             }
         if load_site_potentials:
-            site_potentials = get_atomic_site_potentials(cube_path, beta=beta)["site_potentials"]
+            site_potentials = _get_cube_site_potentials(cube, beta=beta)["site_potentials"]
 
     return calculation_outputs_from_pwxml(
         pwxml,
@@ -1017,6 +803,7 @@ def _compare_qe_input_parameters(
     ``(parameter, value_in_entry, value_in_reference)`` tuples.
     """
     fatal_qe_params = {
+        "functional": None,
         "ecutwfc": None,
         "ecutrho": None,
         "hybrid": False,
@@ -1044,7 +831,7 @@ def _compare_qe_input_parameters(
         degauss = smearing.get("@degauss") if isinstance(smearing, dict) else None
         ecutwfc, ecutrho = basis.get("ecutwfc"), basis.get("ecutrho")
 
-        flat: dict = {}
+        flat: dict = {"functional": dft.get("functional")}
         # energies are stored in Ha in the espresso XML; converted to Ry (as set in ``pw.in``) here:
         flat["ecutwfc"] = ecutwfc * HARTREE_TO_RY if ecutwfc is not None else None
         flat["ecutrho"] = ecutrho * HARTREE_TO_RY if ecutrho is not None else None
@@ -1304,21 +1091,64 @@ def _get_pwxml_dict_without_heavy_arrays(pwxml: PWxml) -> dict:
     return {**{k: v for k, v in pwxml_dict.items() if k != "output"}, "output": output}
 
 
-def _get_planar_averages(
-    volumetric_data: VolumetricData, transformation: dict | None = None, scale: float = 1.0
+def _get_cube_planar_averages(
+    cube: VolumetricData, transformation: dict | None = None
 ) -> dict[str, np.ndarray]:
     """
-    Get the planar averages of ``volumetric_data`` along each lattice vector
-    (of the re-oriented cell, if ``transformation`` is given; see
-    :func:`~doped.io.utils.get_transformed_planar_averages`), multiplied by
-    ``scale`` (e.g. ``Ry_to_eV`` for ``pp.x`` cube data).
+    Get the planar averages of a ``pp.x`` cube potential along each lattice
+    vector (of the re-oriented cell if ``transformation`` is given; see
+    :func:`~doped.io.utils.get_planar_averages`), in eV.
+
+    ``pp.x`` writes the potential in Ry, and ``VolumetricData.from_cube``
+    converts only the lattice (bohr -> Å), reading the volumetric data verbatim
+    -- so it is converted to eV here, to match the ``LOCPOT`` convention
+    expected by the FNV correction. The cube sign convention already matches
+    ``LOCPOT``, so there is no sign flip (unlike
+    :func:`~doped.io.utils.get_atomic_site_potentials`, which negates both for
+    the eFNV convention).
+
+    Args:
+        cube (VolumetricData):
+            The parsed ``pp.x`` cube (see :func:`get_cube`).
+        transformation (dict):
+            ``matrix``, ``translation`` and ``lengths`` keyword arguments for
+            :func:`~doped.io.utils.get_transformed_planar_averages`. Default is
+            ``None`` (no transformation).
+
+    Returns:
+        dict[str, np.ndarray]:
+            The planar-averaged potentials (eV), as ``{axis index (str): 1D
+            array}``.
     """
-    data = volumetric_data.data["total"]
-    if transformation:
-        averages = _io_utils.get_transformed_planar_averages(data, **transformation)
-    else:
-        averages = {str(k): volumetric_data.get_average_along_axis(k) for k in [0, 1, 2]}
-    return {k: v * scale for k, v in averages.items()}
+    return {k: v * Ry_to_eV for k, v in _io_utils.get_planar_averages(cube, transformation).items()}
+
+
+def _get_cube_site_potentials(cube: VolumetricData, beta: float | dict[str, float] | None = None) -> dict:
+    """
+    Get the Gaussian-averaged atomic site potentials of a ``pp.x`` cube
+    potential, in eV (see :func:`~doped.io.utils.get_atomic_site_potentials`).
+
+    ``pp.x`` writes the potential in Ry, which is read verbatim by
+    ``VolumetricData.from_cube`` (see :func:`_get_cube_planar_averages`), so
+    the (linearly-sampled) site potentials are converted to eV here.
+
+    Args:
+        cube (VolumetricData):
+            The parsed ``pp.x`` cube (see :func:`get_cube`).
+        beta (float | dict[str, float]):
+            Gaussian broadening width(s) in Å; see
+            :func:`~doped.io.utils.get_atomic_site_potentials`. Default is
+            ``None``; i.e. per-element widths from
+            :data:`~doped.io.utils.PAW_COMPENSATION_RADII`.
+
+    Returns:
+        dict:
+            ``{"positions": Cartesian site coordinates (Å), "site_potentials":
+            potentials at those sites (eV), "atoms": site element symbols}``.
+    """
+    sampled = _io_utils.get_atomic_site_potentials(cube, beta=beta)
+    sampled["site_potentials"] *= Ry_to_eV
+    return sampled
 
 
 def get_planar_averaged_potentials(
@@ -1360,11 +1190,7 @@ def get_planar_averaged_potentials(
             action="parse the electrostatic potential and compute the FNV charge correction.",
             dir_type=dir_type,
         )
-    # ``pp.x`` writes the potential in Ry, and ``VolumetricData.from_cube`` converts only the lattice
-    # (bohr -> Å), reading the volumetric data verbatim -- so convert to eV here, to match the ``LOCPOT``
-    # convention expected by the FNV correction. The cube sign convention already matches ``LOCPOT``, so
-    # no sign flip (unlike ``get_atomic_site_potentials``, which negates both for the eFNV convention):
-    return _get_planar_averages(get_cube(cube_path), transformation, scale=Ry_to_eV)
+    return _get_cube_planar_averages(get_cube(cube_path), transformation)
 
 
 def get_site_potentials(
@@ -1399,7 +1225,7 @@ def get_site_potentials(
         beta (float):
             Gaussian broadening width (in Å) used when sampling the site
             potentials. Default is ``None``; i.e. per-element widths from
-            :data:`PAW_COMPENSATION_RADII`. Can be set through
+            :data:`~doped.io.utils.PAW_COMPENSATION_RADII`. Can be set through
             :class:`~doped.parsing.DefectsParser` /
             :class:`~doped.parsing.DefectParser`, which forward it here.
 
@@ -1426,7 +1252,7 @@ def get_site_potentials(
             dir_type=dir_type,
         )
 
-    return get_atomic_site_potentials(cube_path, beta=beta)["site_potentials"]
+    return _get_cube_site_potentials(get_cube(cube_path), beta=beta)["site_potentials"]
 
 
 def get_potentials_from_input(
@@ -1485,7 +1311,7 @@ def get_potentials_from_input(
             Gaussian broadening width in Å, used when sampling the atomic site
             potentials (only used for ``potential_type="site"``). Default is
             ``None``; i.e. per-element widths from
-            :data:`PAW_COMPENSATION_RADII`.
+            :data:`~doped.io.utils.PAW_COMPENSATION_RADII`.
 
     Returns:
         The planar-averaged potentials (``{axis index (str): 1D array}``, in
@@ -1500,11 +1326,10 @@ def get_potentials_from_input(
                 )
             return get_site_potentials(potentials_input, dir_type=dir_type, beta=beta)
 
-        if potential_type == "planar":  # direct path to a ``.cube(.gz)`` file
-            # Ry -> eV, to match the ``LOCPOT`` convention expected by the FNV correction (as in
-            # ``get_planar_averaged_potentials``); no sign flip, as the cube sign already matches:
-            return _get_planar_averages(get_cube(potentials_input), transformation, scale=Ry_to_eV)
-        return get_atomic_site_potentials(potentials_input, beta=beta)["site_potentials"]
+        cube = get_cube(potentials_input)  # direct path to a ``.cube(.gz)`` file
+        if potential_type == "planar":
+            return _get_cube_planar_averages(cube, transformation)
+        return _get_cube_site_potentials(cube, beta=beta)["site_potentials"]
 
     if isinstance(potentials_input, VolumetricData):
         # Note that an already-parsed ``VolumetricData`` is taken to be in the ``LOCPOT`` convention
@@ -1512,8 +1337,8 @@ def get_potentials_from_input(
         # parsed by the user with ``VolumetricData.from_cube`` is still in Ry, so should be supplied
         # as a *path* here instead, so that the Ry -> eV conversion is applied:
         if potential_type == "planar":
-            return _get_planar_averages(potentials_input, transformation)
-        return get_atomic_site_potentials(potentials_input, beta=beta)["site_potentials"]
+            return _io_utils.get_planar_averages(potentials_input, transformation)
+        return _io_utils.get_atomic_site_potentials(potentials_input, beta=beta)["site_potentials"]
 
     if not isinstance(potentials_input, dict | list | np.ndarray):
         raise TypeError(
@@ -1749,8 +1574,9 @@ def get_fermi_dos_from_espresso_dos(
     if structure is None:
         raise ValueError(
             "The bulk structure is required to build a `FermiDos` from a Quantum ESPRESSO DOS (for the "
-            "volume -> cm^-3 normalisation), but was not provided. Either supply `bulk_pwxml` (the bulk "
-            "supercell `espresso.xml`) or `structure` directly."
+            "volume -> cm^-3 normalisation), but was not provided. Either supply `bulk_pwxml` (the "
+            "espresso XML of the cell the DOS was computed on) or `structure` directly, or (e.g. for "
+            "`bulk_dos` paths in `DefectThermodynamics`) place that XML alongside the `.dos` file."
         )
 
     if nelecs is None and isinstance(bulk_pwxml, PWxml):
