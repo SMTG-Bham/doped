@@ -24,7 +24,7 @@ dependencies = [
     "pymatgen-core>=2026.12.3",  # SymmetryUndeterminedError (not AttributeError) on spglib < 2.7
     "pymatgen-analysis-defects>=2026.10.16",  # anisotropic FNV & ``get_spherically_averaged_dielectric``
     "mp-api>=0.47.2",  # served mixed-thermo-type phase diagrams & several misc fixes
-    "shakenbreak>=3.4.5",  # parameter re-ordering for ``get_defect_type_...`` functions
+    "shakenbreak>=3.5.0",  # parameter re-ordering for ``get_defect_type_...`` functions
     "pandas",
     "pydefect>=0.9.9",  # eigenvalue parsing updates
     "filelock",

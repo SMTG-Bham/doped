@@ -48,7 +48,9 @@ used here.
 
 import contextlib
 import warnings
+from dataclasses import replace
 from itertools import combinations
+from types import SimpleNamespace
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -58,6 +60,7 @@ from monty.json import MontyDecoder
 from pymatgen.analysis.defects.corrections import freysoldt
 from pymatgen.analysis.defects.utils import CorrectionResult
 from pymatgen.core.periodic_table import Element
+from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
@@ -70,6 +73,7 @@ from doped.core import (
 from doped.generation import _custom_formatwarning
 from doped.io import get_backend
 from doped.io.outputs import CalculationOutputs
+from doped.parsing import _get_defect_frac_coords_from_structures
 from doped.utils import vise_handling
 from doped.utils.mappings import get_half_max_face_distance, get_site_mappings
 from doped.utils.plotting import doped_plot_style, format_defect_name
@@ -159,6 +163,59 @@ def _get_potentials(
         entry_energy=entry_energy,
         run_metadata=calculation_metadata.get("run_metadata"),
         **({"transformation": transformation} if transformation else {}),
+    )
+
+
+def _get_bare_defect_entry(
+    charge_state: float | None,
+    frac_coords: np.ndarray | list | None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
+    **supercells: Structure | PathLike | None,
+) -> SimpleNamespace:
+    """
+    Get a minimal stand-in for a |DefectEntry|, to compute finite-size charge
+    corrections directly from bare calculation outputs (``defect_entry =
+    None``), e.g. for polarons or defect calculations not parsed with
+    ``doped``.
+
+    Args:
+        charge_state (int or float):
+            Charge state of the defect/polaron supercell.
+        frac_coords (ArrayLike):
+            Fractional coordinates of the defect/polaron charge in the
+            supercell. If ``None`` (and ``point_charges`` is not given), these
+            are determined from ``supercells`` if provided (see
+            ``_get_defect_frac_coords_from_structures``), or otherwise left as
+            ``None``.
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs, if a multiple point charge
+            model is used (in place of ``frac_coords``). Default is ``None``.
+        **supercells (|Structure| or PathLike):
+            The required ``defect_supercell`` and/or ``bulk_supercell``, as
+            |Structure| objects or paths to structure files (e.g. ``CONTCAR``).
+
+    Returns:
+        ``SimpleNamespace`` with the |DefectEntry| attributes used by the
+        charge correction functions.
+    """
+    if frac_coords is None and point_charges:
+        frac_coords = point_charges[0][1]  # not used in this case, but must be defined
+    if any(i is None for i in (charge_state, *supercells.values())):
+        required = ", ".join(f"`{i}`" for i in ["charge_state", *supercells])
+        raise ValueError(f"If `defect_entry` is not provided, then {required} must be!")
+    structures = {
+        k: v if isinstance(v, Structure) else Structure.from_file(v) for k, v in supercells.items()
+    }
+    if frac_coords is None and structures:  # determine the defect site from the supercells
+        frac_coords = _get_defect_frac_coords_from_structures(
+            structures["defect_supercell"], structures["bulk_supercell"]
+        )
+    return SimpleNamespace(
+        name=None,
+        charge_state=charge_state,
+        calculation_metadata={},
+        sc_defect_frac_coords=frac_coords,
+        **structures,
     )
 
 
@@ -366,17 +423,19 @@ def _get_multi_site_freysoldt_correction(
 
 
 def get_freysoldt_correction(
-    defect_entry,
+    defect_entry=None,
     dielectric: float | np.ndarray | list | None = None,
     defect_planar_averaged_potentials: PathLike | Locpot | dict | CalculationOutputs | None = None,
     bulk_planar_averaged_potentials: PathLike | Locpot | dict | CalculationOutputs | None = None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     plot: bool = False,
     filename: PathLike | None = None,
     axis: int | None = None,
     verbose: bool = True,
     style_file: PathLike | None = None,
     ax: plt.Axes | list[plt.Axes] | np.ndarray | None = None,
-    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
+    charge_state: int | None = None,
+    defect_frac_coords: np.ndarray | list | None = None,
     **kwargs,
 ) -> CorrectionResult:
     """
@@ -397,7 +456,13 @@ def get_freysoldt_correction(
     The defect coordinates are taken as the relaxed defect site by default
     (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
     vacancies, but this can be overridden with the ``defect_frac_coords``
-    keyword argument.
+    argument.
+
+    The correction can also be computed directly from bare calculation outputs
+    (i.e. with ``defect_entry = None``), by providing ``charge_state``,
+    ``defect_frac_coords``, ``dielectric`` and the ``LOCPOT`` files -- e.g. for
+    polarons, where the "defect" and bulk supercells have the same composition
+    and ``defect_frac_coords`` is the site on which the charge is localised.
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -408,7 +473,12 @@ def get_freysoldt_correction(
     Args:
         defect_entry:
             |DefectEntry| object for which to compute the FNV finite-size
-            charge correction.
+            charge correction. If ``None`` (default), the correction is
+            computed directly from the bare calculation outputs (e.g. for
+            polarons), for which ``charge_state``, ``dielectric``,
+            ``defect_planar_averaged_potentials`` and
+            ``bulk_planar_averaged_potentials`` (as ``LOCPOT`` paths or
+            ``Locpot`` objects, with VASP) must then be provided.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
             same xyz Cartesian basis as the bulk supercell calculation (likely
@@ -435,6 +505,15 @@ def get_freysoldt_correction(
             ``defect_planar_averaged_potentials`` above. If ``None``, will
             try to use ``bulk_planar_averaged_potentials`` from the
             ``defect_entry`` ``calculation_metadata`` if available.
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs specifying multiple
+            (Gaussian) model charges for the defect (e.g. for the constituents
+            of a defect complex), used in place of the default single charge
+            (total defect charge at the defect site), as with multiple charges
+            in ``sxdefectalign``. The charges must sum to the defect charge
+            state, and are unwrapped to a single (minimum image) configuration.
+            The potential alignment along each axis is then sampled furthest
+            from all charges. Default is ``None`` (single charge).
         plot (bool):
             Whether to plot the FNV electrostatic potential plots (for
             manually checking the behaviour of the charge correction here).
@@ -461,29 +540,36 @@ def get_freysoldt_correction(
             shared y-axis of the default three-panel figure is not applied to
             user-provided ``Axes``), otherwise a single ``Axes``.
             Default: None.
-        point_charges (list[tuple[float, ArrayLike]]):
-            List of ``(charge, frac_coords)`` pairs specifying multiple
-            (Gaussian) model charges for the defect (e.g. for the constituents
-            of a defect complex), used in place of the default single charge
-            (total defect charge at the defect site), as with multiple charges
-            in ``sxdefectalign``. The charges must sum to the defect charge
-            state, and are unwrapped to a single (minimum image) configuration.
-            The potential alignment along each axis is then sampled furthest
-            from all charges. Default is ``None`` (single charge).
+        charge_state (int):
+            Charge state of the defect/polaron supercell. Only used (and
+            required) if ``defect_entry`` is ``None``. Default is ``None``.
+        defect_frac_coords (ArrayLike):
+            Fractional coordinates of the defect (model charge) in the defect
+            supercell. If ``None`` (default), the relaxed defect site of
+            ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
+            ``point_charges`` is not set), the defect site is automatically
+            determined from the ``LOCPOT`` structures, with
+            :func:`~doped.parsing.defect_site_from_structures`, or `estimated`
+            with :func:`~doped.parsing.guess_defect_position` for cases with
+            no composition difference to the bulk supercell (e.g. polarons, for
+            which specifying the site on which the charge is localised is
+            recommended).
         **kwargs:
             Additional keyword arguments for the FNV correction; ``q_model``
             (``pymatgen-analysis-defects`` ``QModel`` object for the model
             charge(s); Gaussian(s) with ``beta`` = 1 bohr by default),
             ``energy_cutoff`` and ``mad_tol`` (maximum reciprocal space energy
             cutoff, in eV, and convergence tolerance, in Ha, for the periodic
-            energy of the model charge; 1500 and 1e-6 by default) and
-            ``defect_frac_coords``.
+            energy of the model charge; 1500 and 1e-6 by default).
 
     Returns:
         ``CorrectionResults`` (summary of the corrections applied and
         metadata), and the ``matplotlib`` ``Figure`` object (or axis object if
         axis specified) if ``plot`` is ``True``.
     """
+    if defect_entry is None:  # bare calculation outputs
+        defect_entry = _get_bare_defect_entry(charge_state, defect_frac_coords, point_charges)
+
     # ensure calculation_metadata are decoded in case defect_dict was reloaded from json
     if hasattr(defect_entry, "calculation_metadata"):
         _monty_decode_nested_dicts(defect_entry.calculation_metadata)
@@ -518,15 +604,30 @@ def get_freysoldt_correction(
         defect_entry=defect_entry,
         transformation=transformation,
     )
+    if isinstance(defect_entry, SimpleNamespace):  # bare calculation outputs
+        if isinstance(defect_planar_averaged_potentials, dict) or (  # no lattice / structure information
+            isinstance(bulk_planar_averaged_potentials, dict)
+            and defect_entry.sc_defect_frac_coords is None
+        ):
+            raise TypeError(
+                "If `defect_entry` is not provided, then `defect_planar_averaged_potentials` must be a "
+                "`LOCPOT` path or `Locpot` object (and likewise for `bulk_planar_averaged_potentials`, if "
+                "`defect_frac_coords` is not specified), rather than already planar-averaged potentials "
+                "(e.g. a dictionary or `CalculationOutputs` object)."
+            )
+        if defect_entry.sc_defect_frac_coords is None:  # determine the defect site from the structures
+            defect_entry.sc_defect_frac_coords = _get_defect_frac_coords_from_structures(
+                defect_planar_averaged_potentials.structure,
+                bulk_planar_averaged_potentials.structure,  # type: ignore[union-attr]  # (Locpots here)
+            )
 
     lattice = (
         _get_defect_supercell(defect_entry).lattice
         if isinstance(defect_planar_averaged_potentials, dict)
         else defect_planar_averaged_potentials.structure.lattice
     )
-    defect_frac_coords = kwargs.pop(  # _relaxed_ defect coords (except for vacancies) by default
-        "defect_frac_coords", _get_defect_supercell_frac_coords(defect_entry)
-    )
+    if defect_frac_coords is None:  # _relaxed_ defect coords (except for vacancies) by default
+        defect_frac_coords = np.asarray(_get_defect_supercell_frac_coords(defect_entry))
     site_charges, charge_coords = _check_and_unwrap_point_charges(
         lattice,
         defect_entry.charge_state,
@@ -760,17 +861,21 @@ def get_efnv_alignment_error(efnv_correction) -> float:
 
 
 def get_kumagai_correction(
-    defect_entry,
+    defect_entry=None,
     dielectric: float | np.ndarray | list | None = None,
-    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     defect_region_radius: float | None = None,
     excluded_indices: list[int] | None = None,
     defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
     bulk_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     plot: bool = False,
     filename: PathLike | None = None,
     verbose: bool = True,
     style_file: PathLike | None = None,
+    charge_state: float | None = None,
+    defect_coords: np.ndarray | list | None = None,
+    defect_supercell: Structure | PathLike | None = None,
+    bulk_supercell: Structure | PathLike | None = None,
     **kwargs,
 ) -> CorrectionResult:
     """
@@ -800,8 +905,14 @@ def get_kumagai_correction(
 
     The defect coordinates are taken as the relaxed defect site by default
     (``DefectEntry.defect_supercell_site``) -- which is the bulk site for
-    vacancies, but this can be overridden with the ``defect_coords`` keyword
-    argument.
+    vacancies, but this can be overridden with the ``defect_coords`` argument.
+
+    The correction can also be computed directly from bare calculation outputs
+    (i.e. with ``defect_entry = None``), by providing ``charge_state``,
+    ``defect_coords``, ``dielectric``, the supercell structures and ``OUTCAR``
+    files -- e.g. for polarons, where the "defect" and bulk supercells have the
+    same composition and ``defect_coords`` is the site on which the charge is
+    localised.
 
     As a general rule of thumb, the charge correction terms should follow
     relatively consistent trends in terms of magnitudes. A large outlier
@@ -812,7 +923,12 @@ def get_kumagai_correction(
     Args:
         defect_entry (|DefectEntry|):
             |DefectEntry| object for which to compute the Kumagai finite-size
-            charge correction.
+            charge correction. If ``None`` (default), the correction is
+            computed directly from the bare calculation outputs (e.g. for
+            polarons), for which ``charge_state``, ``dielectric``,
+            ``defect_supercell``, ``bulk_supercell``,
+            ``defect_site_potentials`` and ``bulk_site_potentials`` must then
+            be provided.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
             same xyz Cartesian basis as the bulk supercell calculation (likely
@@ -822,17 +938,6 @@ def get_kumagai_correction(
             ``defect_entry`` ``calculation_metadata`` if available. See the
             |Dielectric Constant| tutorial section for information on
             calculating and converging the dielectric constant.
-        point_charges (list[tuple[float, ArrayLike]]):
-            List of ``(charge, frac_coords)`` pairs specifying multiple point
-            charges for the defect (e.g. for the constituents of a defect
-            complex), used in place of the default single point charge (total
-            defect charge at ``DefectEntry.defect_supercell_site`` /
-            ``defect_coords``). The charges must sum to the defect charge
-            state. The point charges are unwrapped to a single (minimum image)
-            configuration, and the potential sampling region is then defined by
-            the distance to the nearest point charge (so
-            ``defect_region_radius`` applies around each). Default is ``None``
-            (single point charge).
         defect_region_radius (float):
             Radius of the defect region (in Å). Sites outside the defect region
             are used for sampling the electrostatic potential far from the
@@ -864,6 +969,17 @@ def get_kumagai_correction(
             correction is computed (with a warning for charged defects, for
             which the potential alignment term is then missing;
             ``"point_charge_only"`` is set in the ``metadata``).
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs specifying multiple point
+            charges for the defect (e.g. for the constituents of a defect
+            complex), used in place of the default single point charge (total
+            defect charge at ``DefectEntry.defect_supercell_site`` /
+            ``defect_coords``). The charges must sum to the defect charge
+            state. The point charges are unwrapped to a single (minimum image)
+            configuration, and the potential sampling region is then defined by
+            the distance to the nearest point charge (so
+            ``defect_region_radius`` applies around each). Default is ``None``
+            (single point charge).
         plot (bool):
             Whether to plot the Kumagai site potential plots (for
             manually checking the behaviour of the charge correction here).
@@ -875,9 +991,37 @@ def get_kumagai_correction(
         style_file (PathLike):
             Path to a mplstyle file to use for the plot. If ``None`` (default),
             uses the default ``doped`` style (from doped/utils/doped.mplstyle).
+        charge_state (int or float):
+            Charge state of the defect/polaron supercell (which can be a
+            fractional effective charge, as used for finite-size corrections
+            along configuration coordinate diagrams; see
+            :func:`~doped.corrections.get_ccd_correction`). Only used (and
+            required) if ``defect_entry`` is ``None``. Default is ``None``.
+        defect_coords (ArrayLike):
+            Fractional coordinates of the defect (point charge) in the defect
+            supercell. If ``None`` (default), the relaxed defect site of
+            ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
+            ``point_charges`` is not set), the defect site is automatically
+            determined from ``defect_supercell`` and ``bulk_supercell``, with
+            :func:`~doped.parsing.defect_site_from_structures`, or `estimated`
+            with :func:`~doped.parsing.guess_defect_position` for cases with
+            no composition difference to the bulk supercell (e.g. polarons, or
+            displaced structures in configuration coordinate diagrams, for
+            which specifying the site of the localised charge / defect is
+            recommended).
+        defect_supercell (|Structure| or PathLike):
+            Defect/polaron supercell structure (or path to its structure file;
+            e.g. ``CONTCAR``), with the same site ordering as
+            ``defect_site_potentials``. Only used (and required) if
+            ``defect_entry`` is ``None``.
+        bulk_supercell (|Structure| or PathLike):
+            Bulk supercell structure (or path to its structure file; e.g.
+            ``CONTCAR``), with the same site ordering as
+            ``bulk_site_potentials``. Only used (and required) if
+            ``defect_entry`` is ``None``.
         **kwargs:
             Additional kwargs for the eFNV correction calculation (e.g.
-            ``defect_coords``, ``accuracy``).
+            ``accuracy``).
 
     Returns:
         ``CorrectionResults`` (summary of the corrections applied and
@@ -1043,6 +1187,15 @@ def get_kumagai_correction(
             defect_coords=tuple(charge_coords.mean(axis=0)),  # centroid (defect site, by default)
         )
 
+    if defect_entry is None:  # bare calculation outputs
+        defect_entry = _get_bare_defect_entry(
+            charge_state,
+            defect_coords,
+            point_charges,
+            defect_supercell=defect_supercell,
+            bulk_supercell=bulk_supercell,
+        )
+
     # ensure calculation_metadata are decoded in case defect_dict was reloaded from json
     if hasattr(defect_entry, "calculation_metadata"):
         _monty_decode_nested_dicts(defect_entry.calculation_metadata)
@@ -1096,8 +1249,8 @@ def get_kumagai_correction(
         potentials=core_potentials_dict["bulk"],
     )
 
-    # _relaxed_ defect coords (except for vacancies) by default:
-    defect_coords = kwargs.pop("defect_coords", _get_defect_supercell_frac_coords(defect_entry))
+    if defect_coords is None:  # _relaxed_ defect coords (except for vacancies) by default
+        defect_coords = np.asarray(_get_defect_supercell_frac_coords(defect_entry))
     efnv_correction = doped_make_efnv_correction(
         charge=defect_entry.charge_state,
         calc_results=defect_calc_results_for_eFNV,
@@ -1137,10 +1290,10 @@ def get_kumagai_correction(
     if not plot and filename is None:
         return kumagai_correction_result
 
-    spp = SitePotentialMplPlotter.from_efnv_corr(
-        title=f"{format_defect_name(defect_entry.name, False)} -- eFNV Site Potentials",
-        efnv_correction=efnv_correction,
-    )
+    title = "eFNV Site Potentials"
+    if defect_entry.name:
+        title = f"{format_defect_name(defect_entry.name, False)} -- {title}"
+    spp = SitePotentialMplPlotter.from_efnv_corr(title=title, efnv_correction=efnv_correction)
     with doped_plot_style(style_file):
         plt.figure()  # new current figure for pydefect's pyplot-based plotting
         spp.construct_plot()
@@ -1187,3 +1340,365 @@ def get_kumagai_correction(
         fig.savefig(filename, bbox_inches="tight", transparent=True)
 
     return kumagai_correction_result, fig
+
+
+def get_gkfo_correction(
+    defect_entry,
+    final_site_potentials: PathLike | Outcar | CalculationOutputs,
+    additional_charge: int,
+    ion_clamped_dielectric: float | np.ndarray | list,
+    dielectric: float | np.ndarray | list | None = None,
+    defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    verbose: bool = True,
+    **kwargs,
+) -> CorrectionResult:
+    """
+    Function to compute the GKFO (Gake-Kumagai-Freysoldt-Oba) finite-size
+    correction for a `vertical` (e.g. optical) transition of a defect, from an
+    initial charge state ``q`` (the input ``defect_entry``) to a final charge
+    state ``q + additional_charge`` at the same (fixed) geometry.
+
+    For vertical transitions, the added charge is only screened electronically
+    (by the ion-clamped / high-frequency dielectric constant), as the ions are
+    fixed at the positions of the initial charge state, so the standard
+    (e)FNV corrections cannot be used for the final state. The returned
+    correction energy applies to the total energy `difference` between the
+    final and initial states (``E_final - E_initial``; i.e. the vertical
+    transition energy), so that the finite-size correction for the total
+    energy of the final state is the eFNV correction of the initial state plus
+    this GKFO correction. In the (unphysical) limit of no ionic screening,
+    where ``ion_clamped_dielectric`` equals the total ``dielectric``, this
+    reduces to the difference of the eFNV corrections for the two charge
+    states.
+
+    This uses the ``pydefect`` implementation, with the eFNV correction of the
+    initial state from :func:`~doped.corrections.get_kumagai_correction`. If
+    this correction is used, please cite the GKFO paper:
+    10.1103/PhysRevB.101.020102, and the ``pydefect`` paper:
+    10.1103/PhysRevMaterials.5.123803. Multiple point charge models
+    (``point_charges``) and ``excluded_indices`` are not supported.
+
+    The individual terms of the correction can be inspected by printing the
+    ``pydefect`` ``GkfoCorrection`` object in the output ``metadata``, which
+    can also be plotted with ``pydefect``'s
+    ``SitePotentialMplPlotter.from_gkfo_corr()``.
+
+    Args:
+        defect_entry (|DefectEntry|):
+            |DefectEntry| object for the `initial` state of the transition
+            (i.e. the relaxed defect in charge state ``q``). If ``None``, the
+            bare calculation outputs for the initial state must be provided
+            (``charge_state``, ``defect_supercell``, ``bulk_supercell``,
+            ``dielectric``, ``defect_site_potentials`` and
+            ``bulk_site_potentials``, and optionally ``defect_coords``), as for
+            :func:`~doped.corrections.get_kumagai_correction`.
+        final_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials for the `final` state of
+            the transition (i.e. the defect supercell calculation with charge
+            ``q + additional_charge``, at the `same geometry` and with the same
+            site ordering as the initial state), as a
+            :class:`~doped.io.outputs.CalculationOutputs` object with
+            ``site_potentials``, a path to the output ``VASP`` ``OUTCAR`` file,
+            or the corresponding ``pymatgen`` |Outcar| object.
+        additional_charge (int):
+            Change in charge state for the transition (final minus initial),
+            which must be +1 or -1; e.g. -1 for an electron excited from the
+            valence band to the defect, or +1 for a defect electron excited to
+            the conduction band.
+        ion_clamped_dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Ion-clamped (high-frequency / electronic) dielectric constant, in
+            the same xyz Cartesian basis as the supercell calculations.
+        dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Total dielectric constant (ionic + electronic contributions), in
+            the same xyz Cartesian basis as the supercell calculations. If
+            ``None``, then the dielectric constant is taken from the
+            ``defect_entry`` ``calculation_metadata`` if available.
+        defect_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the `initial` state
+            defect supercell calculation, in any of the formats accepted for
+            ``final_site_potentials``. If ``None``, will try to use the
+            ``defect_site_potentials`` from the ``defect_entry``
+            ``calculation_metadata`` if available.
+        verbose (bool):
+            Whether to print the correction energy (default = True).
+        **kwargs:
+            Additional keyword arguments for
+            :func:`~doped.corrections.get_kumagai_correction`, used to compute
+            the eFNV correction of the initial state (e.g. ``bulk_site_potentials``,
+            ``defect_region_radius``, ``defect_coords``).
+
+    Returns:
+        ``CorrectionResult`` with the GKFO correction energy, and the
+        ``pydefect`` ``GkfoCorrection`` object in the ``metadata``.
+    """
+    if abs(additional_charge) != 1:
+        raise ValueError(f"`additional_charge` must be +1 or -1, but got {additional_charge}!")
+    if kwargs.get("point_charges") or kwargs.get("excluded_indices"):
+        raise NotImplementedError(
+            "The GKFO correction is not implemented for multiple point charges or `excluded_indices`."
+        )
+    with vise_handling():  # avoid vise issues (warning suppression, logging, Windows bug)
+        from pydefect.analyzer.calc_results import CalcResults
+        from pydefect.cli.vasp.make_gkfo_correction import make_gkfo_correction
+
+    if defect_entry is None:  # bare calculation outputs
+        defect_entry = _get_bare_defect_entry(
+            kwargs.pop("charge_state", None),
+            kwargs.pop("defect_coords", None),
+            **{k: kwargs.pop(k, None) for k in ["defect_supercell", "bulk_supercell"]},
+        )
+    if dielectric is None:
+        dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
+
+    efnv_correction = get_kumagai_correction(  # eFNV correction of the initial state
+        defect_entry, dielectric, defect_site_potentials=defect_site_potentials, verbose=False, **kwargs
+    ).metadata["pydefect_ExtendedFnvCorrection"]
+
+    structure = _get_defect_supercell(defect_entry).copy()
+    structure.remove_oxidation_states()  # pydefect needs structure without oxidation states
+    final_potentials, initial_potentials = (
+        _get_and_check_metadata(defect_entry, "defect_site_potentials", "Defect site potentials")
+        if potentials is None
+        else _get_potentials(potentials, potential_type="site", dir_type="defect")
+        for potentials in (final_site_potentials, defect_site_potentials)
+    )
+    if not len(final_potentials) == len(initial_potentials) == len(structure):
+        raise ValueError(
+            f"The initial ({len(initial_potentials)}) and final ({len(final_potentials)}) state site "
+            f"potentials must match the sites of the defect supercell ({len(structure)}); the vertical "
+            f"transition calculations must have the same structure and site ordering!"
+        )
+
+    gkfo_correction = make_gkfo_correction(
+        efnv_correction,
+        additional_charge,
+        *(
+            CalcResults(structure=structure, energy=np.inf, magnetization=np.inf, potentials=potentials)
+            for potentials in (final_potentials, initial_potentials)
+        ),
+        freysoldt._get_dielectric_tensor(dielectric),
+        freysoldt._get_dielectric_tensor(ion_clamped_dielectric),
+        **{k: v for k, v in kwargs.items() if k == "accuracy"},
+    )
+    if verbose:
+        print(f"Calculated GKFO correction is {gkfo_correction.correction_energy:.3f} eV")
+
+    return CorrectionResult(
+        correction_energy=gkfo_correction.correction_energy,
+        metadata={"pydefect_GkfoCorrection": gkfo_correction},
+    )
+
+
+def get_ccd_correction(
+    defect_entry,
+    displaced_supercell: Structure | PathLike,
+    other_charge_state: int,
+    displacement: float,
+    ion_clamped_dielectric: float | np.ndarray | list,
+    dielectric: float | np.ndarray | list | None = None,
+    displaced_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
+    verbose: bool = True,
+    **kwargs,
+) -> CorrectionResult:
+    """
+    Function to compute the finite-size correction for a `displaced` structure
+    along a configuration coordinate (CC) diagram, following Kumagai
+    (10.1103/PhysRevB.107.L220101).
+
+    The points along a CC diagram are calculated at fixed atomic positions,
+    displaced from the relaxed structure of the defect in charge state ``q``
+    (the input ``defect_entry``) toward (or away from) the relaxed structure of
+    another charge state (``other_charge_state``). The ions then no longer
+    fully screen the defect charge, with the ionic displacements acting as a
+    polarisation charge which interacts with its periodic images, giving a
+    finite-size error which depends on the displacement. The returned
+    correction energy applies to the total energy `difference` between the
+    displaced and relaxed structures (both in charge state ``q``); i.e. it is
+    the `additional` correction for the displaced structure, on top of the
+    usual finite-size charge correction for the relaxed structure (from e.g.
+    :func:`~doped.corrections.get_kumagai_correction`).
+
+    This is an eFNV-type correction for an effective charge of
+    ``(q - other_charge_state) * displacement``, with the potential alignment
+    term obtained from the difference of the site potentials in the displaced
+    and relaxed structures. The point charge energy and potential of this
+    effective charge are given by the difference between ion-clamped and total
+    dielectric screening; i.e. the differences of those with the ion-clamped
+    (``ε_∞``) and total (``ε_0``) dielectric tensors. For isotropic screening,
+    this is equivalent to an effective dielectric constant ``ε_eff``, where
+    ``1/ε_eff = 1/ε_∞ - 1/ε_0``, as in the original formulation (and likewise
+    whenever the two dielectric tensors are proportional), with the difference
+    form used here being the general form for anisotropic screening.
+
+    If this correction is used, please cite the Kumagai paper:
+    10.1103/PhysRevB.107.L220101 and the ``pydefect`` paper:
+    10.1103/PhysRevMaterials.5.123803 (for the underlying eFNV implementation).
+
+    Args:
+        defect_entry (|DefectEntry|):
+            |DefectEntry| object for the `relaxed` defect, in the charge state
+            (``q``) of the displaced structure calculation. If ``None``, the
+            bare calculation outputs for the relaxed structure must be provided
+            (``charge_state``, ``defect_supercell``, ``dielectric`` and
+            ``defect_site_potentials``, and optionally ``defect_coords``; see
+            ``**kwargs``).
+        displaced_supercell (|Structure| or PathLike):
+            Displaced structure (or path to its structure file; e.g.
+            ``POSCAR``), with the same site ordering as
+            ``displaced_site_potentials``.
+        other_charge_state (int):
+            Charge state of the other state in the CC diagram, toward whose
+            relaxed structure the atomic positions are displaced.
+        displacement (float):
+            Fractional displacement of ``displaced_supercell``, from the
+            relaxed structure in charge state ``q`` (0) to the relaxed
+            structure in ``other_charge_state`` (1). Can be negative, or
+            greater than 1.
+        ion_clamped_dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Ion-clamped (high-frequency) dielectric constant (i.e. only the
+            electronic contribution), in the same xyz Cartesian basis as the
+            supercell calculations.
+        dielectric (float or int or 3x1 matrix or 3x3 matrix):
+            Total dielectric constant (ionic + electronic contributions), in
+            the same xyz Cartesian basis as the supercell calculations. If
+            ``None``, then the dielectric constant is taken from the
+            ``defect_entry`` ``calculation_metadata`` if available.
+        displaced_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the displaced
+            structure calculation (in charge state ``q``), as a
+            :class:`~doped.io.outputs.CalculationOutputs` object with
+            ``site_potentials``, a path to the ``VASP`` ``OUTCAR`` file, or the
+            corresponding ``pymatgen`` |Outcar| object. If the site potentials
+            of the displaced or relaxed structures are not available, only the
+            point charge term of the correction is computed (with a warning,
+            and ``"point_charge_only"`` set in the ``metadata``).
+        defect_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the `relaxed`
+            structure calculation (in charge state ``q``), in any of the
+            formats accepted for ``displaced_site_potentials``. If ``None``,
+            will try to use the ``defect_site_potentials`` from the
+            ``defect_entry`` ``calculation_metadata`` if available.
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs specifying multiple point
+            charges for the `charge difference` of the two states (e.g. over
+            the constituents of a defect complex), used in place of the default
+            single point charge at the defect site (``defect_coords``). The
+            charges must sum to ``q - other_charge_state``, and are scaled by
+            ``displacement`` to give the effective charges (see
+            :func:`~doped.corrections.get_kumagai_correction` for further
+            details). Default is ``None`` (single point charge).
+        verbose (bool):
+            Whether to print the correction energy (default = True).
+        **kwargs:
+            Additional keyword arguments for
+            :func:`~doped.corrections.get_kumagai_correction` (e.g.
+            ``defect_region_radius``, ``excluded_indices``), and/or the bare
+            calculation outputs for the relaxed structure if ``defect_entry``
+            is ``None``; ``charge_state`` (``q``), ``defect_supercell`` (the
+            relaxed structure, or path to its structure file) and
+            ``defect_coords`` (fractional coordinates of the defect; estimated
+            from the differences in atomic environments of the displaced and
+            relaxed structures if not provided, so specifying this is
+            recommended).
+
+    Returns:
+        ``CorrectionResult`` with the correction energy, and the corresponding
+        ``pydefect`` ``ExtendedFnvCorrection`` object (with the point charge
+        energy and potentials of the effective charge) and
+        ``effective_charge`` in the ``metadata``.
+    """
+    defect_coords = kwargs.pop("defect_coords", None)
+    if defect_entry is None:  # bare calculation outputs for the relaxed structure
+        charge_state, relaxed_supercell = (
+            kwargs.pop("charge_state", None),
+            kwargs.pop("defect_supercell", None),
+        )
+        calculation_metadata: dict = {}
+        if charge_state is None or relaxed_supercell is None:
+            raise ValueError(
+                "If `defect_entry` is not provided, then `charge_state` and `defect_supercell` (the "
+                "relaxed structure) must be!"
+            )
+    else:
+        _monty_decode_nested_dicts(defect_entry.calculation_metadata)
+        charge_state, relaxed_supercell = defect_entry.charge_state, _get_defect_supercell(defect_entry)
+        calculation_metadata = defect_entry.calculation_metadata
+        if defect_coords is None:  # _relaxed_ defect coords (except for vacancies)
+            defect_coords = _get_defect_supercell_frac_coords(defect_entry)
+    if dielectric is None:
+        dielectric = calculation_metadata.get("dielectric")
+        _check_if_None_and_raise_error_if_so(dielectric, "Dielectric constant", "dielectric")
+
+    effective_charge = (charge_state - other_charge_state) * displacement
+    if point_charges:  # (for the charge difference of the two states)
+        point_charges = [(q * displacement, coords) for q, coords in point_charges]
+
+    # eFNV for the effective charge, with the displaced / relaxed structures as the 'defect' / 'bulk':
+    efnv_entry = _get_bare_defect_entry(
+        effective_charge,
+        defect_coords,
+        point_charges,
+        defect_supercell=displaced_supercell,
+        bulk_supercell=relaxed_supercell,
+    )
+    efnv_entry.calculation_metadata = {  # site potentials (parsed once, for both dielectric tensors)
+        "defect_site_potentials": displaced_site_potentials,
+        "bulk_site_potentials": calculation_metadata.get("defect_site_potentials")
+        if defect_site_potentials is None
+        else defect_site_potentials,
+    }
+    for key, potentials in efnv_entry.calculation_metadata.items():
+        if isinstance(potentials, PathLike | Outcar | CalculationOutputs):
+            efnv_entry.calculation_metadata[key] = _get_potentials(
+                potentials, potential_type="site", dir_type="defect"
+            )
+    efnv_results = [  # (no ``bulk_site_potentials`` here, with the relaxed structure as the reference)
+        get_kumagai_correction(
+            efnv_entry,
+            eps,
+            bulk_site_potentials=None,
+            point_charges=point_charges,
+            verbose=False,
+            **kwargs,
+        )
+        for eps in (ion_clamped_dielectric, dielectric)
+    ]
+
+    # point charge energy and potentials of the effective charge; the differences of those with the
+    # ion-clamped and total dielectric tensors:
+    efnv_ion_clamped, efnv_total = (
+        result.metadata["pydefect_ExtendedFnvCorrection"] for result in efnv_results
+    )
+    ccd_correction = replace(
+        efnv_ion_clamped,
+        point_charge_correction=efnv_ion_clamped.point_charge_correction
+        - efnv_total.point_charge_correction,
+        sites=[
+            replace(
+                site,
+                pc_potential=None
+                if site.pc_potential is None
+                else site.pc_potential - total_site.pc_potential,
+            )
+            for site, total_site in zip(efnv_ion_clamped.sites, efnv_total.sites, strict=True)
+        ],
+    )
+    metadata = {  # (with ``point_charge_only`` and/or ``point_charges``, if applicable)
+        **efnv_results[0].metadata,
+        "pydefect_ExtendedFnvCorrection": ccd_correction,
+        "effective_charge": effective_charge,
+    }
+    result = CorrectionResult(
+        correction_energy=ccd_correction.point_charge_correction
+        if "point_charge_only" in metadata
+        else ccd_correction.correction_energy,
+        metadata=metadata,
+    )
+    if verbose:
+        print(
+            f"Calculated configuration coordinate diagram correction is {result.correction_energy:.3f} eV"
+        )
+
+    return result
