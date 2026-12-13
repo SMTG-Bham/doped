@@ -773,6 +773,41 @@ def guess_defect_position(
     )  # note we catch the edge case of zero dissimilarity (i.e. same structures); to avoid zero-division
 
 
+def _get_defect_frac_coords_from_structures(
+    defect_supercell: Structure, bulk_supercell: Structure
+) -> np.ndarray:
+    """
+    Determine the fractional coordinates of the defect (charge) in the defect
+    supercell, by comparison to the bulk supercell.
+
+    For point defects, this is the defect site as determined by
+    ``defect_site_from_structures`` (i.e. the vacated site for vacancies, or
+    the relaxed defect site otherwise). If this fails; e.g. for polarons or
+    displaced structures, where the 'defect' and 'bulk' supercells have the
+    same composition, the position is instead `estimated` from the differences
+    in local atomic environments between the structures, with
+    ``guess_defect_position``.
+
+    Args:
+        defect_supercell (|Structure|): Defect/polaron supercell structure.
+        bulk_supercell (|Structure|):
+            Bulk supercell structure, with the same lattice and origin as
+            ``defect_supercell``.
+
+    Returns:
+        np.ndarray:
+            Fractional coordinates of the defect in the defect supercell.
+    """
+    try:  # exact site for point defects (where the defect and bulk compositions differ):
+        return defect_site_from_structures(  # type: ignore[union-attr]
+            defect_supercell, bulk_supercell, _parameter_order_warn=False
+        ).frac_coords
+    except Exception:  # e.g. polarons (same composition as bulk); estimate from local structural changes
+        return defect_supercell.lattice.get_fractional_coords(
+            guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
+        )
+
+
 class DefectsParser:
     def __init__(
         self,

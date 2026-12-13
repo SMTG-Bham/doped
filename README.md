@@ -80,6 +80,8 @@ As shown in the `doped` tutorials, it is highly recommended to use the [`ShakeNB
 ## Studies using `doped`, so far
 
 - N.-R. Skogemyr **_First-Principles Defect Thermodynamics of MgSnN<sub>2</sub>: Origin and Suppression of Unintentional n-Type Conductivity_** [_MSc Thesis, Linköping University_](https://urn.kb.se/resolve?urn=urn:nbn:se:liu:diva-224510) 2026
+- Z. Zhu et al. **_Defect Thermodynamics and Dielectric Reliability in High-κ HfSiO<sub>4</sub> Dielectrics_** [_Journal of Physical Chemistry C_](https://doi.org/10.1021/acs.jpcc.6c06379) 2026
+- Z. Zhou, Y. Li, Y. Cao and Z. Yao **_Uncovering the Electronic and Structural Origins of Oxygen-Vacancy Formation Energies through Data-Driven Learning_** [_arXiv_](https://doi.org/10.48550/arXiv.2611.37684) 2026
 - R. Claes, A. G. Squires and D. O. Scanlon **_Resonant doping design for ternary n-type oxides: the case of CdSnO<sub>3</sub>_** [_ChemRxiv_](https://doi.org/10.26434/chemrxiv.15012056/v1) 2026
 - S. Jeon, A. Soon and Y. Shin **_Defect Chemistry of Hafnia-Based Ferroelectrics under Oxide-Electrode Constraints_** [_arXiv_](https://doi.org/10.48550/arXiv.2611.02317) 2026
 - L. Shi et al. **_Defect compensation-limited carrier tuning reveals sulfur vacancy tolerance and an n-type growth window in β-AgBiS<sub>2</sub>_** [_Journal of Materials Chemistry A_](https://doi.org/10.1039/D6TA06121D) 2026
