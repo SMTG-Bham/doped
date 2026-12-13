@@ -4,8 +4,6 @@
 - Could also add an optional right-hand-side y-axis for defect concentration (for a chosen anneal temp) to formation energy plotting (e.g. `concentration_T = None`) as done for SK thesis, noting in docstring that this obvs doesn't account for degeneracy! (Unless combined with the degeneracy-weighted formation energy option)
 - Any useful functionality in other defect codes we want to add?
 
-
-
 ## Docs
 - Notebook using MLIPs to relax defects and compute formation energies via ASE calculators (and of course noting inability to do charges / charge corrections)
 - Workflow diagram with https://twitter.com/Andrew_S_Rosen/status/1678115044348039168?s=20?
