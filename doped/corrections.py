@@ -57,7 +57,7 @@ from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
-from doped.analysis import _custom_formatwarning, defect_site_from_structures, guess_defect_position
+from doped.analysis import _custom_formatwarning, _get_defect_frac_coords_from_structures
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
@@ -130,41 +130,6 @@ def _check_if_pathlike_and_get_locpot_or_core_pots(
         )
 
     return locpot_or_outcar
-
-
-def _get_defect_frac_coords_from_structures(
-    defect_supercell: Structure, bulk_supercell: Structure
-) -> np.ndarray:
-    """
-    Determine the fractional coordinates of the defect (charge) in the defect
-    supercell, by comparison to the bulk supercell.
-
-    For point defects, this is the defect site as determined by
-    :func:`~doped.analysis.defect_site_from_structures` (i.e. the vacated site
-    for vacancies, or the relaxed defect site otherwise). If this fails; e.g.
-    for polarons or displaced structures, where the 'defect' and 'bulk'
-    supercells have the same composition, the position is instead `estimated`
-    from the differences in local atomic environments between the structures,
-    with :func:`~doped.analysis.guess_defect_position`.
-
-    Args:
-        defect_supercell (|Structure|): Defect/polaron supercell structure.
-        bulk_supercell (|Structure|):
-            Bulk supercell structure, with the same lattice and origin as
-            ``defect_supercell``.
-
-    Returns:
-        np.ndarray:
-            Fractional coordinates of the defect in the defect supercell.
-    """
-    try:  # exact site for point defects (where the defect and bulk compositions differ):
-        return defect_site_from_structures(  # type: ignore[union-attr]
-            defect_supercell, bulk_supercell, _parameter_order_warn=False
-        ).frac_coords
-    except Exception:  # e.g. polarons (same composition as bulk); estimate from local structural changes
-        return defect_supercell.lattice.get_fractional_coords(
-            guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
-        )
 
 
 def _get_bare_defect_entry(
@@ -1478,6 +1443,7 @@ def get_ccd_correction(
     dielectric: float | np.ndarray | list | None = None,
     displaced_outcar: PathLike | Outcar | None = None,
     defect_outcar: PathLike | Outcar | None = None,
+    point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     verbose: bool = True,
     **kwargs,
 ) -> CorrectionResult:
@@ -1556,6 +1522,15 @@ def get_ccd_correction(
             ``pymatgen`` |Outcar| object. If ``None``, will try to use the
             ``defect_site_potentials`` from the ``defect_entry``
             ``calculation_metadata`` if available.
+        point_charges (list[tuple[float, ArrayLike]]):
+            List of ``(charge, frac_coords)`` pairs specifying multiple point
+            charges for the `charge difference` of the two states (e.g. over
+            the constituents of a defect complex), used in place of the default
+            single point charge at the defect site (``defect_coords``). The
+            charges must sum to ``q - other_charge_state``, and are scaled by
+            ``displacement`` to give the effective charges (see
+            :func:`~doped.corrections.get_kumagai_correction` for further
+            details). Default is ``None`` (single point charge).
         verbose (bool):
             Whether to print the correction energy (default = True).
         **kwargs:
@@ -1576,11 +1551,6 @@ def get_ccd_correction(
         energy and potentials of the effective charge) and
         ``effective_charge`` in the ``metadata``.
     """
-    if kwargs.get("point_charges"):
-        raise NotImplementedError(
-            "The configuration coordinate diagram correction is not implemented for multiple point "
-            "charges."
-        )
     if unused := [k for k in ("bulk_outcar", "bulk_supercell") if k in kwargs]:
         raise ValueError(
             f"{' and '.join(f'`{k}`' for k in unused)} cannot be used with the configuration coordinate "
@@ -1615,11 +1585,22 @@ def get_ccd_correction(
         dielectric = calculation_metadata.get("dielectric")
         _check_if_None_and_raise_error_if_so(dielectric, "Dielectric constant", "dielectric")
 
-    effective_charge = (charge_state - other_charge_state) * displacement
+    charge_difference = charge_state - other_charge_state
+    effective_charge = charge_difference * displacement
+    if point_charges:  # multiple point charges for the charge difference; scaled to the effective charges
+        if not np.isclose(total := sum(q for q, _coords in point_charges), charge_difference):
+            raise ValueError(
+                f"The sum of the supplied point charges ({total:+.3f}) does not match the charge "
+                f"difference of the two states (`charge_state - other_charge_state` = "
+                f"{charge_difference:+.3f})!"
+            )
+        point_charges = [(q * displacement, coords) for q, coords in point_charges]
+
     # eFNV with the displaced / relaxed structures (in the same charge state) as the 'defect' / 'bulk':
     efnv_entry = _get_bare_defect_entry(
         effective_charge,
         defect_coords,
+        point_charges,
         defect_supercell=displaced_supercell,
         bulk_supercell=relaxed_supercell,
     )
@@ -1641,7 +1622,12 @@ def get_ccd_correction(
             warnings.filterwarnings("ignore", message="The site potentials")
             efnv_results.append(
                 get_kumagai_correction(
-                    efnv_entry, eps, defect_region_radius=defect_region_radius, verbose=False, **kwargs
+                    efnv_entry,
+                    eps,
+                    defect_region_radius=defect_region_radius,
+                    point_charges=point_charges,
+                    verbose=False,
+                    **kwargs,
                 )
             )
         defect_region_radius = (
@@ -1671,6 +1657,8 @@ def get_ccd_correction(
         correction_energy=ccd_correction.correction_energy,
         metadata={"pydefect_ExtendedFnvCorrection": ccd_correction, "effective_charge": effective_charge},
     )
+    if point_charges:  # store the (effective) multiple point charge model, for reproducibility
+        result.metadata["point_charges"] = efnv_results[0].metadata["point_charges"]
     if "point_charge_only" in efnv_results[0].metadata:
         result.correction_energy = ccd_correction.point_charge_correction
         result.metadata["point_charge_only"] = True
