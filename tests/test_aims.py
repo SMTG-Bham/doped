@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import matplotlib as mpl
 import numpy as np
+import pytest
 from monty.serialization import loadfn
 from pymatgen.core import SETTINGS, Lattice
 from pymatgen.core.entries import ComputedStructureEntry
@@ -27,6 +28,9 @@ mpl.use("Agg")  # don't show interactive plots if testing from CLI locally
 # file at `~/.config/.pmgrc.yaml`. If neither is set, tests requiring it are skipped.
 if os.environ.get("AIMS_SPECIES_DIR"):
     SETTINGS["AIMS_SPECIES_DIR"] = os.environ["AIMS_SPECIES_DIR"]
+
+# ``doped.io.aims`` requires ``pyfhiaims`` (``pip install doped[aims]``); skip this module without it:
+pytest.importorskip("pyfhiaims")
 
 from doped.chemical_potentials import get_doped_chempots_from_entries
 from doped.generation import DefectsGenerator

@@ -48,6 +48,7 @@ tests = [
     "py-sc-fermi>=2.2.0,<3",  # not required, but allows `FermiSolver` with `py-sc-fermi` backend to be tested, this version ensures full consistency
     "pytest-split>=0.10.0",  # for test splitting
     "ase>=3.30.0",  # ase build utilities used in some tests; >=3.30.0 for NumPy 2.5 compatibility
+    "pyfhiaims>=1.1.1",  # pure-Python, so FHI-aims (``doped.io.aims``) tests run across the full CI matrix
 ]
 gpaw = [
     # Experimental GPAW support (``doped.io.gpaw``). ``.gpw`` outputs are read with GPAW's own reader, so
@@ -74,8 +75,8 @@ analysis = [
     #"CarrierCapture.jl"
 ]
 aims = [
-    "pyfhiaims",
-    "ase",  # for ase.io.cube (used to parse FHI-aims hartree_potential cube files, for the FNV
+    "pyfhiaims>=1.1.1",
+    "ase>=3.30.0",  # for ase.io.cube (used to parse FHI-aims hartree_potential cube files, for the FNV
     # charge correction; see doped/io/aims/outputs.py)
 ]
 
