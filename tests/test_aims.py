@@ -69,6 +69,14 @@ _SKIP_WITHOUT_SPECIES_DEFAULTS = unittest.skipUnless(
     "containing defaults_2020/light etc.",
 )
 
+# Real FHI-aims calculation outputs used by the parsing/cross-code comparison tests below are kept
+# locally in ``tests/data/aims`` (git-ignored, as too large to track), so skip those tests without it:
+AIMS_TEST_DATA_DIR = Path(data_dir) / "aims"
+_SKIP_WITHOUT_AIMS_TEST_DATA = unittest.skipUnless(
+    AIMS_TEST_DATA_DIR.is_dir(),
+    f"Requires the local (git-ignored) FHI-aims test data directory {AIMS_TEST_DATA_DIR}",
+)
+
 
 class AimsTest(unittest.TestCase):
 
@@ -347,6 +355,7 @@ class AimsTest(unittest.TestCase):
             assert sc_accuracy_matches == ["1e-05"]
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class MgOOutputsTest(unittest.TestCase):
     """
     Output-parsing tests using the real FHI-aims ``MgO`` test data.
@@ -945,6 +954,7 @@ class CdTeSpinPolarisedOutputsTest(unittest.TestCase):
             assert np.allclose(band_sums, 1.0, atol=1e-2)
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class CdTeChargeCorrectionTest(unittest.TestCase):
     """
     Test the Kumagai (eFNV) charge correction computed via the aims backend
@@ -1516,6 +1526,7 @@ def generate_MgO_FNV_plots(output_dir: Path | str | None = None):
     )
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class CdTeTransitionLevelDiagramTest(unittest.TestCase):
     """
     Generates the CdTe VASP/aims transition level diagrams (via
@@ -1531,6 +1542,7 @@ class CdTeTransitionLevelDiagramTest(unittest.TestCase):
             warnings.warn(f"Failed to generate CdTe transition level diagrams: {e!r}")
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class MgOTransitionLevelDiagramTest(unittest.TestCase):
     """
     As ``CdTeTransitionLevelDiagramTest``, but for MgO (via
@@ -1547,6 +1559,7 @@ class MgOTransitionLevelDiagramTest(unittest.TestCase):
             warnings.warn(f"Failed to generate MgO transition level diagrams: {e!r}")
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class CdTeFNVPlotsTest(unittest.TestCase):
     """
     Generates the CdTe VASP (and, if usable, aims) FNV charge-correction
@@ -1566,6 +1579,7 @@ class CdTeFNVPlotsTest(unittest.TestCase):
             warnings.warn(f"Failed to generate CdTe FNV plots: {e!r}")
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class MgOFNVPlotsTest(unittest.TestCase):
     """As ``CdTeFNVPlotsTest``, but for MgO (via ``generate_MgO_FNV_plots``)."""
 
@@ -1580,6 +1594,7 @@ class MgOFNVPlotsTest(unittest.TestCase):
             warnings.warn(f"Failed to generate MgO FNV plots: {e!r}")
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
 class CdTeCompetingPhasesTest(unittest.TestCase):
     """
     Numerical comparison of FHI-aims vs. VASP competing-phase (elemental
@@ -1683,6 +1698,15 @@ class CdTeCompetingPhasesTest(unittest.TestCase):
         assert np.isclose(aims_delta_mu_Te, vasp_delta_mu_Te, rtol=0.2)
 
 
+@_SKIP_WITHOUT_AIMS_TEST_DATA
+@unittest.skipUnless(  # these two Mg polymorph VASP calculations are also only kept locally
+    all(
+        (Path(EXAMPLE_DIR) / "MgO" / "CompetingPhases" / phase).is_dir()
+        for phase in ("Mg_Fm-3m_EaH_0", "Mg_R-3m_EaH_0.003")
+    ),
+    "Requires the local Mg_Fm-3m_EaH_0 & Mg_R-3m_EaH_0.003 VASP calculations in "
+    "examples/MgO/CompetingPhases",
+)
 class MgOCompetingPhasesTest(unittest.TestCase):
     """
     Numerical comparison of FHI-aims vs. VASP competing-phase (chemical
