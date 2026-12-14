@@ -80,7 +80,7 @@ html_theme = "renku"  # "sphinx_book_theme"
 html_logo = "Images/doped_logo_inverted.png"
 html_title = "doped"
 html_static_path = ["_static"]
-html_css_files = ["tutorial_gallery.css"]  # not custom.css, which would overwrite the renku theme's own
+html_css_files = ["tutorial_gallery.css", "tables.css"]  # not custom.css; would overwrite renku theme's
 
 # If true, SmartyPants will be used to convert quotes and dashes to
 # typographically correct entities.
@@ -139,6 +139,7 @@ nitpick_ignore_regex = [  # note: these are full-match (i.e. ``re.fullmatch``) p
     ("py:class", r"(np|pd|plt|mpl|go)\..*"),  # abbreviated module names in docstring types
     ("py:class", r"pathlib\._local\..*"),  # ``pathlib.Path`` annotations, with python >= 3.13
     ("py:class", r"doped\.[\w.]*\._\w+"),  # private ``doped`` helper classes shown as bases (e.g. mixins)
+    ("py:.*", r"([\w.]+\.)?_\w+"),  # private functions/methods/constants, which are not in the API docs
     # packages with no (Python-domain) Sphinx inventories to link against:
     ("py:.*", r"(monty|tqdm|sympy|pydefect|vise|plotly|dscribe)\..*"),
 ]
@@ -200,7 +201,7 @@ suppress_warnings = ["myst.header", "mystnb.image", "mystnb.unknown_mime_type"]
 # These substitutions are available in all RST files
 rst_prolog = """
 .. |DefectsGenerator| replace:: :class:`~doped.generation.DefectsGenerator`
-.. |DefectsParser| replace:: :class:`~doped.analysis.DefectsParser`
+.. |DefectsParser| replace:: :class:`~doped.parsing.DefectsParser`
 .. |DefectThermodynamics| replace:: :class:`~doped.thermodynamics.DefectThermodynamics`
 .. |get_TLs| replace:: :meth:`~doped.thermodynamics.DefectThermodynamics.get_transition_levels`
 .. |get_formation_energies| replace:: :meth:`~doped.thermodynamics.DefectThermodynamics.get_formation_energies`
@@ -212,7 +213,7 @@ rst_prolog = """
 .. |Defect| replace:: :class:`~doped.core.Defect`
 .. |DefectEntry| replace:: :class:`~doped.core.DefectEntry`
 .. |bulk_site_concentration| replace:: :attr:`DefectEntry.bulk_site_concentration <doped.core.DefectEntry.bulk_site_concentration>`
-.. |DefectsSet| replace:: :class:`~doped.vasp.DefectsSet`
+.. |DefectsSet| replace:: :class:`~doped.io.vasp.inputs.DefectsSet`
 .. |get_orientational_degeneracy| replace:: :func:`~doped.utils.symmetry.get_orientational_degeneracy()`
 .. |point_symmetry_from_defect_entry| replace:: :func:`~doped.utils.symmetry.point_symmetry_from_defect_entry()`
 .. |get_X_rich_poor_limit| replace:: :func:`~doped.chemical_potentials.get_X_rich_poor_limit`
@@ -224,6 +225,7 @@ rst_prolog = """
 .. |Vasprun| replace:: :class:`~pymatgen.io.vasp.outputs.Vasprun`
 .. |Procar| replace:: :class:`~pymatgen.io.vasp.outputs.Procar`
 .. |Outcar| replace:: :class:`~pymatgen.io.vasp.outputs.Outcar`
+.. |Locpot| replace:: :class:`~pymatgen.io.vasp.outputs.Locpot`
 .. |StructureMatcher| replace:: :class:`~pymatgen.core.structure_matcher.StructureMatcher`
 .. |VaspInputSet| replace:: :class:`~pymatgen.io.vasp.sets.VaspInputSet`
 .. |StructureMatcher_scan_stol| replace:: :func:`~doped.utils.efficiency.StructureMatcher_scan_stol`
@@ -241,10 +243,11 @@ rst_prolog = """
 .. |FermiSolver tutorial| replace:: :doc:`FermiSolver tutorial <fermisolver_tutorial>`
 .. |chempot limits tutorial| replace:: :ref:`chemical_potentials_tutorial:Analysing and visualising the chemical potential limits`
 .. |Guidelines Perspective| replace:: `Guidelines for robust and reproducible point defect simulations in crystals <https://doi.org/10.1038/s41578-025-00879-y>`__
-.. |RelaxSet.yaml| replace:: :ref:`RelaxSet.yaml <RelaxSet.yaml>`
-.. |DefectSet.yaml| replace:: :ref:`DefectSet.yaml <DefectSet.yaml>`
-.. |HSESet.yaml| replace:: :ref:`HSESet.yaml <HSESet.yaml>`
-.. |SinglePointSet.yaml| replace:: :ref:`SinglePointSet.yaml <SinglePointSet.yaml>`
-.. |ConvergenceSet.yaml| replace:: :ref:`ConvergenceSet.yaml <ConvergenceSet.yaml>`
-.. |PotcarSet.yaml| replace:: :ref:`PotcarSet.yaml <PotcarSet.yaml>`
+.. |RelaxSet.yaml| replace:: :ref:`VASP_RelaxSet.yaml <RelaxSet.yaml>`
+.. |DefectSet.yaml| replace:: :ref:`VASP_DefectSet.yaml <DefectSet.yaml>`
+.. |HSESet.yaml| replace:: :ref:`VASP_HSESet.yaml <HSESet.yaml>`
+.. |SinglePointSet.yaml| replace:: :ref:`VASP_SinglePointSet.yaml <SinglePointSet.yaml>`
+.. |ConvergenceSet.yaml| replace:: :ref:`VASP_ConvergenceSet.yaml <ConvergenceSet.yaml>`
+.. |PotcarSet.yaml| replace:: :ref:`VASP_PotcarSet.yaml <PotcarSet.yaml>`
+.. |GPAW_DefectSet.yaml| replace:: :ref:`GPAW_DefectSet.yaml <GPAW_DefectSet.yaml>`
 """
