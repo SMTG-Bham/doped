@@ -4,6 +4,7 @@ Core functions and classes for defects in doped.
 
 import collections
 import contextlib
+import copy
 import warnings
 from collections.abc import Iterable
 from copy import deepcopy
@@ -827,11 +828,17 @@ class DefectEntry(thermo.DefectEntry):
 
         bulk_vr, bulk_procar = parsed_vr_procar_dict["bulk"]
         defect_vr, defect_procar = parsed_vr_procar_dict["defect"]
+        oriented_defect_vr = defect_vr
+        if self.calculation_metadata.get("defect_supercell_transformation"):  # re-oriented to the bulk at
+            # parsing (same site order), so match (e.g. re-parsed, original-frame) outputs to it, using a
+            # shallow copy to not modify the input ``Vasprun`` (with attributes still cleared below):
+            oriented_defect_vr = copy.copy(defect_vr)
+            oriented_defect_vr.final_structure = self.defect_supercell
 
         with cache_species(Structure):
             band_orb, vbm_info, cbm_info = get_band_edge_info(
                 bulk_vr=bulk_vr,
-                defect_vr=defect_vr,
+                defect_vr=oriented_defect_vr,
                 bulk_procar=bulk_procar,  # if None, Vasprun.projected_eigenvalues used
                 defect_procar=defect_procar,  # if None, Vasprun.projected_eigenvalues used
                 defect_supercell_site=self.defect_supercell_site,
