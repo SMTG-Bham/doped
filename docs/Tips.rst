@@ -165,7 +165,7 @@ and the guessed ranges can be widened or narrowed with the ``probability_thresho
 lower values give more charge states), e.g.
 ``DefectsGenerator(structure, charge_state_gen_kwargs={"probability_threshold": 0.001})`` -- though some
 states are not generated for any threshold (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in
-the -1 oxidation state in the ICSD) , and so must be added manually. The values used to estimate the
+the -1 oxidation state in the ICSD), and so must be added manually. The values used to estimate the
 charge state probabilities for each defect are stored in ``DefectEntry.charge_state_guessing_log``.
 
 .. tip::
@@ -269,7 +269,7 @@ underlying calculation and/or extreme forces.
     In rare cases, Γ-point-only (``vasp_gam``) pre-relaxations can fail for materials with extremely
     disperse bands and small band gaps, where the low `k`-point sampling can induce a phase transition in
     the bulk structure, or relaxation to a different local minimum on the PES (e.g. due to a large difference
-    in the effective band gap in the calculations (as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__).
+    in the effective band gap in the calculations; as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__).
     In these cases, using a special `k`-point (rather than Γ) is advised for the pre-relaxations. The
     `k`-point of the supercell corresponding to a given `k`-point of the primitive cell can be obtained
     using the ``find_K_from_k`` function from `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with
