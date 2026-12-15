@@ -126,16 +126,22 @@ class WyckoffTest(unittest.TestCase):
             defect_entry = thermo.defect_entries[name]
             assert defect_entry.conventional_structure is None
             conv_cell_site = get_conv_cell_site(defect_entry)
-            assert np.allclose(conv_cell_site.frac_coords % 1, conv_frac_coords)
             label, equiv_coord_list = get_wyckoff_label_and_equiv_coord_list(defect_entry)
             assert label == wyckoff_label
             assert len(equiv_coord_list) == 4
-            assert any(np.allclose(coords, conv_frac_coords) for coords in equiv_coord_list)
 
             defect_entry.conventional_structure = get_BCS_conventional_structure(
                 defect_entry.defect.structure
             )[0]  # same result with BCS conventional structure set explicitly
-            assert np.allclose(get_conv_cell_site(defect_entry).frac_coords, conv_cell_site.frac_coords)
+            # (which of the symmetry-equivalent sites is returned can differ between platforms)
+            for coords in (
+                conv_frac_coords,
+                conv_cell_site.frac_coords,
+                get_conv_cell_site(defect_entry).frac_coords,
+            ):
+                assert any(
+                    np.allclose(np.mod(coords, 1), equiv_coords) for equiv_coords in equiv_coord_list
+                )
 
 
 class SitePointSymmetryTest(unittest.TestCase):

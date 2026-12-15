@@ -43,7 +43,7 @@ which you have converged for the host material:
    Γ-point-only sampling is not suitable for these pre-relaxations, see the note on special `k`-points
    in the `Difficult Structural Relaxations & Energy/Force Convergence Issues`_ section below.
 
-3. **Relaxation with** under-sampled Fock grid (``NKRED`` with ``vasp_nkred_std``): Continue the relaxations
+3. **Relaxation with under-sampled Fock grid** (``NKRED`` with ``vasp_nkred_std``): Continue the relaxations
    from the approximate ground-state structures (e.g. copied in with ``snb-groundstate -d vasp_nkred_std``)
    with the converged `k`-point mesh, using under-sampling of the Fock grid (``NKRED`` in VASP, ``nqx1/2/3``
    with Quantum Espresso) to reduce the cost of hybrid DFT calculations (typically with good accuracy
@@ -290,7 +290,8 @@ underlying calculation and/or extreme forces.
 
     Note that the ``vasp_gam`` input sets in ``doped`` are always Γ-only (``user_kpoints_settings`` is
     applied to the ``vasp_std``/``vasp_ncl`` sets), so here the ``vasp_std`` inputs (and executable, as a
-    non-Γ `k`-point is used) should be used for the pre-relaxations.
+    non-Γ `k`-point is used) should be used for the pre-relaxations. The ``vasp_nkred_std`` inputs are not
+    generated for explicit `k`-points (with a warning), as ``NKRED`` cannot then be determined.
 
 ``ShakeNBreak``
 -------------------
