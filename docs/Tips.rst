@@ -156,16 +156,16 @@ interstitials have been found to be stable in the +1 charge state (F\ :sub:`i`\ 
 `Sb₂O₅ <https://doi.org/10.1021/acs.chemmater.3c03257>`__ (and BaBi₂O₆; see references therein) and Se,
 the vacancies in `Sb₂Se₃ <https://doi.org/10.1103/PhysRevB.108.134102>`__ are four-electron negative-U
 centres, and the zinc vacancy in `ZnO <https://doi.org/10.1103/PhysRevB.95.094105>`__ can trap holes on
-its neighbouring oxygen ions (as small polarons), making this acceptor stable in charge states up to +2. In
-such cases, it is better to test more charge states than strictly necessary, to be thorough. It is often
-useful to extend to even / closed-shell electron counts, given that they are often more stable than
-open-shell states. Charge states can be added or removed with the ``add_charge_states()`` and
-``remove_charge_states()`` methods of |DefectsGenerator| (see the :doc:`generation tutorial <generation_tutorial>`),
+its neighbouring oxygen ions (as small polarons), making this nominally-acceptor defect stable in charge
+states up to +2. In such cases, it is better to test more charge states than strictly necessary, to be
+thorough. It is often useful to extend to even / closed-shell electron counts, given that they are often
+more stable than open-shell states. Charge states can be added or removed with the ``add_charge_states()``
+and ``remove_charge_states()`` methods of |DefectsGenerator| (see the :doc:`generation tutorial <generation_tutorial>`),
 and the guessed ranges can be widened or narrowed with the ``probability_threshold`` option (default = 0.0075;
 lower values give more charge states), e.g.
 ``DefectsGenerator(structure, charge_state_gen_kwargs={"probability_threshold": 0.001})`` -- though some
-states (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in the -1 oxidation state in the
-ICSD) are not generated for any threshold, and so must be added manually. The values used to estimate the
+states are not generated for any threshold (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in
+the -1 oxidation state in the ICSD), and so must be added manually. The values used to estimate the
 charge state probabilities for each defect are stored in ``DefectEntry.charge_state_guessing_log``.
 
 .. tip::
@@ -174,7 +174,7 @@ charge state probabilities for each defect are stored in ``DefectEntry.charge_st
     the antisites and interstitials in your system turn out to be amphoteric (i.e. stable in both positive
     and negative charge states; as in `Sb₂Se₃ <https://doi.org/10.1016/j.joule.2024.05.004>`__), this
     suggests that the vacancies / interstitials / defect complexes may be too, and so their charge state
-    ranges should be extended and re-checked.
+    ranges should possibly be extended and re-checked.
 
 .. tip::
 
@@ -268,13 +268,13 @@ underlying calculation and/or extreme forces.
 
     In rare cases, Γ-point-only (``vasp_gam``) pre-relaxations can fail for materials with extremely
     disperse bands and small band gaps, where the low `k`-point sampling can induce a phase transition in
-    the bulk structure (as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__). In these cases,
-    using a special `k`-point (rather than Γ) is advised for the pre-relaxations. The `k`-point of the
-    supercell corresponding to a given `k`-point of the primitive cell can be obtained using the
-    ``find_K_from_k`` function from `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with the
-    ``supercell_matrix`` from |DefectsGenerator| (which is defined relative to
-    ``DefectsGenerator.primitive_structure``, so the primitive cell `k`-point should be given in the
-    reciprocal basis of this cell):
+    the bulk structure, or relaxation to a different local minimum on the PES (e.g. due to a large difference
+    in the effective band gap in the calculations; as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__).
+    In these cases, using a special `k`-point (rather than Γ) is advised for the pre-relaxations. The
+    `k`-point of the supercell corresponding to a given `k`-point of the primitive cell can be obtained
+    using the ``find_K_from_k`` function from `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with
+    the ``supercell_matrix`` from |DefectsGenerator| (defined relative to ``DefectsGenerator.primitive_structure``,
+    so the primitive cell `k`-point should be given in the reciprocal basis of this cell):
 
     .. code-block:: python
 
