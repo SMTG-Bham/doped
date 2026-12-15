@@ -520,7 +520,7 @@ def get_composition_diff(
     composition_1: Structure | Composition, composition_2: Structure | Composition
 ) -> dict[str, int]:
     """
-    Get the difference in composition between two |Structure|/|Composition|s.
+    Get the composition difference between |Structure|/|Composition| objects.
 
     Used in ``doped`` to get the composition differences between defect and
     bulk supercells.
@@ -1621,7 +1621,7 @@ def _cached_min_separation(coords_bytes: bytes, lattice: Lattice) -> float | Non
         center_coords=cart,
         r=2 * (lattice.volume / len(coords)) ** (1 / 3),  # ~2x mean site spacing; always sufficient
         pbc=_PBC,
-        lattice=lattice.matrix,
+        lattice=np.ascontiguousarray(lattice.matrix, dtype=float),  # (can be a non-contiguous view)
         tol=1e-8,
     )
     separations = self_dists[self_dists > 1e-8]  # excluding each site's distance to itself
@@ -1681,7 +1681,7 @@ def _nearest_neighbour_site_mapping(
         center_coords=lattice.get_cartesian_coords(subset_coords),
         r=r,
         pbc=_PBC,
-        lattice=lattice.matrix,
+        lattice=np.ascontiguousarray(lattice.matrix, dtype=float),  # (can be a non-contiguous view)
         tol=1e-8,
     )
     # sort by distance within each subset site, then take the first entry per site (= its nearest):

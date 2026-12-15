@@ -1,6 +1,7 @@
 # Configuration file for the Sphinx documentation builder.
 # build with ``sphinx-build . _build`` (add ``-b linkcheck`` to check links)
 
+import importlib
 import os
 import sys
 
@@ -78,6 +79,8 @@ html_theme = "renku"  # "sphinx_book_theme"
 # of the sidebar.
 html_logo = "Images/doped_logo_inverted.png"
 html_title = "doped"
+html_static_path = ["_static"]
+html_css_files = ["tutorial_gallery.css"]  # not custom.css, which would overwrite the renku theme's own
 
 # If true, SmartyPants will be used to convert quotes and dashes to
 # typographically correct entities.
@@ -145,12 +148,22 @@ nitpick_ignore_regex = [  # note: these are full-match (i.e. ``re.fullmatch``) p
 _PMGAD_API_URL = "https://materialsproject.github.io/pymatgen-analysis-defects/api/"
 
 
+def _is_module(name):
+    # import rather than checking ``sys.modules``, as with ``sphinx-build -j`` autodoc imports modules in
+    # worker processes, while references are resolved in the main process
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        return False
+    return True
+
+
 def _link_pmgad_api(app, env, node, contnode):
     target = node.get("reftarget", "")
     if node.get("refdomain") != "py" or not target.startswith("pymatgen.analysis.defects."):
         return None
     parts = target.split(".")
-    n = max(i for i in range(3, len(parts) + 1) if ".".join(parts[:i]) in sys.modules)  # module path depth
+    n = max(i for i in range(3, len(parts) + 1) if _is_module(".".join(parts[:i])))  # module path depth
     uri = f"{_PMGAD_API_URL}{'/'.join(parts[:n])}.html#{'.'.join(parts[n:])}"  # pdoc anchors are qualnames
     return nodes.reference("", "", contnode, internal=False, refuri=uri.rstrip("#"))
 

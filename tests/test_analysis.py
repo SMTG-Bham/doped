@@ -2619,13 +2619,13 @@ class DefectsParsingTestCase(unittest.TestCase):
         # no defect sites identified (e.g. bulk supercell given as defect supercell) gives a clear error:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            for func in [defect_from_structures, local_point_symmetry]:
-                kwargs = {"_parameter_order_warn": False} if func is defect_from_structures else {}
-                with pytest.raises(ValueError) as exc:
-                    func(si, si, **kwargs)
-                assert "No defect sites could be identified from the defect and bulk supercells" in str(
-                    exc.value
-                )
+            with pytest.raises(ValueError) as exc:
+                defect_from_structures(si, si, _parameter_order_warn=False)
+        assert "No defect sites could be identified from the defect and bulk supercells" in str(exc.value)
+        # ...or a warning with ``local_point_symmetry``, where the position is then guessed (as for other
+        # cases with no composition difference to the bulk supercell; e.g. polarons):
+        _output, _stdout, w = _run_func_and_capture_stdout_warnings(local_point_symmetry, si, si)
+        assert any("No defect sites could be identified" in str(warning.message) for warning in w)
 
     def test_local_point_symmetry_radius_periodic_images(self):
         """
@@ -3679,6 +3679,32 @@ class DefectsParsingTestCase(unittest.TestCase):
             for symprec in [0.01, 0.03, 0.1]:
                 print(f"Testing offset = {offset} Å, symprec = {symprec}")
                 assert local_point_symmetry(defect, bulk, symprec=symprec)[0] == "Td"
+
+    def test_local_point_symmetry_no_composition_difference(self):
+        """
+        Test ``local_point_symmetry`` for a local distortion with no
+        composition difference to the bulk supercell (e.g. a polaron), where
+        the position is estimated using the bulk reference (as
+        ``defect_site_from_structures`` cannot be used).
+        """
+        from doped.utils.symmetry import local_point_symmetry
+
+        bulk = Structure.from_file(f"{self.YTOS_EXAMPLE_DIR}/Bulk/POSCAR")
+        # polaron-like structure; Ti-O bonds contracted around one Ti site, with some noise on all sites:
+        ti_idx = next(i for i, site in enumerate(bulk) if site.specie.symbol == "Ti")
+        cart_coords = bulk.cart_coords + np.random.default_rng(0).normal(0, 0.01, (len(bulk), 3))
+        for neighbour in bulk.get_neighbors(bulk[ti_idx], 2.3):
+            cart_coords[neighbour.index] -= 0.08 * (neighbour.coords - bulk[ti_idx].coords)
+        polaron_supercell = Structure(bulk.lattice, bulk.species, cart_coords, coords_are_cartesian=True)
+
+        symbol, _ops, info = local_point_symmetry(polaron_supercell, bulk)
+        assert symbol == "C4v"  # Ti site symmetry in YTOS
+        centre_frac_coords = bulk.lattice.get_fractional_coords(info["centre_cart"])
+        assert bulk.lattice.get_distance_and_image(centre_frac_coords, bulk[ti_idx].frac_coords)[0] < 0.2
+        explicit_symbol, *_ = local_point_symmetry(
+            polaron_supercell, bulk, defect_frac_coords=bulk[ti_idx].frac_coords
+        )
+        assert explicit_symbol == symbol
 
     def test_local_symmetry_symprec_monotonicity(self):
         """

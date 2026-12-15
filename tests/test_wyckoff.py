@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 import pytest
 import spglib
+from monty.serialization import loadfn
 from pymatgen.core import Lattice, Species
 from test_utils import EXAMPLE_DIR, data_dir
 
@@ -15,6 +16,8 @@ from doped.utils.symmetry import (
     _hermann_point_symmetry,
     _symmetrised_orbit_coords,
     get_all_equiv_sites,
+    get_BCS_conventional_structure,
+    get_conv_cell_site,
     get_equiv_frac_coords_in_primitive,
     get_min_dist_between_equiv_sites,
     get_sga,
@@ -108,6 +111,37 @@ class WyckoffTest(unittest.TestCase):
                 conv_cell_site=self.conv_cdte[0],  # no sgn
             )
         assert str(no_sgn_or_dict_error) in str(e.value)
+
+    def test_conv_cell_site_and_wyckoff_for_parsed_defect_entries(self):
+        """
+        Test ``get_conv_cell_site`` and
+        ``get_wyckoff_label_and_equiv_coord_list`` with parsed defect entries,
+        for which ``conventional_structure`` is not set (so it is generated).
+        """
+        thermo = loadfn(f"{EXAMPLE_DIR}/CdTe/CdTe_LZ_thermo_wout_meta.json.gz")
+        for name, wyckoff_label, conv_frac_coords in [
+            ("v_Te_+2", "4c", [0.75, 0.75, 0.25]),
+            ("v_Cd_-2", "4a", [0.5, 0.5, 0.0]),
+        ]:
+            defect_entry = thermo.defect_entries[name]
+            assert defect_entry.conventional_structure is None
+            conv_cell_site = get_conv_cell_site(defect_entry)
+            label, equiv_coord_list = get_wyckoff_label_and_equiv_coord_list(defect_entry)
+            assert label == wyckoff_label
+            assert len(equiv_coord_list) == 4
+
+            defect_entry.conventional_structure = get_BCS_conventional_structure(
+                defect_entry.defect.structure
+            )[0]  # same result with BCS conventional structure set explicitly
+            # (which of the symmetry-equivalent sites is returned can differ between platforms)
+            for coords in (
+                conv_frac_coords,
+                conv_cell_site.frac_coords,
+                get_conv_cell_site(defect_entry).frac_coords,
+            ):
+                assert any(
+                    np.allclose(np.mod(coords, 1), equiv_coords) for equiv_coords in equiv_coord_list
+                )
 
 
 class SitePointSymmetryTest(unittest.TestCase):

@@ -2540,10 +2540,12 @@ def get_conv_cell_site(defect_entry: DefectEntry) -> PeriodicSite | None:
         sga.get_conventional_to_primitive_transformation_matrix()
     )
 
-    # convert to match defect_entry conventional structure definition
-    assert defect_entry.conventional_structure is not None
+    # convert to match defect_entry conventional structure definition (BCS, if not set)
+    conventional_structure = defect_entry.conventional_structure
+    if conventional_structure is None:
+        conventional_structure = get_BCS_conventional_structure(bulk_prim_structure)[0]
     conv_struct_with_X_like_defect_entry_conv = orient_s2_like_s1(
-        defect_entry.conventional_structure,
+        conventional_structure,
         conv_struct_with_X,
         primitive_cell=False,
         ignored_species=["X"],
@@ -3525,9 +3527,11 @@ def local_point_symmetry(
             If provided, candidate rotations are taken from the bulk crystal
             symmetry (recommended; most robust) and the defect position (if not
             provided) is determined from bulk vs defect structure comparison
-            (``defect_sites_from_structures``). Otherwise, candidate operations
-            are generated directly from the atomic geometry about the (guessed)
-            defect position. Default is ``None``.
+            (``defect_sites_from_structures``, or estimated with
+            ``guess_defect_position`` if they have the same composition and no
+            defect sites are identified; e.g. for polarons). Otherwise,
+            candidate operations are generated directly from the atomic
+            geometry about the (guessed) defect position. Default is ``None``.
         defect_frac_coords (ArrayLike | None):
             Approximate fractional coordinates of the defect position in
             ``defect_supercell``; or of `each` constituent point defect of a
@@ -3572,9 +3576,9 @@ def local_point_symmetry(
             supercell is too small for noise-scale (``2*symprec``) translations
             to satisfy first-coordination-shell coverage at the given
             ``symprec``. If ``None`` (default), uses 1.5 Å, or 3.0 Å when the
-            defect position is taken from ``guess_defect_position`` (no bulk
-            reference and no ``defect_frac_coords``) to allow for a larger
-            potential error.
+            defect position is taken from ``guess_defect_position`` (no
+            ``defect_frac_coords``, and no bulk reference or no composition
+            difference to it) to allow for a larger potential error.
         bulk_symprec (float):
             Distance tolerance (in Å) for ``spglib`` symmetry analysis of the
             (pristine) ``bulk_supercell``, used to generate the candidate
@@ -3644,13 +3648,20 @@ def local_point_symmetry(
     if defect_frac_coords is None and bulk_supercell is not None:
         from doped.analysis import defect_sites_from_structures  # avoid circular import
 
-        sites = cast(
-            "list[PeriodicSite]",
-            defect_sites_from_structures(
-                defect_supercell, bulk_supercell, site_tol=site_tol, _parameter_order_warn=False
-            ),
-        )
-        defect_frac_coords = [site.frac_coords for site in sites]
+        try:
+            sites = cast(
+                "list[PeriodicSite]",
+                defect_sites_from_structures(
+                    defect_supercell, bulk_supercell, site_tol=site_tol, _parameter_order_warn=False
+                ),
+            )
+            defect_frac_coords = [site.frac_coords for site in sites]
+        except ValueError:  # no defect sites identified
+            if (
+                defect_supercell.composition.element_composition
+                != bulk_supercell.composition.element_composition
+            ):
+                raise  # else no composition difference to bulk (e.g. polarons); position guessed below
 
     # (N, 3) defect position(s); multiple positions are the constituent point defects of a defect complex,
     # while a single position just gives the defect position:
@@ -3689,12 +3700,12 @@ def local_point_symmetry(
         centre_cart = cplx_cc.mean(axis=0)
     elif frac_coords is not None:  # use the provided/determined defect position
         centre_cart = defect_supercell.lattice.get_cartesian_coords(frac_coords[0])
-    else:  # no bulk reference either; guess the defect position
+    else:  # no bulk reference, or no defect sites identified with it (e.g. polarons); guess the position
         from doped.analysis import guess_defect_position  # avoid circular import
 
         # a single local perturbation (point defect) is assumed here; for defect complexes without a
         # bulk reference, the constituent point defect positions should be given (``defect_frac_coords``):
-        centre_cart = guess_defect_position(defect_supercell)
+        centre_cart = guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
         if centre_error_range is None:
             centre_error_range = 3.0  # default = 3.0 Å w/guessed position (larger error)
 

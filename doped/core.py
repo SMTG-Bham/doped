@@ -363,6 +363,7 @@ class DefectEntry(thermo.DefectEntry):
         dielectric: float | np.ndarray | list | None = None,
         defect_locpot: PathLike | Locpot | dict | None = None,
         bulk_locpot: PathLike | Locpot | dict | None = None,
+        point_charges: list[tuple[float, np.ndarray | list]] | None = None,
         plot: bool = False,
         filename: PathLike | None = None,
         axis=None,
@@ -437,6 +438,26 @@ class DefectEntry(thermo.DefectEntry):
                 ``{i: Locpot.get_average_along_axis(i) for i in [0,1,2]}``.
                 If ``None``, will try to use ``bulk_locpot`` from the
                 ``defect_entry`` ``calculation_metadata`` if available.
+            point_charges (list[tuple[float, ArrayLike]]):
+                List of ``(charge, frac_coords)`` pairs specifying multiple
+                (Gaussian) model charges for the defect (e.g. for the
+                constituents of a defect complex), used in place of a single
+                charge (total defect charge at the defect site), as with
+                multiple charges in ``sxdefectalign``. The charges must sum to
+                the defect charge state, and are unwrapped to a single (minimum
+                image) configuration. The potential alignment along each axis
+                is then sampled furthest from all charges. If ``None``
+                (default), a single charge is used for point defects (or if
+                ``defect_frac_coords`` is set), while the charge of a defect
+                complex is split over its constituent point defects, using the
+                most probable split of the charge state
+                (``DefectEntry.constituent_charge_states``; based on the
+                probabilities of the constituent oxidation states). This
+                includes neutral complexes with charged constituents (e.g.
+                Schottky pairs), for which the correction is the periodic image
+                interaction of the model charges. If no such split can be
+                determined, a single charge is used (with a warning). Set to
+                ``[]`` to use a single charge for defect complexes.
             plot (bool):
                 Whether to plot the FNV electrostatic potential plots (for
                 manually checking the behaviour of the charge correction here).
@@ -475,9 +496,8 @@ class DefectEntry(thermo.DefectEntry):
             **kwargs:
                 Additional kwargs to pass to
                 :func:`~doped.corrections.get_freysoldt_correction` (e.g.
-                ``point_charges`` to model the defect charge as multiple
-                Gaussian charges, such as for defect complexes, or ``q_model``,
-                ``energy_cutoff``, ``mad_tol``, ``defect_frac_coords``).
+                ``q_model``, ``energy_cutoff``, ``mad_tol``,
+                ``defect_frac_coords``).
 
         Returns:
             ``utils.CorrectionResults`` (summary of the corrections applied and
@@ -500,6 +520,7 @@ class DefectEntry(thermo.DefectEntry):
             dielectric=dielectric,
             defect_locpot=defect_locpot,
             bulk_locpot=bulk_locpot,
+            point_charges=point_charges,
             plot=plot,
             filename=filename,
             axis=axis,
@@ -537,6 +558,7 @@ class DefectEntry(thermo.DefectEntry):
         excluded_indices: list[int] | None = None,
         defect_outcar: PathLike | Outcar | None = None,
         bulk_outcar: PathLike | Outcar | None = None,
+        point_charges: list[tuple[float, np.ndarray | list]] | None = None,
         plot: bool = False,
         filename: PathLike | None = None,
         return_correction_error: bool = False,
@@ -629,6 +651,29 @@ class DefectEntry(thermo.DefectEntry):
                 |Outcar| object. If None, will try to use
                 ``bulk_supercell_site_potentials`` from the ``defect_entry``
                 ``calculation_metadata`` if available.
+            point_charges (list[tuple[float, ArrayLike]]):
+                List of ``(charge, frac_coords)`` pairs specifying multiple
+                point charges for the defect (e.g. for the constituents of a
+                defect complex), used in place of a single point charge (total
+                defect charge at
+                ``DefectEntry.defect_supercell_site``/``defect_coords``). The
+                charges must sum to the defect charge state. The point charges
+                are unwrapped to a single (minimum image) configuration, and
+                the potential sampling region is then defined by the distance
+                to the nearest point charge (so ``defect_region_radius``
+                applies around each). If ``None`` (default), a single point
+                charge is used for point defects (or if ``defect_coords`` is
+                set), while the charge of a defect complex is split over its
+                constituent point defects, using the most probable split of the
+                charge state (``DefectEntry.constituent_charge_states``; based
+                on the probabilities of the constituent oxidation states). This
+                includes neutral complexes with charged constituents (e.g.
+                Schottky pairs), for which the correction is the periodic image
+                interaction of the point charges (with no potential alignment
+                term, so the site potentials are not required). If no such
+                split can be determined, a single point charge is used (with a
+                warning). Set to ``[]`` to use a single point charge for defect
+                complexes.
             plot (bool):
                 Whether to plot the Kumagai site potential plots (for
                 manually checking the behaviour of the charge correction here).
@@ -653,8 +698,7 @@ class DefectEntry(thermo.DefectEntry):
             **kwargs:
                 Additional kwargs to pass to
                 :func:`~doped.corrections.get_kumagai_correction` (e.g.
-                ``point_charges`` to model the defect charge as multiple point
-                charges, such as for defect complexes, or ``defect_coords``).
+                ``defect_coords``).
 
         Returns:
             ``utils.CorrectionResults`` (summary of the corrections applied and
@@ -679,6 +723,7 @@ class DefectEntry(thermo.DefectEntry):
             excluded_indices=excluded_indices,
             defect_outcar=defect_outcar,
             bulk_outcar=bulk_outcar,
+            point_charges=point_charges,
             plot=plot,
             filename=filename,
             style_file=style_file,

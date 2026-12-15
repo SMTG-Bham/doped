@@ -79,6 +79,7 @@ from doped.utils.parsing import (
     get_procar,
     get_transformed_planar_averages,
     get_vasprun,
+    guess_defect_type_from_composition_diff,
     spin_degeneracy_from_vasprun,
     total_charge_from_vasprun,
 )
@@ -1281,6 +1282,56 @@ def guess_defect_position(
         axis=0,
         weights=squared_cosine_dissimilarities if np.sum(squared_cosine_dissimilarities) > 0 else None,
     )  # note we catch the edge case of zero dissimilarity (i.e. same structures); to avoid zero-division
+
+
+def _get_defect_frac_coords_from_structures(
+    defect_supercell: Structure, bulk_supercell: Structure
+) -> np.ndarray:
+    """
+    Determine the fractional coordinates of the defect (charge) in the defect
+    supercell, by comparison to the bulk supercell.
+
+    For point defects, this is the defect site as determined by
+    ``defect_site_from_structures`` (i.e. the vacated site for vacancies, or
+    the relaxed defect site otherwise). For polarons or displaced structures,
+    where the 'defect' and 'bulk' supercells have the same composition, the
+    position is instead `estimated` from the differences in local atomic
+    environments between the structures, with ``guess_defect_position``. For
+    defect complexes (from the composition difference), it is the centroid of
+    the constituent point defect sites (with a warning), as determined by
+    ``get_point_defect_types_and_site_indices``.
+
+    Args:
+        defect_supercell (|Structure|): Defect/polaron supercell structure.
+        bulk_supercell (|Structure|):
+            Bulk supercell structure, with the same lattice and origin as
+            ``defect_supercell``.
+
+    Returns:
+        np.ndarray:
+            Fractional coordinates of the defect in the defect supercell.
+    """
+    structures = (defect_supercell, bulk_supercell)
+    if defect_supercell.composition.element_composition == bulk_supercell.composition.element_composition:
+        return defect_supercell.lattice.get_fractional_coords(  # estimate from local structural changes
+            guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
+        )
+    if guess_defect_type_from_composition_diff(*structures, _parameter_order_warn=False) != "complex":
+        return defect_site_from_structures(  # type: ignore[union-attr]
+            *structures, _parameter_order_warn=False
+        ).frac_coords  # exact site for point defects
+
+    sites = [  # constituent point defect sites of the complex (vacated bulk sites for vacancies):
+        bulk_supercell[bulk_idx] if defect_idx is None else defect_supercell[defect_idx]
+        for _defect_type, bulk_idx, defect_idx in get_point_defect_types_and_site_indices(*structures)
+    ]
+    warnings.warn(
+        f"Multiple defect sites ({len(sites)}) were identified from the defect and bulk supercells (i.e. "
+        f"a defect complex), so their centroid is used as the defect position. This can instead be set "
+        f"with the defect coordinates (or ``point_charges``, to use multiple point charges for the (e)FNV "
+        f"corrections)."
+    )
+    return np.mean(_get_unwrapped_complex_frac_coords(bulk_supercell, sites), axis=0) % 1
 
 
 class DefectsParser:
