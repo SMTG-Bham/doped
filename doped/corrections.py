@@ -57,8 +57,13 @@ from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
-from doped.analysis import _custom_formatwarning, _get_defect_frac_coords_from_structures
+from doped.analysis import (
+    _custom_formatwarning,
+    _get_defect_frac_coords_from_structures,
+    defect_from_structures,
+)
 from doped.core import DefectComplex
+from doped.generation import _get_constituent_charge_states
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
@@ -135,38 +140,89 @@ def _check_if_pathlike_and_get_locpot_or_core_pots(
     return locpot_or_outcar
 
 
-def _get_complex_point_charges(defect_entry) -> list[tuple[float, np.ndarray | list]] | None:
+def _get_complex_point_charges(
+    defect_entry, other_charge_state: int | None = None
+) -> list[tuple[float, np.ndarray | list]] | None:
     """
     Get the default model charge distribution of a defect complex for the
     charge corrections, as its charge state split over its constituent point
     defects (at their supercell sites), using the most probable split
     (``DefectEntry.constituent_charge_states``).
 
+    If ``other_charge_state`` is given, the model distribution of the charge
+    `difference` to that charge state of the complex is returned instead (i.e.
+    the differences of the constituent charge states for the two charge states,
+    as used for configuration coordinate diagram corrections).
+
     Returns ``None`` for point defects, if no constituents are charged in the
     split, or if the split could not be determined; with a warning for charged
     complexes (for which a single point charge is then used).
     """
-    if not isinstance(getattr(defect_entry, "defect", None), DefectComplex):  # (or bare outputs)
+    if not isinstance(getattr(defect_entry, "defect", None), DefectComplex):  # (or bare point defects)
         return None
+    name = defect_entry.name or defect_entry.defect.name  # (no entry name for bare calculation outputs)
     try:
-        if (charges := defect_entry.constituent_charge_states) is None:
+        splits = [
+            _get_constituent_charge_states(defect_entry.defect, charge_state)
+            for charge_state in (defect_entry.charge_state, other_charge_state)
+            if charge_state is not None
+        ]
+        if None in splits:
             raise ValueError(
-                f"The constituent point defect charge states could not be determined for "
-                f"{defect_entry.name}"
+                f"The constituent point defect charge states could not be determined for {name}"
             )
+        charges = [q - sum(other_q) for q, *other_q in zip(*splits, strict=True)]  # (differences, if two)
         sites = _get_defect_supercell_sites(defect_entry) or []  # (``None`` only without site metadata)
         point_charges = [(q, site.frac_coords) for q, site in zip(charges, sites, strict=True)]
         return point_charges if any(charges) else None
     except Exception as exc:
-        if defect_entry.charge_state:  # fall back to a single point charge, rather than no correction
+        if defect_entry.charge_state != (other_charge_state or 0):  # fall back to a single point charge
             warnings.warn(
-                f"Could not split the charge of defect complex {defect_entry.name} over its constituent "
-                f"point defects for the charge correction ({exc}), so a single point charge at the "
-                f"complex centroid will be used instead. The (model) charge distribution can be set "
-                f"manually with the ``point_charges`` argument of "
-                f"``DefectEntry.get_kumagai_correction()`` / ``get_freysoldt_correction()``."
+                f"Could not split the charge of defect complex {name} over its constituent point defects "
+                f"for the charge correction ({exc}), so a single point charge at the complex centroid "
+                f"will be used instead. The (model) charge distribution can be set manually with the "
+                f"``point_charges`` argument."
             )
         return None
+
+
+def _set_bare_defect_site(
+    bare_entry: SimpleNamespace, defect_supercell: Structure, bulk_supercell: Structure
+):
+    """
+    Determine and set the defect position (``sc_defect_frac_coords``) of a bare
+    stand-in entry (see ``_get_bare_defect_entry``), from the defect and bulk
+    supercells.
+
+    The defect is identified as in parsing (``defect_from_structures``), with
+    the |DefectComplex| object and constituent point defect sites also set for
+    defect complexes, so that their charge is split over the constituents by
+    default (see ``_get_complex_point_charges``), as for parsed complexes. For
+    cases with no composition difference to the bulk supercell (e.g. polarons),
+    the position is instead `estimated`, with
+    ``_get_defect_frac_coords_from_structures``.
+
+    Args:
+        bare_entry (SimpleNamespace):
+            Stand-in entry from ``_get_bare_defect_entry``, updated in place.
+        defect_supercell (|Structure|): Defect/polaron supercell structure.
+        bulk_supercell (|Structure|):
+            Bulk supercell structure, with the same lattice and origin as
+            ``defect_supercell``.
+    """
+    if defect_supercell.composition.element_composition == bulk_supercell.composition.element_composition:
+        bare_entry.sc_defect_frac_coords = _get_defect_frac_coords_from_structures(
+            defect_supercell, bulk_supercell
+        )
+        return
+
+    defect, defect_site, *info = defect_from_structures(
+        defect_supercell, bulk_supercell, return_all_info=True, _parameter_order_warn=False
+    )
+    bare_entry.sc_defect_frac_coords = defect_site.frac_coords  # (centroid for complexes)
+    if isinstance(defect, DefectComplex):
+        bare_entry.defect = defect
+        bare_entry.defect_supercell_sites = [constituent_info[1] for constituent_info in info[-1]]
 
 
 def _get_bare_defect_entry(
@@ -188,8 +244,7 @@ def _get_bare_defect_entry(
             Fractional coordinates of the defect/polaron charge in the
             supercell. If ``None`` (and ``point_charges`` is not given), these
             are determined from ``supercells`` if provided (see
-            ``_get_defect_frac_coords_from_structures``), or otherwise left as
-            ``None``.
+            ``_set_bare_defect_site``), or otherwise left as ``None``.
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs, if a multiple point charge
             model is used (in place of ``frac_coords``). Default is ``None``.
@@ -209,24 +264,20 @@ def _get_bare_defect_entry(
     structures = {
         k: v if isinstance(v, Structure) else Structure.from_file(v) for k, v in supercells.items()
     }
-    if frac_coords is None and structures:  # determine the defect site from the supercells
-        frac_coords = _get_defect_frac_coords_from_structures(
-            structures["defect_supercell"], structures["bulk_supercell"]
-        )
-    if structures:  # warn if the supercell definitions mismatch (e.g. different origins), as for parsing
-        check_atom_mapping_far_from_defect(
-            structures["defect_supercell"],
-            structures["bulk_supercell"],
-            np.asarray(frac_coords),
-            warning=True,
-        )
-    return SimpleNamespace(
+    bare_entry = SimpleNamespace(
         name=None,
         charge_state=charge_state,
         calculation_metadata={},
         sc_defect_frac_coords=frac_coords,
         **structures,
     )
+    if frac_coords is None and structures:  # determine the defect site(s) from the supercells
+        _set_bare_defect_site(bare_entry, **structures)
+    if structures:  # warn if the supercell definitions mismatch (e.g. different origins), as for parsing
+        check_atom_mapping_far_from_defect(
+            **structures, defect_coords=np.asarray(bare_entry.sc_defect_frac_coords), warning=True
+        )
+    return bare_entry
 
 
 def _check_and_unwrap_point_charges(
@@ -574,12 +625,13 @@ def get_freysoldt_correction(
             ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
             ``point_charges`` is not set), the defect site is automatically
             determined from the ``LOCPOT`` structures, with
-            :func:`~doped.analysis.defect_site_from_structures`, or `estimated`
-            with :func:`~doped.analysis.guess_defect_position` for cases with
-            no composition difference to the bulk supercell (e.g. polarons, for
+            :func:`~doped.analysis.defect_from_structures`, or `estimated` with
+            :func:`~doped.analysis.guess_defect_position` for cases with no
+            composition difference to the bulk supercell (e.g. polarons, for
             which specifying the site on which the charge is localised is
-            recommended). For defect complexes, the centroid of the constituent
-            point defect sites is used (with a warning).
+            recommended). For defect complexes, the charge is split over the
+            constituent point defects by default, as for a parsed
+            ``defect_entry`` (see ``point_charges``).
         **kwargs:
             Additional keyword arguments for the FNV correction; ``q_model``
             (``pymatgen-analysis-defects`` ``QModel`` object for the model
@@ -628,9 +680,7 @@ def get_freysoldt_correction(
             and isinstance(defect_locpot, Locpot)
             and isinstance(bulk_locpot, Locpot)
         ):
-            defect_entry.sc_defect_frac_coords = _get_defect_frac_coords_from_structures(
-                defect_locpot.structure, bulk_locpot.structure
-            )
+            _set_bare_defect_site(defect_entry, defect_locpot.structure, bulk_locpot.structure)
         transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
         if transformation and isinstance(defect_locpot, Locpot):  # defect re-oriented to match bulk
             defect_locpot = get_transformed_planar_averages(
@@ -1037,13 +1087,14 @@ def get_kumagai_correction(
             ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
             ``point_charges`` is not set), the defect site is automatically
             determined from ``defect_supercell`` and ``bulk_supercell``, with
-            :func:`~doped.analysis.defect_site_from_structures`, or `estimated`
-            with :func:`~doped.analysis.guess_defect_position` for cases with
-            no composition difference to the bulk supercell (e.g. polarons, or
+            :func:`~doped.analysis.defect_from_structures`, or `estimated` with
+            :func:`~doped.analysis.guess_defect_position` for cases with no
+            composition difference to the bulk supercell (e.g. polarons, or
             displaced structures in configuration coordinate diagrams, for
             which specifying the site of the localised charge / defect is
-            recommended). For defect complexes, the centroid of the constituent
-            point defect sites is used (with a warning).
+            recommended). For defect complexes, the charge is split over the
+            constituent point defects by default, as for a parsed
+            ``defect_entry`` (see ``point_charges``).
         defect_supercell (|Structure| or PathLike):
             Defect/polaron supercell structure (or path to its structure file;
             e.g. ``CONTCAR``), with the same site ordering as ``defect_outcar``.
@@ -1416,9 +1467,17 @@ def get_gkfo_correction(
     initial state from :func:`~doped.corrections.get_kumagai_correction`. If
     this correction is used, please cite the GKFO paper:
     10.1103/PhysRevB.101.020102, and the ``pydefect`` paper:
-    10.1103/PhysRevMaterials.5.123803. Multiple point charge models
-    (``point_charges``) and ``excluded_indices`` are not supported (a single
-    point charge is used for defect complexes).
+    10.1103/PhysRevMaterials.5.123803.
+
+    Multiple point charge models (``point_charges``) and ``excluded_indices``
+    are not supported. For defect complexes, a single point charge at the
+    complex centroid (or ``defect_coords``, if specified) is thus used for both
+    the initial state and the additional charge, rather than the charge being
+    split over the constituent point defect sites as is the default for the
+    eFNV correction (:func:`~doped.corrections.get_kumagai_correction`). The
+    spatial distribution of charge within the complex is then neglected, which
+    is expected to be most significant for spatially-extended complexes in
+    smaller supercells.
 
     The individual terms of the correction can be inspected by printing the
     ``pydefect`` ``GkfoCorrection`` object in the output ``metadata``, which
@@ -1642,7 +1701,13 @@ def get_ccd_correction(
             charges must sum to ``q - other_charge_state``, and are scaled by
             ``displacement`` to give the effective charges (see
             :func:`~doped.corrections.get_kumagai_correction` for further
-            details). Default is ``None`` (single point charge).
+            details). If ``None`` (default), a single point charge is used,
+            except for defect complexes (``defect_entry``, if ``defect_coords``
+            is not set), for which the differences of the most probable
+            constituent charge states
+            (``DefectEntry.constituent_charge_states``) of the two charge
+            states are used, at the constituent point defect sites. Set to
+            ``[]`` to use a single point charge for defect complexes.
         verbose (bool):
             Whether to print the correction energy (default = True).
         **kwargs:
@@ -1679,6 +1744,8 @@ def get_ccd_correction(
         _monty_decode_nested_dicts(defect_entry.calculation_metadata)
         charge_state, relaxed_supercell = defect_entry.charge_state, _get_defect_supercell(defect_entry)
         calculation_metadata = defect_entry.calculation_metadata
+        if point_charges is None and defect_coords is None:  # complex: split over constituents
+            point_charges = _get_complex_point_charges(defect_entry, other_charge_state)
         if defect_coords is None:  # _relaxed_ defect coords (except for vacancies)
             defect_coords = _get_defect_supercell_frac_coords(defect_entry)
     if dielectric is None:

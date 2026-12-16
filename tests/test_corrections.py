@@ -1157,20 +1157,30 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
 
         Point defects use the exact ``defect_site_from_structures`` site, while
         cases with no composition difference to the bulk supercell (e.g.
-        polarons) are estimated with ``guess_defect_position``. For complexes,
-        the centroid of the constituent point defect sites is used.
+        polarons) are estimated with ``guess_defect_position``. Complexes are
+        identified as in parsing, with their charge split over the constituent
+        point defects by default (as for parsed complexes).
         """
         from doped.analysis import _get_defect_frac_coords_from_structures
 
         bulk = Structure.from_file(f"{self.ytos_example_dir}/Bulk/POSCAR")
+        F_O_1_corr, _output, _w = _run_func_and_capture_stdout_warnings(
+            get_kumagai_correction,
+            charge_state=1,
+            dielectric=self.ytos_dielectric,
+            defect_supercell=self.F_O_1_entry.defect_supercell,
+            bulk_supercell=bulk,
+            verbose=False,
+        )
+        assert "point_charges" not in F_O_1_corr.metadata
         assert np.allclose(
-            _get_defect_frac_coords_from_structures(self.F_O_1_entry.defect_supercell, bulk),
+            F_O_1_corr.metadata["pydefect_ExtendedFnvCorrection"].defect_coords,
             self.F_O_1_entry.sc_defect_frac_coords,
             atol=1e-6,
         )
 
-        # complexes; centroid of the constituent defect sites, here for a neighbouring Y-O pair across the
-        # periodic boundary, as a divacancy and as a vacancy + substitution pair:
+        # complexes; charge split over the constituent point defects, here for a neighbouring Y-O pair
+        # across the periodic boundary, as a divacancy and as a vacancy + substitution pair:
         _dist, image = bulk[0].distance_and_image(bulk[144])
         assert np.any(image)
         centroid = (bulk[0].frac_coords + bulk[144].frac_coords + image) / 2 % 1
@@ -1178,20 +1188,52 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         vacancy_substitution_supercell.replace(144, "F")
         vacancy_substitution_supercell.remove_sites([0])
         divacancy_supercell.remove_sites([0, 144])
-        for complex_supercell in (divacancy_supercell, vacancy_substitution_supercell):
+        for complex_supercell, charges in [
+            (divacancy_supercell, [-3, 2]),  # v_Y^-3 + v_O^+2
+            (vacancy_substitution_supercell, [-3, 1]),  # v_Y^-3 + F_O^+1
+        ]:
+            kwargs = {"dielectric": self.ytos_dielectric, "bulk_supercell": bulk, "verbose": False}
             complex_corr, _output, w = _run_func_and_capture_stdout_warnings(
                 get_kumagai_correction,
-                charge_state=-1,
-                dielectric=self.ytos_dielectric,
+                charge_state=sum(charges),
                 defect_supercell=complex_supercell,
-                bulk_supercell=bulk,
+                **kwargs,
+            )
+            assert not any("centroid" in str(i.message) for i in w)
+            assert not any("supercell definitions" in str(i.message) for i in w)
+            fnv_corr = get_freysoldt_correction(  # likewise for FNV (sites from the ``LOCPOT`` structures)
+                charge_state=sum(charges),
+                dielectric=self.ytos_dielectric,
+                defect_locpot=Locpot(Poscar(complex_supercell), {"total": np.zeros((24, 24, 48))}),
+                bulk_locpot=Locpot(Poscar(bulk), {"total": np.zeros((24, 24, 48))}),
                 verbose=False,
             )
-            assert any("so their centroid is used as the defect position" in str(i.message) for i in w)
-            assert not any("supercell definitions" in str(i.message) for i in w)
-            assert np.allclose(
-                complex_corr.metadata["pydefect_ExtendedFnvCorrection"].defect_coords, centroid
-            )
+            for corr in (complex_corr, fnv_corr):
+                assert [q for q, _frac_coords in corr.metadata["point_charges"]] == charges
+                for (_q, frac_coords), bulk_idx in zip(
+                    corr.metadata["point_charges"], [0, 144], strict=True
+                ):
+                    assert (
+                        bulk.lattice.get_distance_and_image(frac_coords, bulk[bulk_idx].frac_coords)[0]
+                        < 1e-6
+                    )
+
+            # single point charge at the centroid if no split is possible (with a warning), or if chosen:
+            for single_kwargs, warns in [({"charge_state": 7}, True), ({"point_charges": []}, False)]:
+                single_corr, _output, w = _run_func_and_capture_stdout_warnings(
+                    get_kumagai_correction,
+                    **{"charge_state": sum(charges), "defect_supercell": complex_supercell, **kwargs}
+                    | single_kwargs,
+                )
+                assert (
+                    any("Could not split the charge of defect complex" in str(i.message) for i in w)
+                    == warns
+                )
+                assert "point_charges" not in single_corr.metadata
+                assert np.allclose(
+                    np.array(single_corr.metadata["pydefect_ExtendedFnvCorrection"].defect_coords) % 1,
+                    centroid,
+                )
 
         # polaron-like structure; Ti-O bonds contracted around one Ti site, with some noise on all sites:
         ti_idx = next(i for i, site in enumerate(bulk) if site.specie.symbol == "Ti")
@@ -2086,6 +2128,79 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
                 assert np.isclose(
                     default_corr.correction_energy, stored_corr.correction_energy, atol=3e-3
                 ), key
+
+            # bare calculation outputs give the same charge model as the parsed entry (here compared with
+            # the point charge term, without the site potentials):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                parsed_corr = get_kumagai_correction(
+                    entry, defect_outcar=None, bulk_outcar=None, verbose=False
+                )
+                bare_corr = get_kumagai_correction(
+                    charge_state=entry.charge_state,
+                    dielectric=entry.calculation_metadata["dielectric"],
+                    defect_supercell=entry.defect_supercell,
+                    bulk_supercell=entry.bulk_supercell,
+                    verbose=False,
+                )
+            parsed_point_charges, bare_point_charges = (
+                corr.metadata.get("point_charges", []) for corr in (parsed_corr, bare_corr)
+            )
+            assert (
+                len(parsed_point_charges) == len(bare_point_charges) == (num_sites if is_complex else 0)
+            ), key
+            for point_charge, bare_point_charge in zip(
+                parsed_point_charges, bare_point_charges, strict=True
+            ):
+                assert point_charge[0] == bare_point_charge[0], key
+                assert np.allclose(point_charge[1], bare_point_charge[1]), key
+            assert np.isclose(
+                *(
+                    corr.metadata["pydefect_ExtendedFnvCorrection"].point_charge_correction
+                    for corr in (parsed_corr, bare_corr)
+                )
+            ), key
+
+    def test_ccd_correction_complex_charge_difference(self):
+        """
+        Test that the charge difference of the two states is split over the
+        constituent point defects of a defect complex by default in the
+        configuration coordinate diagram correction (as the differences of the
+        constituent charge states for the two charge states).
+        """
+        entry = deepcopy(self.defect_dict["4x4x2/v_Ga_2split_ic_-3"])  # v_Ga + v_Ga + Ga_i
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _update_defect_entry_structure_metadata(entry, overwrite=True, site_tol=0.4)
+        names = [defect.name for defect in entry.defect.defects]
+        kwargs = {
+            "displaced_supercell": entry.defect_supercell,
+            "displacement": 0.5,
+            "ion_clamped_dielectric": 3.6,
+            "verbose": False,
+        }
+        for other_charge_state in [-2, -1]:  # 1 and 2 holes, each on one of the Ga vacancies
+            with warnings.catch_warnings():  # (point charge term only, without the site potentials)
+                warnings.simplefilter("ignore")
+                default_corr, single_corr = (
+                    get_ccd_correction(
+                        entry, other_charge_state=other_charge_state, **kwargs, **charge_kwargs
+                    )
+                    for charge_kwargs in [{}, {"point_charges": []}]
+                )
+            assert "point_charges" not in single_corr.metadata  # single charge at the complex centroid
+            charges = [
+                q for q, _frac_coords in default_corr.metadata["point_charges"]
+            ]  # (displacement-scaled)
+            assert all(q == 0 for q, name in zip(charges, names, strict=True) if name == "Ga_i")
+            assert sorted(q for q, name in zip(charges, names, strict=True) if name == "v_Ga") == sorted(
+                [-0.5] * (other_charge_state + 3) + [0] * (-1 - other_charge_state)
+            )
+            # the point charge term is independent of the position of a single charge, but not of the
+            # distribution of two charges:
+            assert np.isclose(
+                default_corr.correction_energy, single_corr.correction_energy, atol=1e-6
+            ) == (other_charge_state == -2)
 
     def test_split_vacancy_constituent_charge_states(self):
         """
