@@ -945,10 +945,10 @@ def _known_MP_ground_states() -> dict[Composition, frozenset[str]]:
 
 def prune_to_expected_polymorphs(entries: list[ComputedEntry]) -> list[ComputedEntry]:
     r"""
-    For each composition listed in ``doped/utils/known_MP_ground_states.yaml``,
-    retain only the lowest energy-above-hull entry plus any entries whose
-    Materials Project ID is included in the listed set; entries for
-    compositions not listed in the data file are returned unchanged.
+    For each composition listed in |known_MP_ground_states.yaml|, retain only
+    the lowest energy-above-hull entry plus any entries whose Materials Project
+    ID is included in the listed set; entries for compositions not listed in
+    the data file are returned unchanged.
 
     Args:
         entries (list[|ComputedEntry|]):
@@ -1456,15 +1456,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 present), then ``single_extrinsic_phase_limits`` is forced to
                 be ``False``. Default is ``False``.
             expected_polymorphs (bool):
-                If ``True``, prune competing phase entries to expected ground-
-                state / room-temperature polymorphs for compositions listed in
-                ``doped/utils/known_MP_ground_states.yaml`` (common elements
-                and oxides with many low-energy polymorphs on the MP database,
-                and known ground-state phases). For each listed composition,
-                only the lowest MP energy-above-hull entry plus any entries
-                whose Materials Project ID is in the listed set are retained.
-                See ``docs/known_MP_ground_states.md`` for the rationale and
-                citations behind each composition's curated set. See the
+                If ``True``, prune competing phase entries to expected
+                ground-state / room-temperature polymorphs for compositions
+                listed in |known_MP_ground_states.yaml| (common elements and
+                oxides with many low-energy polymorphs on the MP database, and
+                known ground-state phases). For each listed composition, only
+                the lowest MP energy-above-hull entry plus any entries whose
+                Materials Project ID is in the listed set are retained. See
+                :doc:`known_MP_ground_states` for the rationale and citations
+                behind each composition's curated set. See the
                 :ref:`chemical_potentials_tutorial:Chemical Systems with Many Polymorphs`
                 section of the competing phases tutorial for discussion and
                 examples. Default is ``False``.
