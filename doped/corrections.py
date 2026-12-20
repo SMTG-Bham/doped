@@ -57,7 +57,7 @@ from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
-from doped.analysis import _custom_formatwarning, _get_defect_frac_coords_from_structures
+from doped.analysis import _get_defect_frac_coords_from_structures
 from doped.utils import vise_handling
 from doped.utils.parsing import (
     _get_bulk_supercell,
@@ -73,8 +73,6 @@ from doped.utils.parsing import (
 )
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
-
-warnings.formatwarning = _custom_formatwarning
 
 
 def _monty_decode_nested_dicts(d):

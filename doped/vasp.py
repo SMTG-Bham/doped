@@ -25,12 +25,7 @@ from pymatgen.util.typing import PathLike
 from tqdm import tqdm
 
 from doped.core import DefectEntry
-from doped.generation import (
-    DefectsGenerator,
-    _custom_formatwarning,
-    get_defect_name_from_entry,
-    name_defect_entries,
-)
+from doped.generation import DefectsGenerator, get_defect_name_from_entry, name_defect_entries
 from doped.utils import (
     _doped_obj_properties_methods,
     _ignore_pmg_warnings,
@@ -47,7 +42,6 @@ from doped.utils.parsing import (
 from doped.utils.symmetry import _frac_coords_sort_func
 
 _ignore_pmg_warnings()
-warnings.formatwarning = _custom_formatwarning
 
 
 def deep_dict_update(d: dict, u: dict) -> dict:
