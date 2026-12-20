@@ -371,7 +371,7 @@ potential analysis. Common examples include:
 - **Theory:** Contributions which are missing from the level of theory used (e.g. spin-orbit coupling or
   dispersion energies, evaluated separately), corrections from a higher level of theory where the chosen
   functional is not sufficiently accurate (e.g. the random phase approximation (RPA), as for the relative
-  phase energies of AgBiS\ :sub:`2` in `Huang et al. <https://arxiv.org/abs/2602.22024>`__), or
+  phase energies of AgBiS\ :sub:`2` in `Huang et al. <https://doi.org/10.1038/s41467-026-81349-z>`__), or
   (semi-)empirical corrections for known errors (e.g. for elemental reference energies, such as the
   overbinding of O\ :sub:`2` with semi-local DFT).
 

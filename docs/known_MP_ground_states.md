@@ -161,7 +161,7 @@ Citation: <https://doi.org/10.1021/acs.jpcc.3c05204>
   MP database.
 - Hybrid (HSE06) DFT predicts the `mp-989737` `R-3m` phase as the lowest energy silver allotrope in static
   athermal calculations (EaH ~ 0.010 eV/atom in the MP database).
-Citation: <https://doi.org/10.48550/arXiv.2602.22024>
+Citation: <https://doi.org/10.1038/s41467-026-81349-z>
 
 #### Tin (Sn)
 - `mp-117` is the true diamond-like (cubic) `Fd-3m` ground-state structure of tin at low temperatures 
