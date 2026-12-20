@@ -19,7 +19,7 @@ from monty.serialization import dumpfn, loadfn
 from mp_api.client.core.exceptions import MPRestWarning
 from pymatgen.analysis.phase_diagram import PhaseDiagram
 from pymatgen.core.composition import Composition
-from pymatgen.core.entries import ComputedEntry, ComputedStructureEntry
+from pymatgen.core.entries import ComputedEntry, ComputedStructureEntry, ManualEnergyAdjustment
 from pymatgen.core.lattice import Lattice
 from pymatgen.core.periodic_table import Element
 from pymatgen.core.structure import Structure
@@ -2651,6 +2651,28 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
         assert np.isclose(
             unstable_cpa.chempots["limits_wrt_el_refs"]["Zr2O-ZrO2"]["O"], -5.3878, atol=1e-3
         )
+
+        # test adjusting entry energies (e.g. calculated temperature effects) and re-initialising, as in
+        # the docs example linked in the warning:
+        assert (
+            "https://doped.readthedocs.io/en/latest/Tips.html#formation-energy-corrections-"
+            "temperature-theory"
+        ) in str(w[0].message)
+        entries = deepcopy(unstable_cpa.entries)
+        for entry in entries:
+            if entry.reduced_formula == "Zr2O":  # stabilise by more than the energy above hull
+                correction = -0.03 * entry.composition.num_atoms  # adjustments are total energies (eV)
+                entry.energy_adjustments.append(ManualEnergyAdjustment(correction))
+
+        stable_cpa, _stdout, w = _run_func_and_capture_stdout_warnings(
+            chemical_potentials.CompetingPhasesAnalyzer, "Zr2O", entries
+        )
+        assert not any("not stable with respect to" in str(warning.message) for warning in w)
+        assert not stable_cpa.unstable_host
+        assert unstable_cpa.unstable_host  # original object unchanged
+        assert stable_cpa.chempots_df.index.tolist() == ["Zr2O-ZrO2", "Zr2O-Zr3O"]
+        assert np.isclose(stable_cpa.chempots_df.loc["Zr2O-ZrO2", "Zr"], -0.2208, atol=1e-3)
+        assert np.isclose(stable_cpa.chempots_df.loc["Zr2O-Zr3O", "O"], -5.4837, atol=1e-3)
 
     def test_ext_cpa_chempots(self):
         # test accessing cpa.chempots without previously calling cpa.calculate_chempots()

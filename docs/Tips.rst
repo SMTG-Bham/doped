@@ -353,6 +353,81 @@ particularly for metals, which are often the most expensive competing phases -- 
   can be preferable to use a larger `supercell` of the phase, with a correspondingly reduced k-point grid 
   (rather than a small cell with a very dense mesh) to help stay within memory limits.
 
+Formation Energy Corrections (Temperature, Theory...)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+By default, the chemical potential limits are determined from the calculated (athermal) total energies of
+the host and competing phases -- and thus their formation energies. If further contributions to the
+energies of these phases have been calculated, they can (and ideally should) be included in the chemical
+potential analysis. Common examples include:
+
+- **Temperature:** Free energy contributions at the temperature(s) of interest (e.g. growth/annealing). For
+  gaseous phases (e.g. O\ :sub:`2`), the temperature and partial pressure dependence of the chemical
+  potential (e.g. from thermochemical tables or ideal gas models) is typically the largest such
+  contribution. For solids, these include vibrational (phonon) free energies (with zero-point energies),
+  configurational entropies of disordered phases and magnetic (spin-disorder) entropies of paramagnetic
+  phases. See e.g. `Mosquera-Lois et al. <https://doi.org/10.1039/D3CS00432E>`__ for a review of
+  finite-temperature (free energy) effects in defect calculations.
+
+- **Theory:** Contributions which are missing from the level of theory used (e.g. spin-orbit coupling or
+  dispersion energies, evaluated separately), corrections from a higher level of theory where the chosen
+  functional is not sufficiently accurate (e.g. the random phase approximation (RPA), as for the relative
+  phase energies of AgBiS\ :sub:`2` in `Huang et al. <https://arxiv.org/abs/2602.22024>`__), or
+  (semi-)empirical corrections for known errors (e.g. for elemental reference energies, such as the
+  overbinding of O\ :sub:`2` with semi-local DFT).
+
+The parsed competing phases (``CompetingPhasesAnalyzer.entries``) are ``pymatgen``
+|ComputedStructureEntry|\s, so these corrections can be included by appending ``EnergyAdjustment``\s to the
+relevant entries, and then re-initialising |CompetingPhasesAnalyzer| with the adjusted entries:
+
+.. code-block:: python
+
+    from copy import deepcopy
+
+    from doped.chemical_potentials import CompetingPhasesAnalyzer
+    from pymatgen.core.entries import ManualEnergyAdjustment
+
+    cpa = CompetingPhasesAnalyzer("ZrO2", "ZrO2_CompetingPhases")  # here using the ZrO2 tutorial data
+    print(cpa)  # lists the names of the parsed competing phases
+
+    # energy corrections in eV/atom for each phase (illustrative values here!); e.g. calculated vibrational
+    # free energies for solids, and the temperature/pressure-dependent chemical potential for gases:
+    energy_corrections = {
+        "O2_P4/mmm_EaH_0": -1.1,
+        "ZrO2_P2_1/c_EaH_0": -0.15,
+        "ZrO2_Pbca_EaH_0.008": -0.14,
+        "Zr3O_R-3c_EaH_0": -0.18,
+        "Zr3O_P6_322_EaH_0.013": -0.18,
+        "Zr2O_P312_EaH_0.019": -0.17,
+        "Zr_P6_3/mmc_EaH_0": -0.2,
+        "Zr_Ibam_EaH_0.025": -0.2,
+    }
+
+    entries_dict = deepcopy(cpa.entries_dict)  # {name: ``ComputedStructureEntry``} for the parsed phases
+    for name, correction in energy_corrections.items():
+        entry = entries_dict[name]  # note that energy adjustments are `total` energies (eV), not per atom:
+        entry.energy_adjustments.append(ManualEnergyAdjustment(correction * entry.composition.num_atoms))
+
+    corrected_cpa = CompetingPhasesAnalyzer("ZrO2", list(entries_dict.values()))  # re-compute chempots
+    corrected_cpa.chempots_df  # chemical potential limits with the corrected energies
+
+Note that:
+
+- Corrections should be applied consistently to all phases for which they are significant, as it is the
+  `relative` energies of the host and competing phases which determine the chemical potential limits.
+
+- |CompetingPhasesAnalyzer| should be re-initialised with the adjusted entries, as above; modifying the
+  entries of an existing |CompetingPhasesAnalyzer| object in place leaves it in an inconsistent (only
+  partially updated) state.
+
+**Unstable host compounds:** A common use case for such corrections is when the host is calculated to be
+unstable with respect to its competing phases (i.e. has an energy above hull > 0), and so formally has no
+chemical stability region. In this case, |CompetingPhasesAnalyzer| warns and returns a single chemical
+potential 'limit', corresponding to the least unstable (i.e. closest) point on the convex hull -- obtained
+by downshifting the host energy to the hull. This is typically a reasonable approximation when the energy
+above hull is small, but such compounds are often stabilised by effects which are not captured in the
+athermal total energies (e.g. vibrational or configurational entropy), in which case including these
+corrections as shown above can recover the chemical stability region of the host.
+
 Layered / Low Dimensional Materials
 --------------------------------------
 Layered and low-dimensional materials introduce complications for defect analysis. One point is that

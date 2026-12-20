@@ -4247,9 +4247,13 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 f"host may be stabilised by temperature effects etc, or just a metastable phase.\n"
                 f"Here we will determine a single chemical potential 'limit' corresponding to the least "
                 f"unstable (i.e. closest) point on the convex hull for the host material, "
-                f"as an approximation for the true chemical potentials."
-            )  # TODO: Add example of adjusting the entry energy after loading (if user has calculated
-            # e.g. temperature effects) and link in this warning
+                f"as an approximation for the true chemical potentials.\n"
+                f"If you have calculated energy corrections for the host and/or competing phases (e.g. "
+                f"finite-temperature free energy contributions), these can be included by adjusting the "
+                f"entry energies, as shown at: "
+                f"https://doped.readthedocs.io/en/latest/Tips.html#formation-energy-corrections-"
+                f"temperature-theory"
+            )
             # decrease bulk_pde energy per atom by ``energy_above_hull`` + 0.1 meV/atom
             name = description = (
                 "Manual energy adjustment to move the host composition to the calculated convex hull"
