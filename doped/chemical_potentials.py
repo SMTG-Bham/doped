@@ -5562,32 +5562,16 @@ def plot_chempot_heatmap(
         cbar = fig.colorbar(dep_mu, ax=ax)  # take colorbar space from ``ax`` only
 
         # Set plot limits and labels
-        xmax, ymax = points_inside.max(axis=0)
-        orig_xmin, orig_ymin = points_inside.min(axis=0)
+        def _axis_limits(i: int) -> tuple[float, float]:
+            axis_min, axis_max = points_inside[:, i].min(), points_inside[:, i].max()
+            unbounded = np.isclose(axis_min, default_min_limit)  # default_min_limit -> unbounded extrinsic
+            if unbounded:  # 3 eV below lowest limit, without padding:
+                axis_min = element_wise_min_limit[independent_elts[i].symbol] - 3
+            pad = 0.1 * abs(axis_max - axis_min) if padding is None else padding  # (0 is a valid choice)
+            return float(axis_min - (0 if unbounded else pad)), float(axis_max + pad)
 
-        def _padding(axis_range: float) -> float:  # (``padding = 0`` is a valid choice)
-            return 0.1 * abs(axis_range) if padding is None else padding
-
-        if xlim is None:
-            x_padding = _padding(xmax - orig_xmin)
-            if np.isclose(orig_xmin, default_min_limit):  # default_min_limit -> unbounded extrinsic
-                xmin = element_wise_min_limit[independent_elts[0].symbol] - 3  # 3 eV below lowest limit
-                x_padding = _padding(xmax - xmin)  # padding based on updated xmin
-            else:
-                xmin = orig_xmin - x_padding
-            xlim = (float(xmin), float(xmax + x_padding))
-
-        if ylim is None:
-            y_padding = _padding(ymax - orig_ymin)
-            if np.isclose(orig_ymin, default_min_limit):  # default_min_limit -> unbounded extrinsic
-                ymin = element_wise_min_limit[independent_elts[1].symbol] - 3  # 3 eV below lowest limit
-                y_padding = _padding(ymax - ymin)  # padding based on updated ymin
-            else:
-                ymin = orig_ymin - y_padding
-            ylim = (float(ymin), float(ymax + y_padding))
-
-        ax.set_xlim(*xlim)
-        ax.set_ylim(*ylim)
+        ax.set_xlim(*(xlim if xlim is not None else _axis_limits(0)))
+        ax.set_ylim(*(ylim if ylim is not None else _axis_limits(1)))
         cbar.set_label(rf"$\Delta\mu$ ({dependent_element.symbol}) (eV)")
         ax.set_xlabel(rf"$\Delta\mu$ ({independent_elts[0].symbol}) (eV)")
         ax.set_ylabel(rf"$\Delta\mu$ ({independent_elts[1].symbol}) (eV)")
