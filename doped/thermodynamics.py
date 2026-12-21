@@ -4979,8 +4979,10 @@ class DefectThermodynamics(MSONable):
                 the whole figure. Default: None.
             **kwargs:
                 Additional keyword arguments to pass to |get_grid|, such as
-                ``n_points`` (default = 1000) and ``cartesian`` (default =
-                ``True`` for heatmap plotting, to ensure smooth interpolation).
+                ``n_points`` (default = 10,000 for heatmap plotting, rather
+                than the |get_grid| default of 1000) and ``cartesian`` (default
+                = ``True`` for heatmap plotting, to ensure smooth
+                interpolation).
 
         Returns:
             plt.Figure: The ``matplotlib`` ``Figure`` object.
@@ -8724,8 +8726,8 @@ def get_interpolated_chempots(
     .. code-block:: python
 
         chempots = solver.defect_thermodynamics.chempots
-        mu_start = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Cd-rich")]
-        mu_end = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Te-rich")]
+        mu_start = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Cd-rich", chempots)]
+        mu_end = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Te-rich", chempots)]
         mu_df = solver.scan_chempots(
             get_interpolated_chempots(mu_start, mu_end, n_points=20),
             annealing_temperature=1000,

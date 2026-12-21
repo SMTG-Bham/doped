@@ -150,16 +150,20 @@ def _attach_summary_data_to_entries(
     ``SummaryDoc.model_dump(mode="json")``) so entries round-trip cleanly
     through ``MontyEncoder`` (and ``ComputedEntry.to_json()``).
     """
+    summary_data = list(summary_data)
     material_ids = [mpid for entry in entries if (mpid := entry.data.get("material_id"))]
     if material_ids:  # otherwise mp-api treats material_ids=[] as "no filter" and returns the entire DB...
         docs_by_mpid = {
             doc.material_id: doc.model_dump(mode="json")
-            for doc in mpr.materials.summary.search(material_ids=material_ids, fields=list(summary_data))
+            for doc in mpr.materials.summary.search(material_ids=material_ids, fields=summary_data)
         }
         for entry in entries:
             if doc := docs_by_mpid.get(entry.data.get("material_id")):
-                # drop ``material_id`` (already in the entry data):
-                entry.data["summary"] = {k: v for k, v in doc.items() if k != "material_id"}
+                # only the requested fields (``mp-api`` docs also carry e.g. ``fields_not_requested``),
+                # without ``material_id`` (already in the entry data):
+                entry.data["summary"] = {
+                    k: doc[k] for k in summary_data if k in doc and k != "material_id"
+                }
 
 
 def _get_magnetic_ordering(magmoms: Iterable[float | None]) -> str:
@@ -366,7 +370,7 @@ def make_molecular_entry(computed_entry: ComputedEntry) -> ComputedStructureEntr
             "nsites": 2,
             "volume": 27000,
             "formation_energy_per_atom": 0.0,
-            "energy_per_atom": computed_entry.data["energy_per_atom"],
+            "energy_per_atom": computed_entry.energy_per_atom,
             "nelements": 1,
             "elements": [element],
             "molecule": True,
@@ -1527,11 +1531,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 system (only set when ``extrinsic`` is ``None``).
             MP_bulk_computed_entry (|ComputedStructureEntry|):
                 Materials Project |ComputedStructureEntry| for the host
-                composition (downshifted to the convex hull if MP-unstable, or
-                a hull-energy placeholder if not present on MP).
+                composition (or a hull-energy placeholder if not present on
+                MP). If MP-unstable, a copy of this entry is used, downshifted
+                to the convex hull, to determine the competing phases.
             MP_doc_dicts (dict[str, dict]):
                 Materials Project summary dictionaries for ``self.entries``,
-                keyed by entry name (empty unless ``MP_doc_dicts=True``).
+                keyed by Materials Project ID (empty unless
+                ``MP_doc_dicts=True``).
             intrinsic_MP_doc_dicts (dict[str, dict]):
                 Materials Project summary dictionaries for
                 ``self.intrinsic_entries`` only (set when ``MP_doc_dicts=True``
@@ -1578,14 +1584,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
         self.intrinsic_elements = [s.symbol for s in self.composition.reduced_composition.elements]
 
         # parse & validate any extrinsic species first, for the single chemsys query below:
-        extrinsic = [extrinsic] if isinstance(extrinsic, str) else extrinsic or []
-        self.extrinsic_elements = [Element(el).symbol for el in extrinsic]
+        extrinsic = [extrinsic] if isinstance(extrinsic, str | Element) else extrinsic or []
+        self.extrinsic_elements = list(dict.fromkeys(Element(el).symbol for el in extrinsic))  # unique
         if ext_int_overlap := [el for el in self.extrinsic_elements if el in self.intrinsic_elements]:
             raise ValueError(
                 f"Extrinsic species {ext_int_overlap} are already present in the host composition "
                 f"({self.composition}), and so cannot be considered as extrinsic species!"
             )
-        if self.codoping and self.extrinsic_elements:  # codoping implies no single-extrinsic-phase limits
+        codoping = self.codoping and len(self.extrinsic_elements) > 1  # ignored for a single element
+        if codoping:  # codoping implies no single-extrinsic-phase limits
             self.single_extrinsic_phase_limits = False
 
         # now we use a single MP query over the full (host + extrinsic) chemical system, so that all
@@ -1776,15 +1783,20 @@ class CompetingPhases(_EntriesMixin, MSONable):
             # here for MP-missing or beyond-EaH-window unstable hosts):
             formatted_full_pd_entries.append(self.MP_bulk_computed_entry)
 
-        if self.codoping:
-            self.entries = formatted_full_pd_entries
-
+        if codoping:
+            codoping_entries = formatted_full_pd_entries
             if not self.full_phase_diagram:
-                self.entries = prune_entries_to_border_candidates(
-                    entries=self.entries,
-                    bulk_computed_entry=self.MP_bulk_computed_entry,
+                codoping_entries = prune_entries_to_border_candidates(
+                    entries=codoping_entries,
+                    bulk_computed_entry=bulk_computed_entry,  # downshifted bulk entry, if MP-unstable
                     energy_above_hull=self.energy_above_hull,
                 )  # prune using phase diagram with all extrinsic species
+
+            self.entries += [  # intrinsic entries as determined above (e.g. with ``bulk_structure``)
+                entry
+                for entry in codoping_entries
+                if not set(entry.composition.elements) <= intrinsic_el_set
+            ]
 
         else:  # not co-doping, so consider each extrinsic species separately (via subsets of the single
             # shared entry pool; multi-extrinsic (co-doping) phases are thus excluded):
@@ -1801,7 +1813,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
                     # `energy_above_hull`; prune using phase diagrams for one extrinsic species at a time:
                     ext_elt_pd_entries = prune_entries_to_border_candidates(
                         entries=ext_elt_pd_entries,
-                        bulk_computed_entry=self.MP_bulk_computed_entry,
+                        bulk_computed_entry=bulk_computed_entry,  # downshifted bulk entry, if MP-unstable
                         energy_above_hull=self.energy_above_hull,
                     )
 
@@ -1827,7 +1839,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
 
                     ext_elt_phase_diagram = PhaseDiagram([*self.intrinsic_entries, *ext_elt_entries])
                     MP_extrinsic_gga_chempots = get_chempots_from_phase_diagram(
-                        self.MP_bulk_computed_entry, ext_elt_phase_diagram
+                        bulk_computed_entry,
+                        ext_elt_phase_diagram,  # downshifted bulk, if MP-unstable
                     )
                     MP_extrinsic_bordering_phases: list[str] = []
 
@@ -1835,8 +1848,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
                         # note that the number of phases in equilibria at each vertex (limit) is equal
                         # to the number of elements in the chemical system (here being the host
                         # composition plus the extrinsic species)
-                        extrinsic_bordering_phases = {
-                            phase for phase in limit.split("-") if ext_elt in phase
+                        extrinsic_bordering_phases = {  # matching based on ``Composition``
+                            phase for phase in limit.split("-") if ext_elt in Composition(phase)
                         }
                         if len(  # only add when <=1 extrinsic bordering phase
                             extrinsic_bordering_phases
@@ -1845,9 +1858,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
 
                     self.entries += [
                         entry
-                        for entry in candidate_extrinsic_entries
-                        if entry.name in MP_extrinsic_bordering_phases
-                        or (entry.is_element and ext_elt in entry.name)
+                        for entry in ext_elt_entries
+                        if entry.name in MP_extrinsic_bordering_phases or entry.is_element
                     ]
 
         if self.expected_polymorphs:  # also prune extrinsic entries added above
@@ -2976,7 +2988,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
         """
         formula = self.composition.get_reduced_formula_and_factor(iupac_ordering=True)[0]
         properties, methods = _doped_obj_properties_methods(self)
-        joined_entry_list = "\n".join([entry.data["doped_name"] for entry in self.entries])
+        joined_entry_list = "\n".join(get_and_set_competing_phase_name(entry) for entry in self.entries)
         return (
             f"doped CompetingPhases for bulk composition {formula} with {len(self.entries)} entries "
             f"(in self.entries):\n{joined_entry_list}\n\n"
@@ -3888,7 +3900,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
 
         This class can be initialised from VASP outputs (``vasprun.xml``\s) by
         specifying the path to the directory containing the outputs (e.g.
-        ``"CompetingPhases"``) or a list of directories, or from a list of of
+        ``"CompetingPhases"``) or a list of directories, or from a list of
         |ComputedEntry|\s / |ComputedStructureEntry|\s (e.g. for use with
         high-throughput computing architectures such as ``atomate2`` or
         ``AiiDA``).
@@ -4049,8 +4061,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 processes=processes,
                 check_compatibility=check_compatibility,
             )
-        else:
-            self._from_entries(entries, check_compatibility=check_compatibility)
+        else:  # copy, to avoid modifying the input entries (e.g. names & energies above hull):
+            self._from_entries(copy.deepcopy(entries), check_compatibility=check_compatibility)
 
     def _from_entries(
         self, entries: list[ComputedEntry | ComputedStructureEntry], check_compatibility: bool = True
@@ -4069,7 +4081,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 by comparing their ``INCAR`` and ``POTCAR`` settings.
                 Default is ``True``.
         """
-        self.entries = entries
+        # drop exact duplicates (i.e. the same calculation, e.g. when combining entries from multiple
+        # analyzers, which would otherwise give non-unique names):
+        entries = [entry for i, entry in enumerate(entries) if entry not in entries[:i]]
+        self.entries = list(entries)  # copy, to avoid re-ordering the input list
         intrinsic_entries: list[ComputedEntry | ComputedStructureEntry] = []
         extrinsic_entries: list[ComputedEntry | ComputedStructureEntry] = []
         bulk_comp_entries: list[ComputedEntry | ComputedStructureEntry] = []
@@ -4167,12 +4182,15 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                         warn=False,
                     )  # warned collectively below if any mismatches
                     # ignore ISIF warnings in cases of supercell calculations (i.e. either gas calculations
-                    # or bulk supercell -- assumed to be the correct volume):
+                    # or bulk supercell -- assumed to be the correct volume), or unknown cell volumes:
                     entry.data["mismatching_INCAR_tags"] = [
                         i
                         for i in incar_mismatches
                         if i[0] != "ISIF"
-                        or all(ent.structure.volume < 800 for ent in [incar_template_entry, entry])
+                        or all(
+                            (ent.structure.volume if hasattr(ent, "structure") else np.inf) < 800
+                            for ent in [incar_template_entry, entry]
+                        )
                     ] or False
 
                 mismatching_INCAR_warnings = sorted(
@@ -4397,7 +4415,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             # updates to vasprun parsing in pymatgen v2025.4.16).
             # So for multiprocessing to be worth it, we need at least 2 vaspruns to parse, with a summed
             # uncompressed vasprun file size, excluding the largest one, of around >100 Mb
-            def _estimate_uncompressed_vasprun_size(vasprun_path: PathLike) -> float:
+            def _estimate_uncompressed_vasprun_size(vasprun_path: str) -> float:
+                if not os.path.exists(vasprun_path):  # e.g. listed without ``.gz``; handled when parsing
+                    return 0
                 return (os.path.getsize(vasprun_path) / 1e6) * (20 if vasprun_path.endswith(".gz") else 1)
 
             vasprun_sizes_MB = [
@@ -4519,11 +4539,13 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             if not filtered.empty:
                 calc_files_df = filtered
                 subfolder_suffix = f"/{resolved_subfolder}"
-            elif verbose:
+            else:
                 warnings.warn(
                     f"No vasprun.xml files found in '{resolved_subfolder}' subfolders under {path}. "
                     f"Using all {len(calc_files_df)} vasprun.xml files found."
                 )
+        elif subfolder is not None:  # ``subfolder = "."``; only outputs directly in the phase directories
+            calc_files_df = calc_files_df[calc_files_df["folder_path"].apply(lambda p: p.parent == root)]
 
         parsed_folders = set()  # top-level folders in ``path`` with parsed outputs
         for directory in sorted(calc_files_df["folder_path"].unique()):
@@ -4691,7 +4713,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 limits.
 
         Returns:
-            ``pandas`` ``DataFrame``, optionally saved to csv.
+            pd.DataFrame:
+                ``DataFrame`` of the chemical potential limits (with respect to
+                the elemental reference energies), also stored as
+                ``self.chempots_df``.
         """
         if extrinsic is None:
             extrinsic_iter: Iterable[str | Element] = self.extrinsic_elements
@@ -4745,7 +4770,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                     )  # updates self.chempots, returns the updated chempots_df
 
         if sort_by is not None:  # sort chempots_df, self.chempots and self.intrinsic_chempots:
-            chempots_df = chempots_df.sort_values(by=sort_by, ascending=False)
+            # (stable sort, for the same ordering of tied limits in the ``DataFrame``\s and dicts)
+            chempots_df = chempots_df.sort_values(by=sort_by, ascending=False, kind="stable")
 
             def _sort_chempots_dict_by(chempots_dict: dict, sort_by: str) -> dict:
                 for limit_key in ["limits_wrt_el_refs", "limits"]:
@@ -4757,7 +4783,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             _sort_chempots_dict_by(self.chempots, sort_by)
             if sort_by in self.intrinsic_elements:  # extrinsic species are absent from intrinsic_chempots
                 self.intrinsic_chempots_df = self.intrinsic_chempots_df.sort_values(
-                    by=sort_by, ascending=False
+                    by=sort_by, ascending=False, kind="stable"
                 )
                 _sort_chempots_dict_by(self.intrinsic_chempots, sort_by)
 
@@ -4780,6 +4806,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             print("Calculated chemical potential limits (in eV wrt elemental reference phases): \n")
             print(chempots_df)
 
+        self.chempots_df = chempots_df
         return chempots_df
 
     def _calculate_dilute_extrinsic_chempot_lims(
@@ -4874,7 +4901,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                     }
                     for limit in limits_wrt_el_refs
                 },
-                "elemental_refs": self.elemental_energies,
+                "elemental_refs": {  # only for the elements considered here (as in the joint approach)
+                    el: self.elemental_energies[el] for el in self.elemental_energies if el in chempots_df
+                },
                 "limits_wrt_el_refs": limits_wrt_el_refs,
             },
             4,
@@ -5016,7 +5045,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
 
         If the heatmap interpolation looks odd (e.g. striation effects),
         generally this can be easily solved by setting ``n_points`` (via
-        ``**kwargs``) to a higher value (default = 1000).
+        ``**kwargs``) to a higher value (default = 10000 for heatmap plotting).
 
         If using the default colour map (``batlow``) in publications, please
         consider citing: https://zenodo.org/records/8409685
@@ -5103,8 +5132,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             **kwargs:
                 Additional keyword arguments to pass to
                 ``ChemicalPotentialGrid.get_grid()``, such as ``n_points``
-                (default = 1000) and ``cartesian`` (default = ``True`` for
-                heatmap plotting, to ensure smooth interpolation).
+                (default = 10,000 for heatmap plotting, rather than the
+                ``get_grid()`` default of 1000) and ``cartesian`` (default =
+                ``True`` for heatmap plotting, to ensure smooth interpolation).
 
         Returns:
             plt.Figure: The ``matplotlib`` ``Figure`` object.
@@ -5143,6 +5173,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             "bulk_entry": self.bulk_entry,
             "parsed_folders": self.parsed_folders,
             "vasprun_paths": self.vasprun_paths,
+            "single_extrinsic_phase_limits": self.single_extrinsic_phase_limits,
         }
 
     @classmethod
@@ -5170,6 +5201,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         cpa = cls(
             composition=Composition.from_dict(d["composition"]),
             entries=[get_entry(entry) for entry in entries],
+            single_extrinsic_phase_limits=d.get("single_extrinsic_phase_limits", False),
         )
         cpa.unstable_host = d.get("unstable_host", cpa.unstable_host)
         cpa.bulk_entry = get_entry(d.get("bulk_entry", cpa.bulk_entry))
@@ -5280,10 +5312,9 @@ def plot_chempot_heatmap(
     dimensions to the chemical potential diagram and can be used as plot axes
     (see ``dependent_element`` / ``fixed_elements``). Note that extrinsic
     chemical potentials are unbounded at the poor (low) chemical potential
-    limit, and so by default the lower limit is set equal to 3 eV lower than
-    the lowest chemical potential bound, rounded down to the nearest integer.
-    This behavior can be controlled by setting ``xlim``, ``ylim`` and/or
-    ``cbar_range``.
+    limit, and so by default their lower axis limit is set to 3 eV below their
+    lowest chemical potential limit. This behavior can be controlled by setting
+    ``xlim``, ``ylim`` and/or ``cbar_range``.
 
     Note that due to an issue with ``matplotlib`` ``Stroke`` path effects,
     sometimes there can be odd holes in the whitespace around the chemical
@@ -5411,6 +5442,7 @@ def plot_chempot_heatmap(
     default_min_limit = np.floor(
         min(
             *element_wise_min_limit.values(),
+            *(fixed_elements or {}).values(),  # e.g. (unbounded) extrinsic chempots fixed at low values
             min(xlim) if xlim else 0,
             min(ylim) if ylim else 0,
             min(cbar_range) if cbar_range else 0,
@@ -5437,6 +5469,12 @@ def plot_chempot_heatmap(
     elif isinstance(dependent_element, str):
         dependent_element = Element(dependent_element)
     assert isinstance(dependent_element, Element)  # typing
+    if dependent_element not in host_elements:  # only host chempots are constrained (dependent)
+        raise ValueError(
+            f"`dependent_element` ({dependent_element.symbol}) must be an element of the host composition "
+            f"({composition.reduced_formula}), as extrinsic chemical potentials are not determined by "
+            f"those of the other elements!"
+        )
     ordered_variable_elements.remove(dependent_element)
 
     # check dimensionality:
@@ -5464,7 +5502,7 @@ def plot_chempot_heatmap(
         # additional constraints required to reduce to 3-D (after existing ``fixed_elements``):
         req_num_constraints = len(cpd.elements) - len(fixed_elements) - 3
         additional_fixed_elements = {
-            el.symbol: round(centroid[el.symbol], 4)
+            el.symbol: float(round(centroid[el.symbol], 4))
             for el in ordered_variable_elements[:req_num_constraints]
         }
         print(
@@ -5527,20 +5565,23 @@ def plot_chempot_heatmap(
         xmax, ymax = points_inside.max(axis=0)
         orig_xmin, orig_ymin = points_inside.min(axis=0)
 
+        def _padding(axis_range: float) -> float:  # (``padding = 0`` is a valid choice)
+            return 0.1 * abs(axis_range) if padding is None else padding
+
         if xlim is None:
-            x_padding = padding or 0.1 * abs(xmax - orig_xmin)
+            x_padding = _padding(xmax - orig_xmin)
             if np.isclose(orig_xmin, default_min_limit):  # default_min_limit -> unbounded extrinsic
                 xmin = element_wise_min_limit[independent_elts[0].symbol] - 3  # 3 eV below lowest limit
-                x_padding = padding or 0.1 * abs(xmax - xmin)  # padding based on updated xmin
+                x_padding = _padding(xmax - xmin)  # padding based on updated xmin
             else:
                 xmin = orig_xmin - x_padding
             xlim = (float(xmin), float(xmax + x_padding))
 
         if ylim is None:
-            y_padding = padding or 0.1 * abs(ymax - orig_ymin)
+            y_padding = _padding(ymax - orig_ymin)
             if np.isclose(orig_ymin, default_min_limit):  # default_min_limit -> unbounded extrinsic
                 ymin = element_wise_min_limit[independent_elts[1].symbol] - 3  # 3 eV below lowest limit
-                y_padding = padding or 0.1 * abs(ymax - ymin)  # padding based on updated ymin
+                y_padding = _padding(ymax - ymin)  # padding based on updated ymin
             else:
                 ymin = orig_ymin - y_padding
             ylim = (float(ymin), float(ymax + y_padding))
@@ -5600,7 +5641,7 @@ def _plot_competing_phase_lines(
                 if np.any(np.all(np.isclose(host_domains, chempot_coords), axis=1))  # (M, k)
             ]
         )
-        if domain_pts.size < 2:
+        if len(domain_pts) < 2:
             continue  # not a stable bordering phase
 
         try:
@@ -5612,6 +5653,8 @@ def _plot_competing_phase_lines(
                 )  # handle fixed elements by intersecting with planes
         except ValueError:
             continue  # no intersection with plane, skip to next phase
+        if len(domain_pts) < 2:
+            continue  # borders the host at just a single point in the fixed-element plane(s); no line
 
         # Fit line function, plot and get intersections:
         formula_x_vals = domain_pts[:, cpd.elements.index(independent_elts[0])]
@@ -5879,7 +5922,7 @@ def get_X_rich_poor_limit(
         tied[0]
         if len(tied) == 1
         # edge case handling; should very rarely get to this point (unless dealing w/tiny chempot ranges):
-        else extremum_fn(sorted(tied, key=lambda lim: (tuple(limits[lim][elt] for elt in el_order), lim)))
+        else extremum_fn(tied, key=lambda lim: (tuple(limits[lim][elt] for elt in el_order), lim))
     )
 
     if warn_if_multiple:
