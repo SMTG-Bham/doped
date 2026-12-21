@@ -31,7 +31,7 @@ from test_utils import (
     gpaw_data_dir,
 )
 
-from doped.chemical_potentials import CompetingPhasesAnalyzer
+from doped.chemical_potentials import CompetingPhases, CompetingPhasesAnalyzer
 from doped.core import _get_defect_supercell
 from doped.generation import DefectsGenerator
 from doped.io import get_calculation_outputs
@@ -1621,7 +1621,10 @@ def test_gpaw_fermi_dos(gpaw_competing_phases):
 
 
 def test_gpaw_fermi_dos_thermodynamics(gpaw_competing_phases):
-    """Native restart dispatch through DefectThermodynamics, serialization and FermiSolver."""
+    """
+    Native restart dispatch through DefectThermodynamics, serialization and
+    FermiSolver.
+    """
     root, names, _, _, _ = gpaw_competing_phases
     dos_path = root / names["MgO"]
     fdos, vbm, gap = get_fermi_dos(dos_path)
@@ -1659,7 +1662,10 @@ def test_gpaw_fermi_dos_thermodynamics(gpaw_competing_phases):
 
 
 def test_gpaw_fermi_dos_spin_polarized(tmp_path):
-    """A real ferromagnetic Fe mesh has two unequal DOS channels with unit spin degeneracy."""
+    """
+    A real ferromagnetic Fe mesh has two unequal DOS channels with unit spin
+    degeneracy.
+    """
     gpaw = pytest.importorskip("gpaw")
     atoms = bulk("Fe", "bcc", a=2.87)
     atoms.set_initial_magnetic_moments([2.2])
@@ -1681,7 +1687,10 @@ def test_gpaw_fermi_dos_spin_polarized(tmp_path):
 
 
 def test_gpaw_fermi_dos_smearing_reference(tmp_path):
-    """SCF Ef above the CBM must not misplace FermiDos's carrier-integration bounds."""
+    """
+    SCF Ef above the CBM must not misplace FermiDos's carrier-integration
+    bounds.
+    """
     gpaw = pytest.importorskip("gpaw")
     _band_edge_calculation(
         "GaAs",
@@ -1699,14 +1708,18 @@ def test_gpaw_fermi_dos_smearing_reference(tmp_path):
 
 
 def test_gpaw_fermi_dos_requires_dos_mesh():
-    """Existing Gamma-only restart data cannot supply a tetrahedron carrier DOS."""
+    """
+    Existing Gamma-only restart data cannot supply a tetrahedron carrier DOS.
+    """
     pytest.importorskip("gpaw")
     with pytest.raises(ValueError, match="at least two k-points"):
         get_fermi_dos(Path(gpaw_data_dir) / "MgO" / "bulk")
 
 
 def test_gpaw_fermi_dos_unsupported_spin(tmp_path):
-    """Reject real spinor and constrained-spin restarts before DOS spin counting."""
+    """
+    Reject real spinor and constrained-spin restarts before DOS spin counting.
+    """
     gpaw = pytest.importorskip("gpaw")
     atoms = molecule("OH")
     atoms.center(vacuum=2)
@@ -1730,7 +1743,10 @@ def test_gpaw_fermi_dos_unsupported_spin(tmp_path):
 
 
 def test_gpaw_fermi_dos_invalid_sampling_and_bands(tmp_path):
-    """Real restarts without a full DOS mesh or empty bands give actionable errors."""
+    """
+    Real restarts without a full DOS mesh or empty bands give actionable
+    errors.
+    """
     pytest.importorskip("gpaw")
     _band_edge_calculation("Cu", tmp_path / "irregular", kpts=[[0, 0, 0], [0.13, 0.2, 0.3]])
     with pytest.raises(ValueError, match="regular Monkhorst-Pack"):
@@ -1749,3 +1765,266 @@ def test_gpaw_fermi_dos_invalid_sampling_and_bands(tmp_path):
     )
     with pytest.raises(ValueError, match="occupied and unoccupied"):
         get_fermi_dos(tmp_path / "occupied_only")
+
+
+@pytest.fixture(scope="module")
+def gpaw_phase_inputs(gpaw_competing_phases):
+    """
+    A serialised CompetingPhases workflow built from real MgO, Mg and O2
+    calculations.
+    """
+    root, names, _, _, _ = gpaw_competing_phases
+    entries = []
+    for phase, name in names.items():
+        entry = get_competing_phase_entry(root / name)
+        entry.data["energy_above_hull"] = 0
+        if phase == "O2":
+            entry.data["molecule"] = True
+        entries.append(entry)
+    return CompetingPhases.from_dict(
+        {
+            "entries": entries,
+            "extrinsic_entries": [],
+            "intrinsic_elements": ["Mg", "O"],
+            "calculator": "gpaw",
+        }
+    )
+
+
+def test_gpaw_competing_phase_inputs(gpaw_phase_inputs, tmp_path):
+    """
+    Phase categories, mesh units, spin seeds and user overrides follow the
+    shared workflow.
+    """
+    cp = gpaw_phase_inputs
+    settings = {"xc": "PBE", "mode": {"name": "pw", "ecut": 300}}
+    original = copy.deepcopy(settings)
+    relax = cp.get_relaxation_sets(output_path=tmp_path / "relax", gpaw_settings=settings)
+    static = cp.get_singlepoint_sets(output_path=tmp_path / "static", gpaw_settings=settings)
+    assert len(relax) == 3
+    assert len(static) == 3
+    assert settings == original
+    assert not (tmp_path / "relax").exists()  # generation has no side effects
+    for phase_set in relax.values():
+        phase = phase_set.structure.composition.reduced_formula
+        pars = phase_set.gpaw_settings
+        assert phase_set.charge_state == 0
+        assert phase_set.relax_cell is False
+        assert pars["symmetry"] == {"point_group": True}
+        if phase == "Mg":
+            assert pars["occupations"] == {"name": "methfessel-paxton", "order": 1, "width": 0.2}
+        else:
+            assert pars["occupations"] == {"name": "methfessel-paxton", "order": 0, "width": 0.05}
+        if phase == "O2":
+            assert pars["kpts"]["size"] == (1, 1, 1)
+            assert pars["initial_magnetic_moments"] == pytest.approx([1, 1])
+            assert pars["spinpol"]
+        else:
+            assert not pars["spinpol"]
+            assert np.prod(pars["kpts"]["size"]) > 1
+    for phase_set in static.values():
+        name = phase_set.gpaw_settings["occupations"]["name"]
+        if phase_set.structure.composition.reduced_formula == "O2":
+            assert name == "methfessel-paxton"
+        else:
+            assert name == "tetrahedron-method"
+
+    explicit = cp.get_singlepoint_sets(
+        gpaw_settings={
+            **settings,
+            "kpts": (2, 2, 2),
+            "occupations": {"name": "fermi-dirac", "width": 0.03},
+            "spinpol": False,
+        }
+    )
+    for phase_set in explicit.values():
+        assert phase_set.gpaw_settings["occupations"] == {"name": "fermi-dirac", "width": 0.03}
+        assert not phase_set.gpaw_settings["spinpol"]
+        assert "initial_magnetic_moments" not in phase_set.gpaw_settings
+    with pytest.raises(NotImplementedError, match="SOC"):
+        cp.get_singlepoint_sets(soc=True)
+
+
+def test_gpaw_competing_phase_convergence_inputs(gpaw_phase_inputs, tmp_path):
+    """
+    Distinct mesh tests skip molecules, filter extrinsic entries and round-trip
+    calculator dispatch.
+    """
+    cp = CompetingPhases.from_dict(gpaw_phase_inputs.as_dict())
+    assert cp.calculator == "gpaw"
+    cp.extrinsic_entries = [entry for entry in cp.entries if entry.composition.reduced_formula == "Mg"]
+    sets = cp.write_kpoint_convergence_files(
+        kpoints_metals=(5, 25, 1),
+        kpoints_nonmetals=(5, 25, 1),
+        output_path=tmp_path,
+        gpaw_settings={"mode": {"name": "pw", "ecut": 250}},
+    )
+    assert sets
+    seen = set()
+    for folder, phase_set in sets.items():
+        phase = phase_set.structure.composition.reduced_formula
+        assert phase != "O2"
+        mesh = tuple(phase_set.gpaw_settings["kpts"]["size"])
+        assert (phase, mesh) not in seen
+        seen.add((phase, mesh))
+        assert phase_set.gpaw_settings["xc"] == "PBE"
+        assert (Path(folder) / "singlepoint.py").is_file()
+    only = cp.get_kpoint_convergence_sets(
+        extrinsic_only=True,
+        kpoints_metals=(5, 25, 1),
+        kpoints_nonmetals=(5, 25, 1),
+    )
+    assert only
+    assert all(s.structure.composition.reduced_formula == "Mg" for s in only.values())
+    with pytest.raises(ValueError, match="kpts"):
+        cp.get_kpoint_convergence_sets(gpaw_settings={"kpts": (2, 2, 2)})
+    with pytest.raises(ValueError, match="k-point ranges"):
+        cp.get_kpoint_convergence_sets(kpoints_metals=(10, 1, 0))
+    sparse = cp.get_singlepoint_sets(gpaw_settings={"kpts": (1, 1, 1)})
+    assert all(s.gpaw_settings["occupations"]["name"] == "methfessel-paxton" for s in sparse.values())
+
+
+def test_gpaw_competing_phase_generated_scripts(gpaw_phase_inputs, tmp_path):
+    """
+    Generate -> run real GPAW phase scripts -> parse chemical potentials.
+    """
+    settings = {"xc": "PBE", "mode": {"name": "pw", "ecut": 300}, "kpts": (2, 2, 2)}
+    sets = gpaw_phase_inputs.write_singlepoint_files(
+        gpaw_settings=settings,
+        output_path=tmp_path,
+        subfolder=".",
+    )
+    energies = {}
+    for folder, input_set in sets.items():
+        with contextlib.chdir(folder):
+            namespace = runpy.run_path("singlepoint.py")
+        phase = input_set.structure.composition.reduced_formula
+        energies[phase] = namespace["energy"]
+        assert np.isfinite(energies[phase])
+        entry = get_competing_phase_entry(folder)
+        assert entry.energy == pytest.approx(energies[phase])
+        if phase == "O2":
+            assert entry.data["summary"]["total_magnetization"] == pytest.approx(2, abs=0.01)
+        namespace["atoms"].calc = None
+    analyzer = CompetingPhasesAnalyzer("MgO", entries=tmp_path, calculator="gpaw")
+    assert len(analyzer.entries) == 3
+    assert analyzer.chempots["elemental_refs"]["Mg"] == pytest.approx(energies["Mg"] / 2, abs=1e-5)
+    assert analyzer.chempots["elemental_refs"]["O"] == pytest.approx(energies["O2"] / 2, abs=1e-5)
+
+
+def test_gpaw_cell_relaxation_script(tmp_path):
+    """
+    A real PW Si cell changes volume, stores physical atoms and resumes from
+    its trajectory.
+    """
+    pytest.importorskip("gpaw")
+    structure = AseAtomsAdaptor.get_structure(bulk("Si", "diamond", a=5.8))
+    phase_set = DefectDictSet(
+        structure,
+        relax_cell=True,
+        gpaw_settings={
+            "mode": {"name": "pw", "ecut": 300},
+            "xc": "PBE",
+            "kpts": (2, 2, 2),
+            "symmetry": {"point_group": True},
+            "spinpol": False,
+            "optimizer": "BFGS",
+            "fmax": 0.1,
+        },
+    )
+    phase_set.write_input(tmp_path)
+    with contextlib.chdir(tmp_path):
+        namespace = runpy.run_path("relax.py")
+    volume = namespace["atoms"].get_volume()
+    assert abs(volume / structure.volume - 1) > 0.01
+    assert namespace["dyn"].converged()
+    frames = read(tmp_path / "relax.traj", ":")
+    assert len(frames) > 1
+    assert all(len(frame) == len(structure) for frame in frames)  # not filter pseudo-atoms
+    assert frames[-1].get_volume() == pytest.approx(volume)
+    namespace["atoms"].calc = None
+    # A rewritten CIF with another volume must not replace the converged trajectory on resubmission:
+    changed = structure.copy()
+    changed.scale_lattice(structure.volume * 0.7)
+    from pymatgen.io.cif import CifWriter
+
+    CifWriter(changed).write_file(tmp_path / "structure.cif")
+    with contextlib.chdir(tmp_path):
+        resumed = runpy.run_path("relax.py")
+    assert resumed["atoms"].get_volume() == pytest.approx(volume, rel=1e-3)
+    resumed["atoms"].calc = None
+
+
+def test_gpaw_phase_cell_validation(gpaw_phase_inputs, tmp_path):
+    """
+    Molecular vacuum cells stay fixed; unsupported crystal cell relaxations
+    write nothing.
+    """
+    sets = gpaw_phase_inputs.get_relaxation_sets(
+        output_path=tmp_path / "PBE",
+        relax_cell=True,
+        gpaw_settings={"xc": "PBE"},
+    )
+    assert all(s.relax_cell == (s.structure.composition.reduced_formula != "O2") for s in sets.values())
+    with pytest.raises(ValueError, match="non-hybrid plane-wave"):
+        gpaw_phase_inputs.write_relaxation_files(output_path=tmp_path / "HSE", relax_cell=True)
+    assert not (tmp_path / "HSE").exists()
+    with pytest.raises(ValueError, match="relax_cell=True"):
+        DefectDictSet(next(iter(sets.values())).structure, calculation_type="singlepoint", relax_cell=True)
+
+
+def test_gpaw_phase_magnetic_order(tmp_path):
+    """
+    A real AFM Fe cell retains both opposite site moments instead of collapsing
+    to one atom.
+    """
+    gpaw = pytest.importorskip("gpaw")
+    from pymatgen.core.entries import ComputedStructureEntry
+
+    atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
+    atoms.set_initial_magnetic_moments([2.2, -2.2])
+    settings = {
+        "mode": {"name": "pw", "ecut": 250},
+        "xc": "PBE",
+        "kpts": (2, 2, 2),
+        "occupations": {"name": "fermi-dirac", "width": 0.1},
+    }
+    atoms.calc = gpaw.GPAW(**settings, spinpol=True, txt=None)
+    energy = atoms.get_potential_energy()
+    entry = ComputedStructureEntry(
+        AseAtomsAdaptor.get_structure(atoms.copy()),
+        energy,
+        data={
+            "energy_above_hull": 0,
+            "summary": {"band_gap": 0, "total_magnetization": atoms.get_magnetic_moment()},
+        },
+    )
+    cp = CompetingPhases.from_dict({"entries": [entry], "calculator": "gpaw"})
+    sets = cp.write_singlepoint_files(gpaw_settings=settings, output_path=tmp_path)
+    folder, input_set = next(iter(sets.items()))
+    assert len(input_set.structure) == 2
+    assert input_set.gpaw_settings["spinpol"]
+    assert sorted(input_set.gpaw_settings["initial_magnetic_moments"]) == pytest.approx([-2.2, 2.2])
+    with contextlib.chdir(folder):
+        namespace = runpy.run_path("singlepoint.py")
+    assert namespace["energy"] == pytest.approx(energy, abs=1e-3)
+    namespace["atoms"].calc = None
+    atoms.calc = None
+
+
+def test_gpaw_phase_requires_structure(gpaw_phase_inputs, tmp_path):
+    """
+    A real phase energy with its structure omitted must not produce a nominal
+    runnable calculation.
+    """
+    from pymatgen.core.entries import ComputedEntry
+
+    source = next(e for e in gpaw_phase_inputs.entries if e.composition.reduced_formula == "MgO")
+    entry = ComputedEntry(source.composition, source.energy, data=copy.deepcopy(source.data))
+    cp = CompetingPhases.from_dict({"entries": [entry], "calculator": "gpaw"})
+    with (
+        pytest.warns(UserWarning, match="No structure is available"),
+        pytest.raises(ValueError, match="real structure"),
+    ):
+        cp.write_singlepoint_files(output_path=tmp_path / "missing")
+    assert not (tmp_path / "missing").exists()

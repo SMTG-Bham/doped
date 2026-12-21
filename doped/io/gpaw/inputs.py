@@ -1,29 +1,24 @@
 """
-Code to generate GPAW defect calculation input files.
-
-GPAW support is experimental. Features which are not implemented, and so
-unavailable with GPAW:
-
-- The competing phase input-set functions
-  (``get_kpoint_convergence_sets()``, ``get_relaxation_sets()``,
-  ``get_singlepoint_sets()``, ``write_input_sets()`` and the corresponding
-  ``write_*_files()``), so ``CompetingPhases(..., calculator="gpaw")`` is
-  not supported.
-
-See the GPAW tracking issue.
+Generate GPAW defect and competing-phase calculation inputs.
 """
 
+import copy
 import os
 import warnings
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
 from monty.serialization import loadfn
 from pymatgen.core.structure import Structure
 from pymatgen.io.cif import CifWriter
+from pymatgen.io.vasp.inputs import Kpoints
 from pymatgen.util.typing import PathLike
 
 from doped.core import DefectEntry, _get_bulk_supercell, _get_defect_supercell
-from doped.io.inputs import DefectsSetBase, _get_bulk_folder_name
+from doped.io.inputs import DefectsSetBase, _get_bulk_folder_name, _get_competing_phase_magnetization
+
+if TYPE_CHECKING:
+    from doped.chemical_potentials import CompetingPhases
 
 _MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 default_gpaw_settings = loadfn(os.path.join(_MODULE_DIR, "GPAW_sets/GPAW_DefectSet.yaml"))
@@ -31,35 +26,6 @@ default_gpaw_settings = loadfn(os.path.join(_MODULE_DIR, "GPAW_sets/GPAW_DefectS
 Default GPAW settings for defect and bulk supercell calculations, from
 |GPAW_DefectSet.yaml|.
 """
-
-# ``doped`` accesses the competing phase functions below directly on this backend module (and
-# ``write_input_sets`` is the documented protocol name a user would reach for), so they are intercepted
-# here to fail informatively -- e.g. for ``CompetingPhases(..., calculator="gpaw")`` -- rather than with
-# an obscure ``AttributeError`` (see the module docstring, and ``doped.io.gpaw.outputs``):
-_UNIMPLEMENTED_BACKEND_ATTRS = (
-    "get_kpoint_convergence_sets",
-    "get_relaxation_sets",
-    "get_singlepoint_sets",
-    "write_input_sets",
-    "write_kpoint_convergence_files",
-    "write_relaxation_files",
-    "write_singlepoint_files",
-)
-
-
-def __getattr__(name: str) -> Any:
-    """
-    Raise an informative error for the ``doped.io`` backend protocol
-    functions/classes which are not implemented for GPAW (see the module
-    docstring).
-    """
-    if name in _UNIMPLEMENTED_BACKEND_ATTRS:
-        raise NotImplementedError(
-            f"`{__name__}.{name}` is not implemented; GPAW support in `doped` is experimental, and "
-            f"does not yet cover competing phase input generation. Defect supercell inputs are "
-            f"generated as usual, with `doped.io.gpaw.inputs.DefectsSet`. See the GPAW tracking issue."
-        )
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _gpaw_settings_to_dicts(gpaw_settings: dict[str, Any] | None) -> dict[str, Any]:
@@ -93,6 +59,7 @@ class DefectDictSet:
         charge_state: int = 0,
         gpaw_settings: dict[str, Any] | None = None,
         calculation_type: Literal["relax", "singlepoint"] = "relax",
+        relax_cell: bool = False,
     ):
         """
         Args:
@@ -123,6 +90,11 @@ class DefectDictSet:
                 (``relax.py``) continues from the last frame of ``relax.traj``
                 if present (e.g. when resubmitting a timed-out calculation),
                 otherwise starting from ``structure.cif``.
+            relax_cell (bool):
+                Relax the cell as well as atomic positions, using ASE's
+                ``FrechetCellFilter``. Default is ``False``, as required for
+                defect supercells. Currently restricted to non-hybrid
+                plane-wave calculations; converge the cutoff for stress.
         """
         # (settings which would be repeated in the generated ``GPAW()`` & optimizer calls):
         if "charge" in (gpaw_settings or {}):
@@ -135,11 +107,14 @@ class DefectDictSet:
             )
         if calculation_type not in {"relax", "singlepoint"}:
             raise ValueError("calculation_type must be 'relax' or 'singlepoint'")
+        if relax_cell and calculation_type != "relax":
+            raise ValueError("relax_cell=True requires calculation_type='relax'.")
 
         self.structure = structure
         self.charge_state = charge_state
         self.gpaw_settings = _gpaw_settings_to_dicts(gpaw_settings)
         self.calculation_type = calculation_type
+        self.relax_cell = relax_cell
 
     def write_input(
         self,
@@ -256,13 +231,32 @@ class DefectDictSet:
                 f"in gpaw_settings."
             )
 
+        if self.relax_cell and (
+            mode.get("name") != "pw"
+            or needs_pw_mode
+            or xc.get("name") in {"EXX", "PBE0", "B3LYP"}
+            or str(xc.get("name", "")).startswith("HYB_")
+            or "fraction" in xc
+        ):
+            raise ValueError(
+                "Cell relaxation is only supported for non-hybrid plane-wave GPAW calculations. "
+                "Use e.g. xc='PBE' with a stress-converged cutoff, or relax_cell=False for fixed-cell "
+                "atomic relaxation before a consistent final single-point calculation."
+            )
+
         if self.calculation_type == "relax":
             optimizer = optimizer.copy() if isinstance(optimizer, dict) else {"name": optimizer}
             name = optimizer.pop("name")
             module = "ase.optimize.precon" if name.startswith("Precon") else "ase.optimize"
             extra_imports = f"from {module} import {name}\n"
+            if self.relax_cell:
+                extra_imports += "from ase.filters import FrechetCellFilter\n"
             optimizer_kwargs = "".join(f"{key}={value!r}, " for key, value in optimizer.items())
-            dyn = f"dyn = {name}(atoms, {optimizer_kwargs}trajectory='relax.traj', append_trajectory=True)"
+            target = "FrechetCellFilter(atoms)" if self.relax_cell else "atoms"
+            dyn = (
+                f"dyn = {name}({target}, {optimizer_kwargs}"
+                "trajectory='relax.traj', append_trajectory=True)"
+            )
             # Continue from the last frame of a previous (e.g. timed-out) relaxation if present:
             read_structure = (
                 "frames = read('relax.traj', ':') if os.path.isfile('relax.traj') and "
@@ -427,3 +421,295 @@ class DefectsSet(DefectsSetBase):
                 gpaw_settings=self.gpaw_settings,
                 calculation_type="singlepoint",  # static reference (nothing to relax)
             ).write_input(os.path.join(output_path, _get_bulk_folder_name(bulk_supercell)), **kwargs)
+
+
+def _competing_phase_set(
+    entry,
+    category: str,
+    structure: Structure,
+    density: float,
+    gpaw_settings: dict | None,
+    calculation_type: Literal["relax", "singlepoint"],
+    tetrahedron: bool = False,
+    relax_cell: bool = False,
+) -> DefectDictSet:
+    """
+    Build a neutral phase input set, preserving user calculator overrides.
+    """
+    from ase.calculators.calculator import kpts2ndarray
+    from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
+    from pymatgen.io.ase import AseAtomsAdaptor
+
+    if structure.properties.get("_is_nominal_structure"):
+        raise ValueError(
+            f"No crystal structure is available for {entry.name}; supply a real structure before "
+            "generating runnable GPAW competing-phase inputs."
+        )
+    if not np.isfinite(density) or density <= 0:
+        raise ValueError("k-point reciprocal densities must be positive finite numbers.")
+
+    user_settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
+    settings = {"symmetry": {"point_group": True}, "spinpol": False, "optimizer": "BFGS"}
+    if category == "molecules":
+        kpts = {"size": (1, 1, 1), "gamma": True}
+    else:
+        # pymatgen accepts fractional densities, although its annotation currently says int:
+        mesh = Kpoints.automatic_density_by_vol(
+            structure,
+            density,  # type: ignore[arg-type]
+            force_gamma=True,
+        ).kpts[0]
+        kpts = user_settings.get("kpts", {"size": tuple(int(n) for n in mesh), "gamma": True})
+    settings["kpts"] = kpts
+    settings["occupations"] = (
+        {"name": "methfessel-paxton", "order": 1, "width": 0.2}
+        if category == "metals"
+        else {"name": "methfessel-paxton", "order": 0, "width": 0.05}
+    )
+    if tetrahedron and category != "molecules" and "occupations" not in user_settings:
+        try:
+            mesh, _ = get_monkhorst_pack_size_and_offset(
+                kpts2ndarray(kpts, atoms=AseAtomsAdaptor.get_atoms(structure))
+            )
+        except ValueError:  # irregular lists cannot use the tetrahedron method
+            mesh = np.ones(3, dtype=int)
+        if np.all(mesh >= 2):
+            settings["occupations"] = {"name": "tetrahedron-method"}
+
+    # Use the magnetic order of the magnetism-aware primitive cell supplied by CompetingPhases.
+    # If only a total moment was recorded, seed that moment uniformly; it is not constrained.
+    magmoms = structure.site_properties.get("magmom", [])
+    total = _get_competing_phase_magnetization(entry, structure)
+    if not np.any(magmoms) and total is not None and abs(total) > 0.1:
+        magmoms = [total / len(structure)] * len(structure)
+    initial = user_settings.get("initial_magnetic_moments", magmoms)
+    magnetic = (
+        any(np.any(moment) for moment in initial.values())
+        if isinstance(initial, dict)
+        else np.any(initial)
+    )
+    settings["spinpol"] = bool(magnetic)
+    if len(magmoms) and user_settings.get("spinpol", settings["spinpol"]):
+        settings["initial_magnetic_moments"] = np.asarray(magmoms).tolist()
+    settings.update(user_settings)
+    if category == "molecules":  # isolated reference: always Gamma-only, with a fixed vacuum cell
+        settings["kpts"] = kpts
+
+    return DefectDictSet(
+        structure,
+        gpaw_settings=settings,
+        calculation_type=calculation_type,
+        relax_cell=relax_cell and category != "molecules",
+    )
+
+
+def get_relaxation_sets(
+    competing_phases: "CompetingPhases",
+    kpoints_metals: float = 200.0,
+    kpoints_nonmetals: float = 64.0,
+    gpaw_settings: dict | None = None,
+    extrinsic_only: bool = False,
+    output_path: PathLike = "CompetingPhases",
+    subfolder: PathLike = "Relax",
+    relax_cell: bool = False,
+) -> dict[str, DefectDictSet]:
+    """
+    Generate neutral competing-phase relaxation inputs (HSE06 by default).
+
+    Uses ``CompetingPhases``' magnetism-aware primitive structures and phase
+    categories. K-point densities are in k-points/Å⁻³, as in the VASP backend;
+    ``gpaw_settings['kpts']`` overrides them for crystals. Molecules always
+    use Gamma-only sampling and a fixed vacuum cell.
+
+    Metals use first-order Methfessel-Paxton smearing of 0.2 eV; other phases
+    use Gaussian smearing of 0.05 eV. Initial moments follow the structure's
+    site moments, or the recorded total moment when site moments are absent.
+    User ``gpaw_settings`` override these defaults, including spin settings.
+
+    Atomic positions are relaxed at fixed cell by default (``relax_cell=False``).
+    For volume/shape relaxation set ``relax_cell=True`` and use a non-hybrid
+    plane-wave functional (e.g. ``gpaw_settings={'xc': 'PBE'}``) with a cutoff
+    converged for stress. Hybrid cell relaxation is not supported. Use energy-
+    consistent settings with the defects for final single-point calculations.
+
+    ``extrinsic_only`` selects only ``competing_phases.extrinsic_entries``.
+    Returns output-folder -> ``DefectDictSet`` mappings, without writing files.
+    """
+    return _get_phase_sets(
+        competing_phases,
+        "relax",
+        kpoints_metals,
+        kpoints_nonmetals,
+        gpaw_settings,
+        extrinsic_only,
+        output_path,
+        subfolder,
+        relax_cell=relax_cell,
+    )
+
+
+def get_singlepoint_sets(
+    competing_phases: "CompetingPhases",
+    kpoints_metals: float = 200.0,
+    kpoints_nonmetals: float = 64.0,
+    gpaw_settings: dict | None = None,
+    extrinsic_only: bool = False,
+    output_path: PathLike = "CompetingPhases",
+    subfolder: PathLike = "SinglePoint",
+    soc: bool | None = False,
+) -> dict[str, DefectDictSet]:
+    """
+    Generate final neutral GPAW phase single points (HSE06 by default).
+
+    Arguments, structures, k-point densities and magnetisation follow
+    :func:`get_relaxation_sets`. Uses tetrahedron occupations for regular
+    crystal meshes with at least two points along every direction; sparse
+    meshes and molecules use the relaxation smearing defaults. Explicit
+    ``gpaw_settings['occupations']`` take precedence. SOC input generation
+    (``soc=True``) is not yet supported; there is no automatic SOC selection.
+
+    Each set writes its supplied structure, so supply relaxed phase structures
+    before writing final inputs (there is no automatic relaxation hand-off).
+    """
+    if soc:
+        raise NotImplementedError("GPAW competing-phase SOC input generation is not yet supported.")
+    return _get_phase_sets(
+        competing_phases,
+        "singlepoint",
+        kpoints_metals,
+        kpoints_nonmetals,
+        gpaw_settings,
+        extrinsic_only,
+        output_path,
+        subfolder,
+        tetrahedron=True,
+    )
+
+
+def _get_phase_sets(
+    competing_phases,
+    calculation_type,
+    kpoints_metals,
+    kpoints_nonmetals,
+    gpaw_settings,
+    extrinsic_only,
+    output_path,
+    subfolder,
+    **kwargs,
+) -> dict[str, DefectDictSet]:
+    """
+    Shared phase iteration for relaxations and final single points.
+    """
+    sets = {}
+    extrinsic_entries = getattr(competing_phases, "extrinsic_entries", [])
+    for entry, category, structure, folder in competing_phases._iter_entries_with_categories():
+        if extrinsic_only and entry not in extrinsic_entries:
+            continue
+        density = kpoints_metals if category == "metals" else kpoints_nonmetals
+        sets[os.path.join(output_path, folder, subfolder)] = _competing_phase_set(
+            entry,
+            category,
+            structure,
+            density,
+            gpaw_settings,
+            calculation_type,
+            **kwargs,
+        )
+    return sets
+
+
+def get_kpoint_convergence_sets(
+    competing_phases: "CompetingPhases",
+    kpoints_metals: tuple[float, float, float] = (40.0, 1000.0, 5.0),
+    kpoints_nonmetals: tuple[float, float, float] = (5.0, 120.0, 5.0),
+    gpaw_settings: dict | None = None,
+    extrinsic_only: bool = False,
+    output_path: PathLike = "CompetingPhases",
+) -> dict[str, DefectDictSet]:
+    """
+    Generate PBE single points for phase k-point convergence testing.
+
+    ``kpoints_metals`` / ``kpoints_nonmetals`` are ``(min, max, step)`` tuples
+    of reciprocal densities (k-points/Å⁻³), with an exclusive upper bound.
+    Only unique Gamma-centred meshes are generated. Molecules are skipped.
+    Uses the relaxation smearing defaults; ``gpaw_settings`` can override
+    calculator settings (including XC and occupations), but must not contain
+    ``kpts``, since this function varies the k-point mesh.
+    """
+    if "kpts" in (gpaw_settings or {}):
+        raise ValueError("Do not set gpaw_settings['kpts'] when generating k-point convergence tests.")
+    settings = {"xc": "PBE", **(gpaw_settings or {})}
+    ranges = {"metals": kpoints_metals, "non-metals": kpoints_nonmetals}
+    for values in ranges.values():
+        if (
+            len(values) != 3
+            or not np.isfinite(values).all()
+            or not (0 < values[0] < values[1] and values[2] > 0)
+        ):
+            raise ValueError(
+                "k-point ranges must be finite (min, max, step), with 0 < min < max and step > 0."
+            )
+    sets = {}
+    extrinsic_entries = getattr(competing_phases, "extrinsic_entries", [])
+    for entry, category, structure, folder in competing_phases._iter_entries_with_categories():
+        if category == "molecules" or (extrinsic_only and entry not in extrinsic_entries):
+            continue
+        seen = set()
+        for density in np.arange(*ranges[category]):
+            input_set = _competing_phase_set(entry, category, structure, density, settings, "singlepoint")
+            mesh = tuple(input_set.gpaw_settings["kpts"]["size"])
+            if mesh in seen:
+                continue
+            seen.add(mesh)
+            name = "k" + ",".join(str(n) for n in mesh)
+            sets[os.path.join(output_path, folder, "kpoint_converge", name)] = input_set
+    return sets
+
+
+def write_input_sets(input_sets: dict[str, DefectDictSet], **kwargs) -> dict[str, DefectDictSet]:
+    """
+    Write phase scripts and CIFs; keyword arguments go to ``write_input``.
+    """
+    for input_set in input_sets.values():
+        input_set._generate_script("structure.cif")  # validate all sets before any files are written
+    for folder, input_set in input_sets.items():
+        if os.path.exists(folder):
+            warnings.warn(f"Output folder {folder} already exists. Overwriting files.")
+        input_set.write_input(folder, **kwargs)
+    return input_sets
+
+
+def _write_phase_files(generator, competing_phases, kwargs):
+    """
+    Separate per-file writer options from calculation-generation options.
+    """
+    write_kwargs = {
+        name: kwargs.pop(name)
+        for name in ("filename", "make_dir_if_not_present", "rattle", "stdev", "d_min")
+        if name in kwargs
+    }
+    return write_input_sets(generator(competing_phases, **kwargs), **write_kwargs)
+
+
+def write_relaxation_files(competing_phases: "CompetingPhases", **kwargs) -> dict[str, DefectDictSet]:
+    """
+    Generate and write phase relaxations; see :func:`get_relaxation_sets`.
+    """
+    return _write_phase_files(get_relaxation_sets, competing_phases, kwargs)
+
+
+def write_singlepoint_files(competing_phases: "CompetingPhases", **kwargs) -> dict[str, DefectDictSet]:
+    """
+    Generate and write phase single points; see :func:`get_singlepoint_sets`.
+    """
+    return _write_phase_files(get_singlepoint_sets, competing_phases, kwargs)
+
+
+def write_kpoint_convergence_files(
+    competing_phases: "CompetingPhases", **kwargs
+) -> dict[str, DefectDictSet]:
+    """
+    Generate and write phase mesh tests; see
+    :func:`get_kpoint_convergence_sets`.
+    """
+    return _write_phase_files(get_kpoint_convergence_sets, competing_phases, kwargs)

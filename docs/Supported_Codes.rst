@@ -61,7 +61,8 @@ Functionality
    * - Competing phase inputs
      - ✓ (`k`-point convergence tests, relaxations and single-point
        calculations)
-     - ✗
+     - ✓ (`k`-point convergence tests, fixed-cell relaxations and single
+       points; optional non-hybrid plane-wave cell relaxations)
    * - Defect & competing phase parsing
      - ✓ (``vasprun.xml(.gz)`` files)
      - ✓ (``.gpw`` restart files)
@@ -114,7 +115,8 @@ Default Settings
      - Reciprocal density of 100 Å\ :sup:`-3` for defect supercells
        (``vasp_gam`` if this is Γ-point only), and 64 / 200 Å\ :sup:`-3` for
        non-metallic / metallic competing phases
-     - Γ-point only
+     - Γ-point only for defects; reciprocal density of 64 / 200 Å\ :sup:`-3`
+       for non-metallic / metallic competing phases, and Γ-only for molecules
    * - Relaxations
      - Fixed cell (``ISIF = 2``), to forces below 0.01 eV/Å (``EDIFFG``)
      - Fixed cell, with the ``PreconLBFGS`` optimiser, to forces below

@@ -222,7 +222,70 @@ can differ). Ensure energies use consistent functionals, PAW datasets, basis
 sets and cutoffs with the bulk and defects. Pressures in GPAW competing phases
 are not checked, as GPAW's plane-wave stress includes a large Pulay error at
 the cutoffs typically used for energies (which are far less sensitive to this).
-Competing-phase input generation with GPAW is not yet implemented (TODO).
+Competing-phase inputs
+~~~~~~~~~~~~~~~~~~~~~
+
+Use ``CompetingPhases(..., calculator="gpaw")`` to query candidate phases
+and generate their GPAW inputs through the usual backend interface:
+
+.. code-block:: python
+
+   from doped.chemical_potentials import CompetingPhases
+
+   phases = CompetingPhases("MgO", calculator="gpaw")  # requires an MP API key
+   settings = {"mode": {"name": "pw", "ecut": 400}, "xc": "PBE"}
+   phases.write_kpoint_convergence_files(gpaw_settings=settings)
+   phases.write_relaxation_files(gpaw_settings=settings, relax_cell=True)
+   # Run the relaxations before preparing final geometries.
+   phases.write_singlepoint_files(gpaw_settings=settings)
+
+The corresponding ``get_*_sets()`` methods return dictionaries of output
+paths to :class:`~doped.io.gpaw.inputs.DefectDictSet` objects without writing
+files. The shared phase categorisation and magnetism-aware primitive-cell
+selection are used, preserving any site-resolved magnetic order. Initial
+moments are taken from site moments, or seeded uniformly from the recorded
+total moment when site moments are unavailable; they are not constrained.
+Explicit ``gpaw_settings`` take precedence, including spin and occupations.
+``extrinsic_only=True`` selects only the dopant-containing phase entries.
+Entries without real crystal structures cannot generate runnable GPAW inputs.
+
+K-point settings follow the common ``doped`` reciprocal-density convention
+(k-points/Å\ :sup:`-3`), with defaults of 200 for metals and 64 for other
+crystals. These are starting points which must be converged. Molecules always
+use Gamma-only sampling, retain their vacuum cell and are excluded from mesh
+convergence tests. ``gpaw_settings['kpts']`` overrides the crystal meshes for
+relaxations and final single points, but is rejected for convergence tests,
+whose ``kpoints_metals`` / ``kpoints_nonmetals`` are ``(min, max, step)``
+density ranges. Repeated meshes are written only once.
+
+Relaxations and mesh tests use Methfessel-Paxton smearing of order 1 and
+width 0.2 eV for metals, and Gaussian smearing of width 0.05 eV for other
+phases. Final single points use tetrahedron occupations on regular crystal
+meshes with at least two k-points in each direction, retaining the relaxation
+smearing defaults for sparse meshes and molecules. Explicit occupations
+override these choices.
+
+Fixed-cell atomic relaxation is the default, with HSE06 as for defects.
+``relax_cell=True`` additionally relaxes the shape and volume through ASE's
+``FrechetCellFilter``, and is currently restricted to non-hybrid plane-wave
+calculations. Converge the cutoff for stress, which is more sensitive to
+Pulay errors than the final energies. Final single-point energies must use
+settings consistent with the defect and bulk calculations. SOC phase input
+generation is not yet supported (``soc=True`` raises an informative error).
+
+Final single-point inputs are written from the supplied phase structures;
+there is no automatic transfer from relaxation folders. After writing the
+single-point inputs, replace their ``structure.cif`` files with the final
+relaxation geometries before running them. For the default folder layout:
+
+.. code-block:: python
+
+   from pathlib import Path
+   from ase.io import read, write
+
+   for folder in Path("CompetingPhases").glob("*/Relax"):
+       atoms = read(folder / "relax.traj", index=-1)
+       write(folder.parent / "SinglePoint" / "structure.cif", atoms)
 
 The complete MgO example prepares a primitive-cell MgO host calculation, Mg
 structures obtained from the |CompetingPhases| workflow and an isolated triplet
