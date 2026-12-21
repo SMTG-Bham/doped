@@ -24,10 +24,11 @@ spin-polarised hybrid calculations are incorrect in earlier versions.
 
 .. note::
 
-    GPAW support is **experimental**. See the tracking issue for the features
-    that are not yet wired up for GPAW outputs, and the :doc:`Supported_Codes`
-    page for a summary of the differences in functionality and default
-    settings to the other supported codes.
+    GPAW support is **experimental**. See the
+    `tracking issue <https://github.com/SMTG-Bham/doped/issues/156>`__ for
+    development status, and the :doc:`Supported_Codes` page for a summary of
+    functionality and default settings compared with the other supported
+    codes. The sections below describe the current restrictions.
 
 Workflow
 --------
