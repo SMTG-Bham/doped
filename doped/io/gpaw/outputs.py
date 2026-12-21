@@ -34,6 +34,15 @@ _GPAW_OUTPUT_PRIORITY = (
     "final.gpw",
 )
 
+SUBFOLDER_PRIORITY = ["gpaw_std", "gpaw_gam"]
+"""
+Priority order for staged GPAW relaxation outputs, using the full-k result
+before its Gamma-only pre-relaxation.
+
+Legacy calculations without stage subfolders retain their existing file
+selection.
+"""
+
 
 def _find_gpaw_output(
     output_path: str | os.PathLike,
@@ -42,6 +51,9 @@ def _find_gpaw_output(
     """
     Find a GPAW restart file in a calculation directory.
 
+    When ``subfolder`` is ``None``, recognised stage folders with restart
+    files are searched first, in :data:`SUBFOLDER_PRIORITY` order. Set
+    ``subfolder="."`` to restrict selection to files in the given directory.
     If multiple restart files are present, standard relaxation, single-point,
     and final-state filenames are preferred in that order.
     """
@@ -56,6 +68,15 @@ def _find_gpaw_output(
 
     if not calc_path.is_dir():
         raise FileNotFoundError(f"GPAW calculation directory not found: {calc_path}")
+
+    if subfolder is None:
+        subfolders = {path.name.lower(): path for path in calc_path.iterdir() if path.is_dir()}
+        for name in SUBFOLDER_PRIORITY:
+            stage = subfolders.get(name)
+            if stage is not None and any(
+                path.is_file() and path.name.lower().endswith(".gpw") for path in stage.iterdir()
+            ):
+                return _find_gpaw_output(stage, subfolder=".")
 
     gpw_files = [
         path for path in calc_path.iterdir() if path.is_file() and path.name.lower().endswith(".gpw")
@@ -714,7 +735,7 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
 
         eigenvalues = _get_eigenvalues(calc, raw=True)
         band_gap, cbm, vbm = _get_band_edges(eigenvalues, calc.get_k_point_weights(), efermi)
-        if band_gap is None or not np.all(np.isfinite([band_gap, cbm, vbm])):
+        if band_gap is None or cbm is None or vbm is None or not np.all(np.isfinite([band_gap, cbm, vbm])):
             raise ValueError(
                 "Cannot determine the GPAW DOS band edges. Calculate both occupied and unoccupied "
                 "bands (increase nbands) before using the restart for carrier concentrations."

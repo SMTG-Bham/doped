@@ -5,6 +5,7 @@ Generate GPAW defect and competing-phase calculation inputs.
 import copy
 import os
 import warnings
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -60,6 +61,7 @@ class DefectDictSet:
         gpaw_settings: dict[str, Any] | None = None,
         calculation_type: Literal["relax", "singlepoint"] = "relax",
         relax_cell: bool = False,
+        previous_stage: PathLike | None = None,
     ):
         """
         Args:
@@ -95,6 +97,12 @@ class DefectDictSet:
                 ``FrechetCellFilter``. Default is ``False``, as required for
                 defect supercells. Currently restricted to non-hybrid
                 plane-wave calculations; converge the cutoff for stress.
+            previous_stage (PathLike):
+                Optional preceding relaxation directory, relative to this
+                calculation folder. If no local trajectory frames exist,
+                start from its ``relaxed.gpw`` geometry. A local trajectory
+                always takes precedence. Used by :class:`DefectRelaxSet`;
+                only supported for relaxations. Default is ``None``.
         """
         # (settings which would be repeated in the generated ``GPAW()`` & optimizer calls):
         if "charge" in (gpaw_settings or {}):
@@ -109,12 +117,15 @@ class DefectDictSet:
             raise ValueError("calculation_type must be 'relax' or 'singlepoint'")
         if relax_cell and calculation_type != "relax":
             raise ValueError("relax_cell=True requires calculation_type='relax'.")
+        if previous_stage is not None and calculation_type != "relax":
+            raise ValueError("previous_stage requires calculation_type='relax'.")
 
         self.structure = structure
         self.charge_state = charge_state
         self.gpaw_settings = _gpaw_settings_to_dicts(gpaw_settings)
         self.calculation_type = calculation_type
         self.relax_cell = relax_cell
+        self.previous_stage = os.fspath(previous_stage) if previous_stage is not None else None
 
     def write_input(
         self,
@@ -262,9 +273,24 @@ class DefectDictSet:
                 "frames = read('relax.traj', ':') if os.path.isfile('relax.traj') and "
                 # runs interrupted before the first step may leave empty or header-only trajectories,
                 # depending on the ASE version:
-                "os.path.getsize('relax.traj') else []\n"
-                f"atoms = frames[-1] if frames else read('{structure_filename}')"
+                "os.path.getsize('relax.traj') else []"
             )
+            if self.previous_stage is not None:
+                previous_output = os.path.join(self.previous_stage, "relaxed.gpw")
+                message = (
+                    f"Missing preceding GPAW relaxation output {previous_output!r}. "
+                    "Run the preceding stage, or use the generated run.py driver."
+                )
+                read_structure += (
+                    "\nif frames:\n"
+                    "    atoms = frames[-1]\n"
+                    "else:\n"
+                    f"    if not os.path.isfile({previous_output!r}):\n"
+                    f"        raise FileNotFoundError({message!r})\n"
+                    f"    atoms = read({previous_output!r}).copy()"
+                )
+            else:
+                read_structure += f"\natoms = frames[-1] if frames else read('{structure_filename}')"
             calculation_block = f"""
 # Relaxation
 {dyn}
@@ -312,6 +338,108 @@ print(f"Final Energy: {{energy}} eV")
 """
 
 
+class DefectRelaxSet:
+    """
+    GPAW Γ-only pre-relaxation followed by relaxation with the requested
+    k-points, in ``gpaw_gam`` and ``gpaw_std`` subfolders.
+
+    Each stage uses :class:`DefectDictSet`, including its interrupted-run
+    trajectory handling. ``run.py`` executes the stages in order, without
+    spawning new MPI processes. The full-k stage reads the preceding
+    ``relaxed.gpw`` geometry only when it has no trajectory of its own.
+    A Γ-only target calculation is written as a single ``gpaw_std`` stage.
+    """
+
+    def __init__(
+        self,
+        structure: Structure,
+        charge_state: int = 0,
+        gpaw_settings: dict[str, Any] | None = None,
+    ):
+        """
+        Args:
+            structure (Structure):
+                Defect supercell, as for :class:`DefectDictSet`.
+            charge_state (int):
+                Charge state used for both stages. Default is zero.
+            gpaw_settings (dict):
+                Final-stage settings. The pre-relaxation uses the same
+                settings with Gamma-only k-points. The structures retain
+                their cell throughout. Default is ``None``.
+        """
+        from ase.calculators.calculator import kpts2ndarray
+        from pymatgen.io.ase import AseAtomsAdaptor
+
+        self.structure = structure
+        self.charge_state = charge_state
+        self.gpaw_settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
+        kpoints = kpts2ndarray(
+            self.gpaw_settings.get("kpts", default_gpaw_settings["kpts"]),
+            atoms=AseAtomsAdaptor.get_atoms(structure),
+        )
+        self.stages: dict[str, DefectDictSet] = {}
+        previous_stage = None
+        if not (len(kpoints) == 1 and np.allclose(kpoints, 0)):
+            gamma_settings = copy.deepcopy(self.gpaw_settings)
+            gamma_settings["kpts"] = {"size": (1, 1, 1), "gamma": True}
+            self.stages["gpaw_gam"] = DefectDictSet(structure, charge_state, gamma_settings)
+            previous_stage = os.path.join("..", "gpaw_gam")
+        self.stages["gpaw_std"] = DefectDictSet(
+            structure, charge_state, self.gpaw_settings, previous_stage=previous_stage
+        )
+
+    def write_input(
+        self,
+        output_path: PathLike,
+        filename: str | None = None,
+        make_dir_if_not_present: bool = True,
+        rattle: bool = False,
+        stdev: float | None = None,
+        d_min: float | None = None,
+    ) -> None:
+        """
+        Write stage inputs and a ``run.py`` driver (or ``filename``).
+
+        Writing options follow :meth:`DefectDictSet.write_input`. Only the
+        first-stage input geometry is rattled, when requested; later stages
+        read the preceding output. Rewriting inputs retains trajectories.
+        """
+        for stage in self.stages.values():
+            stage._generate_script("structure.cif")  # validate before creating any folders
+        root = Path(output_path)
+        if not make_dir_if_not_present and not root.is_dir():
+            raise FileNotFoundError(f"Output directory does not exist: {output_path}")
+        for index, (name, stage) in enumerate(self.stages.items()):
+            stage.write_input(
+                str(root / name),
+                rattle=rattle and index == 0,
+                stdev=stdev,
+                d_min=d_min,
+            )
+        driver = f'''"""Run GPAW relaxation stages in order, serially or within one MPI launch."""
+
+from contextlib import chdir
+from pathlib import Path
+from runpy import run_path
+
+from gpaw.mpi import world
+
+root = Path(__file__).resolve().parent
+for stage in {list(self.stages)!r}:
+    with chdir(root / stage):
+        result = run_path("relax.py")
+        try:
+            if not result["dyn"].converged():
+                raise RuntimeError(f"{{stage}} did not converge; later stages were not started.")
+        finally:
+            result["atoms"].calc = None
+            if hasattr(result["calc"], "close"):
+                result["calc"].close()
+    world.barrier()
+'''
+        (root / (filename or "run.py")).write_text(driver)
+
+
 class DefectsSet(DefectsSetBase):
     r"""
     Generate GPAW calculation input files for all defect supercells in a
@@ -331,6 +459,7 @@ class DefectsSet(DefectsSetBase):
         defect_entries,
         gpaw_settings: dict[str, Any] | None = None,
         calculation_type: Literal["relax", "singlepoint"] = "relax",
+        gamma_pre_relax: bool = False,
     ):
         r"""
         Args:
@@ -345,6 +474,11 @@ class DefectsSet(DefectsSetBase):
             calculation_type (str):
                 Type of calculation script to generate, ``"relax"`` (default)
                 or ``"singlepoint"``.
+            gamma_pre_relax (bool):
+                Use :class:`DefectRelaxSet` for Gamma-only pre-relaxation
+                followed by full-k relaxation. Requires
+                ``calculation_type="relax"``. Default is ``False`` (the
+                existing single-calculation layout).
         """
         initial_magnetic_moments = (gpaw_settings or {}).get("initial_magnetic_moments")
         if initial_magnetic_moments is not None and not isinstance(initial_magnetic_moments, dict):
@@ -352,15 +486,26 @@ class DefectsSet(DefectsSetBase):
                 "`initial_magnetic_moments` must be a {element: moment} dict with `DefectsSet`. Use "
                 "`DefectDictSet` directly if you wish to use site-resolved initial magnetic moments."
             )
+        if gamma_pre_relax and calculation_type != "relax":
+            raise ValueError("gamma_pre_relax=True requires calculation_type='relax'.")
 
         self.gpaw_settings = _gpaw_settings_to_dicts(gpaw_settings)  # JSON-serialisable, for provenance
         self.calculation_type = calculation_type
+        self.gamma_pre_relax = gamma_pre_relax
+        if gamma_pre_relax:
+            self._input_set_name = "DefectRelaxSet"
         super().__init__(defect_entries)
 
-    def _defect_input_set(self, defect_entry: DefectEntry) -> DefectDictSet:
+    def _defect_input_set(self, defect_entry: DefectEntry) -> DefectDictSet | DefectRelaxSet:
         """
         Build the :class:`DefectDictSet` for a single defect entry.
         """
+        if self.gamma_pre_relax:
+            return DefectRelaxSet(
+                _get_defect_supercell(defect_entry),
+                charge_state=defect_entry.charge_state,
+                gpaw_settings=self.gpaw_settings,
+            )
         return DefectDictSet(
             _get_defect_supercell(defect_entry),
             charge_state=defect_entry.charge_state,

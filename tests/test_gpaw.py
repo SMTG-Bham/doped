@@ -35,7 +35,7 @@ from doped.chemical_potentials import CompetingPhases, CompetingPhasesAnalyzer
 from doped.core import _get_defect_supercell
 from doped.generation import DefectsGenerator
 from doped.io import get_calculation_outputs
-from doped.io.gpaw.inputs import DefectDictSet, DefectsSet, default_gpaw_settings
+from doped.io.gpaw.inputs import DefectDictSet, DefectRelaxSet, DefectsSet, default_gpaw_settings
 from doped.io.gpaw.outputs import (
     _find_gpaw_output,
     _get_band_edges,
@@ -2028,3 +2028,182 @@ def test_gpaw_phase_requires_structure(gpaw_phase_inputs, tmp_path):
     ):
         cp.write_singlepoint_files(output_path=tmp_path / "missing")
     assert not (tmp_path / "missing").exists()
+
+
+@pytest.fixture(scope="module")
+def gpaw_staged_workflow(tmp_path_factory):
+    """
+    Run a charged Mg vacancy through real Gamma and full-k relaxations, plus
+    its full-k bulk reference, using an eight-site MgO host.
+    """
+    pytest.importorskip("gpaw")
+    root = tmp_path_factory.mktemp("gpaw_stages")
+    host = Structure.from_spacegroup("Fm-3m", np.eye(3) * 4.21, ["Mg", "O"], [[0] * 3, [0.5] * 3])
+    generator, _, _ = _run_func_and_capture_stdout_warnings(
+        DefectsGenerator, host, generate_supercell=False
+    )
+    entry = copy.deepcopy(generator["v_Mg_-2"])
+    defect = _get_defect_supercell(entry)
+    oxygen = next(i for i, site in enumerate(defect) if site.specie.symbol == "O")
+    defect.translate_sites([oxygen], [0.15, 0, 0], frac_coords=False)
+    settings = {
+        "mode": {"name": "pw", "ecut": 250},
+        "xc": "PBE",
+        "kpts": (2, 1, 1),
+        "spinpol": False,
+        "optimizer": "BFGS",
+        "fmax": 0.4,
+    }
+    inputs = DefectsSet({"v_Mg_-2": entry}, gpaw_settings=settings, gamma_pre_relax=True)
+    inputs.write_files(root, rattle=False, processes=1)
+    with contextlib.chdir(root / "v_Mg_-2"):
+        runpy.run_path("run.py")
+    with contextlib.chdir(root / "MgO_bulk"):
+        namespace = runpy.run_path("singlepoint.py")
+        namespace["atoms"].calc = None
+    return root, inputs
+
+
+def test_gpaw_staged_relaxation_handoff(gpaw_staged_workflow):
+    """
+    The final stage starts at the Gamma-relaxed geometry, with the same cell
+    and charge but different k-point sampling.
+    """
+    from ase.io.gpw import read_gpw
+
+    root, inputs = gpaw_staged_workflow
+    folder = root / "v_Mg_-2"
+    assert isinstance(inputs["v_Mg_-2"], DefectRelaxSet)
+    gamma = read_gpw(folder / "gpaw_gam/relaxed.gpw")
+    first_final_frame = read(folder / "gpaw_std/relax.traj", index=0)
+    np.testing.assert_allclose(first_final_frame.positions, gamma.positions, atol=1e-8)
+    np.testing.assert_allclose(first_final_frame.cell, gamma.cell, atol=1e-8)
+    initial = read(folder / "gpaw_gam/structure.cif")
+    assert not np.allclose(initial.positions, gamma.positions, atol=1e-3)
+    pre = get_competing_phase_entry(folder / "gpaw_gam")
+    final = get_competing_phase_entry(folder / "gpaw_std")
+    assert pre.data["gpaw_parameters"]["charge"] == -2
+    assert final.data["gpaw_parameters"]["charge"] == -2
+    assert pre.data["kpoints"] == [[1, 1, 1]]
+    assert final.data["kpoints"] == [[2, 1, 1]]
+    assert _find_gpaw_output(folder) == str(folder / "gpaw_std/relaxed.gpw")
+    assert _find_gpaw_output(folder, subfolder="gpaw_gam") == str(folder / "gpaw_gam/relaxed.gpw")
+    restored = DefectsSet.from_json(root / inputs.json_name)
+    assert restored.gamma_pre_relax
+    assert list(restored["v_Mg_-2"].stages) == ["gpaw_gam", "gpaw_std"]
+    unpickled = pickle.loads(pickle.dumps(inputs))
+    assert list(unpickled["v_Mg_-2"].stages) == ["gpaw_gam", "gpaw_std"]
+
+
+def test_gpaw_staged_parser(gpaw_staged_workflow):
+    """
+    Both direct and directory parsers use the final stage with a legacy-layout
+    bulk reference, and retain matching final calculation settings.
+    """
+    root, _ = gpaw_staged_workflow
+    direct = DefectParser.from_paths(
+        defect_path=root / "v_Mg_-2",
+        bulk_path=root / "MgO_bulk",
+        calculator="gpaw",
+        dielectric=9.9934,
+        error_tolerance=10,
+        parse_projected_eigen=False,
+    ).defect_entry
+    parser = DefectsParser(
+        output_path=root,
+        calculator="gpaw",
+        dielectric=9.9934,
+        error_tolerance=10,
+        parse_projected_eigen=False,
+        processes=1,
+        json_filename=False,
+    )
+    assert set(parser.defect_dict) == {"v_Mg_-2"}
+    parsed = parser.defect_dict["v_Mg_-2"]
+    assert parsed.charge_state == -2
+    assert parsed.sc_entry.energy == pytest.approx(direct.sc_entry.energy)
+    assert parsed.corrections == pytest.approx(direct.corrections)
+    assert parsed.calculation_metadata["mismatching_gpaw_parameters"] is False
+    assert "gpaw_std" in parsed.calculation_metadata["defect_path"]
+
+
+def test_gpaw_staged_resume(gpaw_staged_workflow, tmp_path):
+    """
+    A full-k trajectory takes precedence over the previous stage, even if its
+    restart has gone; empty/header-only local trajectories use the predecessor.
+    """
+    root, _ = gpaw_staged_workflow
+    source = root / "v_Mg_-2"
+    shutil.copytree(source, tmp_path / "defect")
+    folder = tmp_path / "defect"
+    final_atoms = read(folder / "gpaw_std/relax.traj", index=-1)
+    (folder / "gpaw_gam/relaxed.gpw").unlink()
+    # Execute the full real relaxation again, now without a predecessor restart:
+    with contextlib.chdir(folder / "gpaw_std"):
+        namespace = runpy.run_path("relax.py")
+    assert namespace["dyn"].converged()
+    np.testing.assert_allclose(namespace["atoms"].positions, final_atoms.positions, atol=1e-8)
+    namespace["atoms"].calc = None
+
+    for frames in (b"", []):
+        trajectory = folder / "gpaw_std/relax.traj"
+        if isinstance(frames, bytes):
+            trajectory.write_bytes(frames)
+        else:
+            with Trajectory(trajectory, "w"):
+                pass
+        with pytest.raises(FileNotFoundError, match="preceding GPAW relaxation"):
+            _run_script_setup(folder / "gpaw_std/relax.py")
+        shutil.copyfile(source / "gpaw_gam/relaxed.gpw", folder / "gpaw_gam/relaxed.gpw")
+        setup = _run_script_setup(folder / "gpaw_std/relax.py")
+        expected = read(source / "gpaw_gam/relaxed.gpw")
+        np.testing.assert_allclose(setup["atoms"].positions, expected.positions, atol=1e-8)
+        (folder / "gpaw_gam/relaxed.gpw").unlink()
+
+
+def test_gpaw_staged_input_layout(gpaw_staged_workflow, tmp_path):
+    """
+    Rattle only the first stage and keep the bulk static at the final mesh;
+    Gamma-only targets avoid a duplicate pre-relaxation.
+    """
+    root, inputs = gpaw_staged_workflow
+    staged = inputs["v_Mg_-2"]
+    staged.write_input(tmp_path / "rattled", rattle=True)
+    gamma = Structure.from_file(tmp_path / "rattled/gpaw_gam/structure.cif")
+    full = Structure.from_file(tmp_path / "rattled/gpaw_std/structure.cif")
+    assert gamma != full
+    np.testing.assert_allclose(full.frac_coords, staged.structure.frac_coords, atol=1e-7)
+    only_gamma = DefectRelaxSet(staged.structure, gpaw_settings={"xc": "PBE", "kpts": (1, 1, 1)})
+    assert list(only_gamma.stages) == ["gpaw_std"]
+    only_gamma.write_input(tmp_path / "gamma_only")
+    assert (tmp_path / "gamma_only/gpaw_std/relax.py").is_file()
+    assert not (tmp_path / "gamma_only/gpaw_gam").exists()
+    assert "previous" not in (tmp_path / "gamma_only/gpaw_std/relax.py").read_text()
+    with pytest.raises(ValueError, match="gamma_pre_relax"):
+        DefectsSet(inputs.defect_entries, calculation_type="singlepoint", gamma_pre_relax=True)
+    with pytest.raises(ValueError, match="previous_stage"):
+        DefectDictSet(staged.structure, calculation_type="singlepoint", previous_stage="../gpaw_gam")
+    invalid = DefectRelaxSet(staged.structure, gpaw_settings={"kpts": (2, 1, 1)})
+    invalid.stages["gpaw_std"].gpaw_settings["mode"] = {"name": "lcao"}  # HSE requires PW
+    with pytest.raises(ValueError, match="hybrid functional"):
+        invalid.write_input(tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+    assert (root / "MgO_bulk/singlepoint.py").is_file()
+    assert not (root / "MgO_bulk/run.py").exists()
+
+
+def test_gpaw_staged_failure_stops_handoff(gpaw_staged_workflow, tmp_path):
+    """
+    A real SCF convergence failure in the pre-relaxation must not start the
+    full-k calculation or create its restart output.
+    """
+    gpaw = pytest.importorskip("gpaw")
+    _, inputs = gpaw_staged_workflow
+    original = inputs["v_Mg_-2"]
+    staged = DefectRelaxSet(original.structure, charge_state=-2, gpaw_settings=original.gpaw_settings)
+    staged.stages["gpaw_gam"].gpaw_settings["maxiter"] = 1
+    staged.write_input(tmp_path)
+    with contextlib.chdir(tmp_path), pytest.raises(gpaw.KohnShamConvergenceError):
+        runpy.run_path("run.py")
+    assert not (tmp_path / "gpaw_std/relaxed.gpw").exists()
+    assert not (tmp_path / "gpaw_std/relax.traj").exists()

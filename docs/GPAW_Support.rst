@@ -119,6 +119,67 @@ the per-element form, as defect and bulk supercells differ in composition.
 To specify the basis setting (e.g. for LCAO calculations), supply the basis as a
 GPAW calculator setting, e.g. ``gpaw_settings={"mode": {"name": "lcao"}, "basis": "dzp", "xc": "PBE"}``.
 
+Gamma-only pre-relaxation
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``gamma_pre_relax=True`` on
+:class:`~doped.io.gpaw.inputs.DefectsSet` to use a Gamma-only pre-relaxation
+before relaxing with the requested k-points:
+
+.. code-block:: python
+
+   defects_set = DefectsSet(
+       defect_gen,
+       gpaw_settings=gpaw_settings,
+       gamma_pre_relax=True,
+   )
+   defects_set.write_files()
+
+Each defect folder then contains a ``run.py`` driver and ``gpaw_gam`` /
+``gpaw_std`` subfolders, each with its own ``relax.py``, trajectory and
+``relaxed.gpw`` output. The same charge and calculator settings are used
+throughout, except that the pre-relaxation has Gamma-only k-points. The bulk
+reference remains a single static calculation using the final k-points.
+Only the first-stage input is rattled when ``rattle=True``.
+
+Run ``python run.py`` in the defect folder, or launch the whole sequence
+within one MPI job, e.g. ``mpiexec -n 8 gpaw python run.py``. The driver runs
+the stages in order and propagates failures; a failed pre-relaxation does not
+start the full-k stage. It does not submit separate scheduler jobs or launch
+MPI subprocesses.
+
+The full-k stage reads the Gamma-relaxed geometry from
+``../gpaw_gam/relaxed.gpw`` only when it has no local trajectory frames.
+Otherwise its own ``relax.traj`` takes precedence, so an interrupted full-k
+relaxation resumes from its latest positions. Empty or header-only
+trajectories are treated as having no frames. If the preceding restart is
+required but missing, an informative error is raised. Re-running the driver
+re-enters both stages from their respective trajectories; existing output
+files alone do not cause stages to be skipped.
+
+The final ``gpaw_std`` output is preferred during automatic parsing, with
+``gpaw_gam`` as a fallback if no full-k output is present. Inspect the run
+logs to confirm that the final relaxation completed. Explicit paths or
+``subfolder`` choices can be used to inspect a particular stage.
+
+A Gamma-only target mesh is written as just one ``gpaw_std`` stage, avoiding
+a duplicate calculation. ``gamma_pre_relax=False`` (default) retains the
+existing single-calculation layout and trajectory behaviour. SOC input
+generation and an automatic SOC final stage are not yet implemented.
+
+For an individual defect supercell, use
+:class:`~doped.io.gpaw.inputs.DefectRelaxSet` directly:
+
+.. code-block:: python
+
+   from doped.io.gpaw import DefectRelaxSet
+
+   DefectRelaxSet(
+       structure,
+       charge_state=1,
+       gpaw_settings=gpaw_settings,
+   ).write_input("v_Mg_+1")
+
 Running the calculations
 ------------------------
 

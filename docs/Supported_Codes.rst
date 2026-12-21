@@ -57,7 +57,9 @@ Functionality
      - ``vasp_gam`` (Γ-point only), ``vasp_nkred_std`` (hybrid DFT with
        ``NKRED``) and ``vasp_std`` relaxations, and ``vasp_ncl`` single-point
        calculations with spin-orbit coupling (SOC), each in its own subfolder
-     - One relaxation per defect
+     - One relaxation per defect by default; optional ``gpaw_gam``
+       (Γ-only) → ``gpaw_std`` (requested k-points) with
+       ``gamma_pre_relax=True``
    * - Competing phase inputs
      - ✓ (`k`-point convergence tests, relaxations and single-point
        calculations)
@@ -136,4 +138,4 @@ Default Settings
      - ``<defect>/<stage>/``, and ``<formula>_bulk/<stage>/`` for the
        reference bulk supercell
      - ``<defect>/``, and ``<formula>_bulk/`` for the reference bulk
-       supercell
+       supercell; optional ``<defect>/gpaw_gam`` and ``gpaw_std`` stages
