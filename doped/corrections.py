@@ -70,7 +70,6 @@ from doped.core import (
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
 )
-from doped.generation import _custom_formatwarning
 from doped.io import get_backend
 from doped.io.outputs import CalculationOutputs
 from doped.parsing import _get_defect_frac_coords_from_structures
@@ -82,8 +81,6 @@ from doped.utils.mappings import (
 )
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
-
-warnings.formatwarning = _custom_formatwarning
 
 
 def _monty_decode_nested_dicts(d):

@@ -235,6 +235,7 @@ rst_prolog = """
 .. |ShakeNBreak| replace:: `ShakeNBreak <https://shakenbreak.readthedocs.io>`__
 .. |ShakeNBreakDocs| replace:: `ShakeNBreak documentation <https://shakenbreak.readthedocs.io>`__
 .. |DeepWiki| replace:: `DeepWiki <https://deepwiki.com/SMTG-Bham/doped>`__
+.. |known_MP_ground_states.yaml| replace:: `doped/utils/known_MP_ground_states.yaml <https://github.com/SMTG-Bham/doped/blob/develop/doped/utils/known_MP_ground_states.yaml>`__
 .. |Dielectric Constant| replace:: :ref:`Dielectric Constant <GGA_workflow_tutorial:7. Dielectric constant>`
 .. |DOS Calculations| replace:: :ref:`Tips:Density of States (DOS) Calculations`
 .. |Installation docs| replace:: :ref:`Installation docs <setup_potcars_mp_api>`

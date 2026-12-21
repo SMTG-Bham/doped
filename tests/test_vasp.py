@@ -505,6 +505,17 @@ class DefectDictSetTest(unittest.TestCase):
             assert not os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
             assert os.path.exists(os.path.join(tmp_dir, "INCAR"))
 
+            # a stale ``KPOINTS`` file in the output folder (e.g. from previous input generation without
+            # ``KSPACING``) is removed, as ``VASP`` would use it in place of ``KSPACING``:
+            DopedDictSet(
+                self.prim_cdte.copy(), user_kpoints_settings={"reciprocal_density": 64}
+            ).write_input(tmp_dir, potcar_spec=True)
+            assert os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+            dds.write_input(tmp_dir, potcar_spec=True, kpoints=False)  # ``KPOINTS`` not managed
+            assert os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+            dds.write_input(tmp_dir, potcar_spec=True)
+            assert not os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+
         # ``VASP``'s formula: N_i = max(1, ceil(|b_i|/KSPACING)); |b| = 1.664 Å⁻¹ for primitive CdTe
         assert _kspacing_kpts(self.prim_cdte, 0.3) == (6, 6, 6)
         assert _kspacing_kpts(self.prim_cdte, 5) == (1, 1, 1)  # never less than Γ-only

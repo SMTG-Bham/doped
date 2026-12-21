@@ -125,7 +125,9 @@ reference backend):
   competing phase and skip entries lacking the settings data), the ``"format"`` and
   ``"closing"`` warning lines, the prefix of any per-defect warnings
   (``"per_defect_warning_prefix"``) and optional ``"transform"``/``"body"``
-  functions, from which ``doped`` generates grouped mismatch warnings for
+  functions (and, for competing phases, an optional ``"combine_references"`` function
+  with its ``"combined_reference_note"``, for references combined from multiple
+  entries, such as per-element ``POTCAR``\s), from which ``doped`` generates grouped mismatch warnings for
   defects and competing phases (the latter with |CompetingPhasesAnalyzer| with
   ``check_compatibility=True``, the default).
 - ``check_run_compatibility(defect_outputs, bulk_outputs, warn)``: defect/bulk
