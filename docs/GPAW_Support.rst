@@ -42,6 +42,24 @@ The GPAW workflow follows the usual ``doped`` sequence:
    ``calculator="gpaw"``).
 #. Analyse the resulting |DefectEntry| objects with |DefectThermodynamics|.
 
+The executed :doc:`GPAW tutorial <GPAW_tutorial>` walks through this workflow
+for MgO, including new GPAW calculations for all competing-phase references.
+It runs without a Materials Project API key, using candidate structures from
+the supplied MgO example. Its eight-atom supercell and restricted defect
+selection keep the calculation short; larger cells, structure searching and
+numerical convergence are needed for quantitative defect predictions.
+
+.. figure:: Images/GPAW_MgO_formation_energies.png
+   :alt: GPAW MgO defect formation energies at the Mg-rich and O-rich limits.
+   :align: center
+
+   Formation energies from the executed tutorial: PBE, a 400 eV plane-wave
+   cutoff, 2×2×2 k-point sampling of eight-atom bulk/defect cells and eFNV
+   corrections, with Mg-rich and O-rich chemical potentials recomputed from
+   GPAW phase outputs.
+   These small-cell, spin-paired calculations illustrate the workflow and
+   are not converged MgO defect predictions.
+
 Input generation
 ----------------
 
@@ -120,7 +138,7 @@ To specify the basis setting (e.g. for LCAO calculations), supply the basis as a
 GPAW calculator setting, e.g. ``gpaw_settings={"mode": {"name": "lcao"}, "basis": "dzp", "xc": "PBE"}``.
 
 Gamma-only pre-relaxation
-~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Set ``gamma_pre_relax=True`` on
 :class:`~doped.io.gpaw.inputs.DefectsSet` to use a Gamma-only pre-relaxation
@@ -378,7 +396,7 @@ Bulk DOS and carrier concentrations
 -----------------------------------
 
 A bulk DOS ``.gpw`` file (or its containing directory) can be supplied directly
-to |DefectThermodynamics| and |FermiSolver| with ``calculator="gpaw"`` on the
+to |DefectThermodynamics| and :class:`~doped.thermodynamics.FermiSolver` with ``calculator="gpaw"`` on the
 thermodynamics object:
 
 .. code-block:: python
@@ -439,5 +457,7 @@ Examples and API
 
 - ``examples/MgO_with_GPAW``: three-dimensional MgO workflow, competing-phase
   references, chemical potentials and formation-energy diagrams.
+- :doc:`GPAW_tutorial`: executed MgO notebook, including competing-phase
+  calculations and the formation-energy diagram above.
 - ``examples/Graphene_with_GPAW``: anisotropic two-dimensional parsing example.
 - :doc:`doped.io`: complete GPAW API reference (``doped.io.gpaw``).
