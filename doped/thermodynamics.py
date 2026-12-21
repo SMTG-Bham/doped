@@ -974,8 +974,9 @@ class DefectThermodynamics(MSONable):
                 ``pymatgen`` ``FermiDos`` for the bulk electronic density of
                 states (DOS), for calculating Fermi level positions and
                 defect/carrier concentrations. Alternatively, can be a
-                ``pymatgen`` |Vasprun| object or path to the
-                ``vasprun.xml(.gz)`` output of a bulk DOS calculation in VASP.
+                ``pymatgen`` |Vasprun| object, or a path to bulk DOS outputs
+                parsed by ``calculator`` (``vasprun.xml(.gz)`` for VASP;
+                a collinear, regular 3D k-mesh ``.gpw`` calculation for GPAW).
                 Can also provide later in ``get_equilibrium_fermi_level()``,
                 ``get_fermi_level_and_concentrations`` etc., or set using
                 ``DefectThermodynamics.bulk_dos = ...`` (with the same input
@@ -1830,8 +1831,9 @@ class DefectThermodynamics(MSONable):
         concentrations.
 
         Should be a ``pymatgen`` ``FermiDos`` for the bulk electronic DOS, a
-        ``pymatgen`` |Vasprun| object or path to the  ``vasprun.xml(.gz)``
-        output of a bulk DOS calculation in VASP. Can also be provided later
+        ``pymatgen`` |Vasprun| object, or a path to bulk DOS outputs parsed
+        by ``self.calculator`` (``vasprun.xml(.gz)`` for VASP; a collinear,
+        regular 3D k-mesh ``.gpw`` calculation for GPAW). Can also be provided later
         when using ``get_equilibrium_fermi_level()``,
         ``get_fermi_level_and_concentrations`` etc.
 
@@ -5492,8 +5494,10 @@ class FermiSolver(MSONable):
                 ``pymatgen`` ``FermiDos`` for the bulk electronic density of
                 states (DOS), for calculating carrier concentrations.
                 Alternatively, can be a ``pymatgen`` |Vasprun| object or path
-                to the ``vasprun.xml(.gz)`` output of a bulk DOS calculation in
-                ``VASP``. If not provided, uses
+                to bulk DOS outputs parsed by
+                ``defect_thermodynamics.calculator`` (``vasprun.xml(.gz)`` for
+                VASP; a collinear, regular 3D k-mesh ``.gpw`` calculation for
+                GPAW). If not provided, uses
                 ``DefectThermodynamics.bulk_dos`` if present.
 
                 Usually this is a static calculation with the `primitive` cell

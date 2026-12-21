@@ -7,12 +7,8 @@ machinery, as for any other calculator:
 ``DefectsParser(..., calculator="gpaw")`` and
 ``DefectParser.from_paths(..., calculator="gpaw")``.
 
-Not implemented, and so unavailable with GPAW:
-
-- ``get_fermi_dos()``: bulk DOS parsing, for Fermi level / carrier
-  concentration analysis (``FermiSolver``).
-
-See the GPAW tracking issue.
+Bulk DOS parsing uses GPAW's linear-tetrahedron integration for collinear
+calculations on regular three-dimensional k-point meshes.
 """
 
 import contextlib
@@ -25,34 +21,12 @@ import numpy as np
 from pymatgen.core.entries import ComputedStructureEntry
 from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.core import Spin
+from pymatgen.electronic_structure.dos import Dos, FermiDos
 from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.util.typing import PathLike
 
 from doped.io import utils as _io_utils
 from doped.io.outputs import CalculationOutputs
-
-# ``doped`` accesses the remaining unimplemented protocol name directly (rather than probing with
-# ``getattr(backend, name, default)``), so it is intercepted here to fail informatively rather than with an
-# obscure ``AttributeError``. The optional, ``getattr``-probed protocol names (``SUBFOLDER_PRIORITY``,
-# ``PLANAR_POTENTIALS_FILE``, ``SITE_POTENTIALS_FILE``) must keep raising ``AttributeError``, so that those
-# features degrade gracefully as intended:
-_UNIMPLEMENTED_BACKEND_ATTRS = ("get_fermi_dos",)
-
-
-def __getattr__(name: str) -> Any:
-    """
-    Raise an informative error for the ``doped.io`` backend protocol
-    functions/constants which are not implemented for GPAW (see the module
-    docstring).
-    """
-    if name in _UNIMPLEMENTED_BACKEND_ATTRS:
-        raise NotImplementedError(
-            f"`{__name__}.{name}` is not implemented; GPAW support in `doped` is experimental, and "
-            f"does not yet cover bulk DOS parsing. For a bulk DOS, build a `pymatgen` `FermiDos` "
-            f"object yourself and pass it to `DefectThermodynamics` directly. See the GPAW tracking issue."
-        )
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 _GPAW_OUTPUT_PRIORITY = (
     "relaxed.gpw",
@@ -681,6 +655,111 @@ def _parse_gpaw_restart(
                 None if eigenvalue_analysis_only else _get_site_potentials_from_calc(calc, potential)
             ),
             run_metadata={"gpaw_parameters": parameters},
+        )
+
+
+def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos, float, float]:
+    """
+    Read a bulk GPAW DOS calculation for Fermi-level / carrier analysis.
+
+    Uses differences of GPAW's integrated linear-tetrahedron state counts
+    over energy bins (no Gaussian broadening), in states/eV per calculation
+    cell. This preserves narrow semicore bands which a point-sampled DOS can
+    miss, distorting ``FermiDos``'s electron-count normalisation. Energies
+    retain the GPAW eigenvalue reference, and band edges are determined from
+    occupations, as in the supercell parser. No SCF or electrostatic-potential
+    calculation is run.
+
+    Args:
+        dos_path (PathLike):
+            Bulk DOS ``.gpw`` restart file, or directory containing one.
+            The stored calculation must be collinear (spin-polarised or
+            unpolarised), with unoccupied bands and a regular k-point mesh
+            containing at least two points in each direction. Non-collinear
+            / SOC calculations and separate spin-channel Fermi levels are
+            not currently supported.
+        npoints (int):
+            Number of uniformly spaced DOS energy points. Default is 10001.
+            Converge both this grid and the underlying k-point mesh for
+            quantitative carrier concentrations.
+
+    Returns:
+        tuple[FermiDos, float, float]:
+            The ``FermiDos``, VBM eigenvalue and band gap (eV). For an
+            insulator, ``FermiDos.efermi`` is placed at mid-gap so its
+            carrier-integration bounds are independent of SCF smearing;
+            the energy grid and returned band edges are not shifted.
+    """
+    from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
+    from gpaw.tetrahedron import TetrahedronMethod, count
+
+    if not isinstance(npoints, int) or isinstance(npoints, bool) or npoints < 3:
+        raise ValueError("npoints must be an integer of at least 3.")
+
+    gpw_file = _find_gpaw_output(dos_path)
+    with _open_gpaw_restart(gpw_file, txt=None) as calc:
+        density = calc.density if calc.old else calc.dft.density
+        if not density.collinear:
+            raise NotImplementedError(
+                "GPAW bulk DOS parsing does not yet support non-collinear / SOC calculations. "
+                "Supply a separately constructed FermiDos for these calculations."
+            )
+        try:
+            efermi = calc.get_fermi_level()
+        except (AssertionError, ValueError) as exc:
+            raise NotImplementedError(
+                "GPAW bulk DOS parsing requires a single Fermi level; separate spin-channel Fermi "
+                "levels (fixmagmom=True) are not supported."
+            ) from exc
+
+        eigenvalues = _get_eigenvalues(calc, raw=True)
+        band_gap, cbm, vbm = _get_band_edges(eigenvalues, calc.get_k_point_weights(), efermi)
+        if band_gap is None or not np.all(np.isfinite([band_gap, cbm, vbm])):
+            raise ValueError(
+                "Cannot determine the GPAW DOS band edges. Calculate both occupied and unoccupied "
+                "bands (increase nbands) before using the restart for carrier concentrations."
+            )
+        bz_kpoints = calc.get_bz_k_points()
+        try:
+            mesh, _ = get_monkhorst_pack_size_and_offset(bz_kpoints)
+        except ValueError as exc:
+            raise ValueError("GPAW bulk DOS requires a regular Monkhorst-Pack k-point mesh.") from exc
+        if np.any(mesh < 2):
+            raise ValueError(
+                "GPAW bulk DOS requires at least two k-points in each direction for tetrahedron "
+                "integration. Run a separate bulk DOS calculation on a converged 3D k-point mesh; "
+                "Gamma-only supercell calculations are insufficient."
+            )
+
+        # GPAW also accepts explicit (possibly permuted) meshes. TetrahedronMethod expects the full
+        # grid in lexicographic order, so reorder its BZ -> IBZ map, not the irreducible eigenvalues.
+        order = np.lexsort(bz_kpoints.T[::-1])
+        tetrahedra = TetrahedronMethod(
+            calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map()[order]
+        )
+        band_energies = [values[..., 0] for values in eigenvalues.values()]
+        # Empty bins at both ends make trapezoidal integration of the bin-centred DOS conserve the
+        # total state count, including arbitrarily narrow semicore bands. No Fermi-level shift.
+        emin, emax = (
+            min(values.min() for values in band_energies),
+            max(values.max() for values in band_energies),
+        )
+        padding = max(0.1, (emax - emin) / (npoints - 2))
+        edges = np.linspace(emin - padding, emax + padding, npoints + 1)
+        energies = (edges[:-1] + edges[1:]) / 2
+        densities = {}
+        for spin, values in zip(eigenvalues, band_energies, strict=True):
+            integrated = np.array([count(energy, values, tetrahedra.i_ktq)[0] for energy in edges])
+            bin_counts = np.diff(integrated)
+            if not np.all(np.isfinite(bin_counts)) or np.any(bin_counts < -1e-8):
+                raise ValueError("GPAW tetrahedron DOS is non-finite or negative; check the k-point mesh.")
+            # One collinear channel represents two degenerate spins; two channels count each once.
+            densities[spin] = np.maximum(bin_counts, 0) / np.diff(edges) * (2 / len(eigenvalues))
+        dos = Dos((vbm + cbm) / 2 if band_gap > 0 else efermi, energies, densities)
+        return (
+            FermiDos(dos, structure=_structure_from_calc(calc), nelecs=calc.get_number_of_electrons()),
+            vbm,
+            band_gap,
         )
 
 

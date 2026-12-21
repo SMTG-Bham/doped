@@ -145,6 +145,11 @@ reference backend):
   :class:`~doped.thermodynamics.DefectThermodynamics`. Without this,
   ``FermiDos`` objects can still be constructed directly by the user and
   passed as ``bulk_dos``.
+  The DOS energies and returned band edges must share the calculation's
+  energy reference. Supply the calculation's valence-electron count and cell
+  structure to ``FermiDos``, and account for spin degeneracy exactly once.
+  The GPAW implementation uses native linear-tetrahedron integration to
+  avoid Gaussian tails in the band gap (see :doc:`GPAW_Support`).
 - ``get_competing_phase_entry(path) -> ComputedStructureEntry``: parsing of a
   competing phase (bulk crystal) calculation to a ``pymatgen``
   ``ComputedStructureEntry``, for chemical potential analysis with

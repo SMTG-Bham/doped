@@ -74,7 +74,7 @@ Functionality
      - ✓ (PAW projections from the ``.gpw`` files)
    * - Bulk DOS parsing (for Fermi level & concentration analysis)
      - ✓ (``vasprun.xml(.gz)`` files)
-     - ✗ (a ``pymatgen`` ``FermiDos`` object can be supplied instead)
+     - ✓ (``.gpw`` files; collinear, regular 3D k-point mesh)
    * - Spin-orbit coupling (SOC)
      - ``vasp_ncl`` inputs (by default if any element has an atomic number
        Z >= 31), and parsing

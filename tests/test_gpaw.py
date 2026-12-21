@@ -21,6 +21,7 @@ from monty.json import MontyDecoder, MontyEncoder
 from pymatgen.core.lattice import Lattice
 from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.core import Spin
+from pymatgen.electronic_structure.dos import FermiDos
 from pymatgen.io.ase import AseAtomsAdaptor
 from test_utils import (
     EXAMPLE_DIR,
@@ -38,7 +39,9 @@ from doped.io.gpaw.inputs import DefectDictSet, DefectsSet, default_gpaw_setting
 from doped.io.gpaw.outputs import (
     _find_gpaw_output,
     _get_band_edges,
+    _get_eigenvalues,
     get_competing_phase_entry,
+    get_fermi_dos,
     get_gpaw_planar_averaged_potential,
     get_gpaw_site_potentials,
     get_planar_averaged_potentials,
@@ -48,7 +51,7 @@ from doped.io.gpaw.outputs import (
 from doped.io.inputs import _get_bulk_folder_name
 from doped.io.outputs import nelect_from_eigenvalues
 from doped.parsing import DefectParser, DefectsParser, _handle_charge_correction_errors
-from doped.thermodynamics import DefectThermodynamics
+from doped.thermodynamics import DefectThermodynamics, FermiSolver
 from doped.utils.eigenvalues import _is_noncollinear
 
 
@@ -1550,3 +1553,199 @@ def test_get_band_edges_synthetic():
     # no unoccupied bands in one spin channel (e.g. too few bands for the majority spin): undetermined
     edges = _get_band_edges({Spin.up: eigs([0, 2], [1, 0]), Spin.down: eigs([0, 1], [1, 1])}, [1], 0.5)
     assert edges == (None, None, None)
+
+
+def test_gpaw_fermi_dos(gpaw_competing_phases):
+    """Real primitive MgO: energy reference, spin degeneracy, electron count and gap."""
+    from ase.io.gpw import read_gpw
+    from ase.units import kB
+    from gpaw.dos import DOSCalculator
+    from scipy.special import expit
+
+    from doped.io.gpaw.outputs import _open_gpaw_restart
+
+    root, names, _, _, _ = gpaw_competing_phases
+    folder = root / names["MgO"]
+    path = folder / "singlepoint.gpw"
+    fdos, vbm, gap = get_fermi_dos(folder)
+    file_dos, file_vbm, file_gap = get_fermi_dos(path)
+    assert isinstance(fdos, FermiDos)
+    np.testing.assert_array_equal(fdos.energies, file_dos.energies)
+    np.testing.assert_array_equal(fdos.get_densities(), file_dos.get_densities())
+    assert (vbm, gap) == (file_vbm, file_gap)
+    stored = read_gpw(path).calc
+    expected_gap, expected_cbm, expected_vbm = _get_band_edges(
+        # ASE reads raw occupations from the restart, independent of GPAW's DOS implementation:
+        _get_eigenvalues(stored),
+        stored.get_k_point_weights(),
+        stored.get_fermi_level(),
+    )
+    assert (vbm, gap) == pytest.approx((expected_vbm, expected_gap))
+    assert fdos.efermi == pytest.approx((expected_cbm + vbm) / 2)
+    assert fdos.nelecs == pytest.approx(16)  # Mg's default PAW dataset includes 2s/2p semicore
+    assert fdos.volume == pytest.approx(stored.atoms.get_volume())
+    assert set(fdos.densities) == {Spin.up}
+    spacing = fdos.energies[1] - fdos.energies[0]
+    in_gap = (fdos.energies > vbm + spacing) & (fdos.energies < vbm + gap - spacing)
+    assert np.all(fdos.get_densities()[in_gap] == 0)
+    assert fdos.get_gap() == pytest.approx(gap, abs=0.02)
+    occupied = fdos.energies < fdos.efermi
+    assert np.trapezoid(fdos.get_densities()[occupied], fdos.energies[occupied]) == pytest.approx(
+        fdos.nelecs, rel=2e-3
+    )
+    # All calculated bands, including spin degeneracy (not normalised per volume):
+    assert np.trapezoid(fdos.get_densities(), fdos.energies) == pytest.approx(
+        2 * stored.get_number_of_bands(),
+        rel=2e-3,
+    )
+    with _open_gpaw_restart(path, txt=None) as calc:
+        native = DOSCalculator.from_calculator(calc, shift_fermi_level=False)
+        point_dos = native.raw_dos(fdos.energies, width=0.0)
+    for temperature in (300, 1000):
+        electrons, holes = fdos.get_e_h_concs(fdos.efermi, temperature)
+        assert np.isfinite([electrons, holes]).all()
+        assert electrons >= 0
+        assert holes >= 0
+        # Direct integration of GPAW's point DOS is an independent check on carrier units and
+        # normalisation: its missed deep semicore bands do not contribute to thermally excited carriers.
+        kbt = kB * temperature
+        expected_e = np.trapezoid(
+            point_dos[~occupied] * expit((fdos.efermi - fdos.energies[~occupied]) / kbt),
+            fdos.energies[~occupied],
+        ) / (fdos.volume * 1e-24)
+        expected_h = np.trapezoid(
+            point_dos[occupied] * expit((fdos.energies[occupied] - fdos.efermi) / kbt),
+            fdos.energies[occupied],
+        ) / (fdos.volume * 1e-24)
+        np.testing.assert_allclose([electrons, holes], [expected_e, expected_h], rtol=0.01, atol=0)
+
+
+def test_gpaw_fermi_dos_thermodynamics(gpaw_competing_phases):
+    """Native restart dispatch through DefectThermodynamics, serialization and FermiSolver."""
+    root, names, _, _, _ = gpaw_competing_phases
+    dos_path = root / names["MgO"]
+    fdos, vbm, gap = get_fermi_dos(dos_path)
+    mgo = Path(gpaw_data_dir) / "MgO"
+    entry = DefectParser.from_paths(
+        defect_path=mgo / "v_Mg_-2",
+        bulk_path=mgo / "bulk",
+        dielectric=9.9934,
+        calculator="gpaw",
+        parse_projected_eigen=False,
+    ).defect_entry
+    thermo = DefectThermodynamics(
+        [entry],
+        calculator="gpaw",
+        bulk_dos=dos_path,
+        vbm=vbm,
+        band_gap=gap,
+        chempots={"Mg": -1.0, "O": -1.0},
+        check_compatibility=False,
+    )
+    np.testing.assert_allclose(thermo.bulk_dos.tdos, fdos.tdos)
+    restored = DefectThermodynamics.from_dict(thermo.as_dict())
+    assert restored.calculator == "gpaw"
+    restored.bulk_dos = dos_path  # dispatch after round-trip
+    reference = thermo.get_equilibrium_fermi_level(temperature=1000, return_concs=True)
+    assert np.isfinite(reference).all()
+    # Both construction routes must also reach an actual charge-neutrality solve:
+    solver = FermiSolver(restored, bulk_dos=dos_path)
+    solved = solver.defect_thermodynamics.get_equilibrium_fermi_level(temperature=1000, return_concs=True)
+    assert solved == pytest.approx(reference)
+    result = solver.scan_temperature(temperature_range=[1000])
+    assert result["Fermi Level (eV wrt VBM)"].iloc[0] == pytest.approx(reference[0])
+    assert result["Electrons (cm^-3)"].iloc[0] == pytest.approx(reference[1])
+    assert result["Holes (cm^-3)"].iloc[0] == pytest.approx(reference[2])
+
+
+def test_gpaw_fermi_dos_spin_polarized(tmp_path):
+    """A real ferromagnetic Fe mesh has two unequal DOS channels with unit spin degeneracy."""
+    gpaw = pytest.importorskip("gpaw")
+    atoms = bulk("Fe", "bcc", a=2.87)
+    atoms.set_initial_magnetic_moments([2.2])
+    calc = gpaw.GPAW(
+        mode={"name": "pw", "ecut": 250}, xc="PBE", kpts=(3, 3, 3), spinpol=True, nbands=12, txt=None
+    )
+    atoms.calc = calc
+    atoms.get_potential_energy()
+    calc.write(tmp_path / "final.gpw")
+    fdos, vbm, gap = get_fermi_dos(tmp_path)
+    assert gap == 0
+    assert vbm == pytest.approx(calc.get_fermi_level())
+    assert set(fdos.densities) == {Spin.up, Spin.down}
+    assert not np.allclose(fdos.densities[Spin.up], fdos.densities[Spin.down])
+    assert fdos.nelecs == pytest.approx(calc.get_number_of_electrons())
+    for values in fdos.densities.values():
+        assert np.trapezoid(values, fdos.energies) == pytest.approx(12, rel=2e-3)
+    atoms.calc = None
+
+
+def test_gpaw_fermi_dos_smearing_reference(tmp_path):
+    """SCF Ef above the CBM must not misplace FermiDos's carrier-integration bounds."""
+    gpaw = pytest.importorskip("gpaw")
+    _band_edge_calculation(
+        "GaAs",
+        tmp_path,
+        kpts={"size": (2, 2, 2), "gamma": True},
+        occupations={"name": "fermi-dirac", "width": 0.1},
+    )
+    fdos, vbm, gap = get_fermi_dos(tmp_path)
+    calc = gpaw.GPAW(tmp_path / "singlepoint.gpw", txt=None)
+    assert calc.get_fermi_level() > vbm + gap
+    assert fdos.efermi == pytest.approx(vbm + gap / 2)
+    assert fdos.energies[fdos.idx_vbm] == pytest.approx(vbm, abs=0.02)
+    assert fdos.energies[fdos.idx_cbm] == pytest.approx(vbm + gap, abs=0.02)
+    calc.atoms.calc = None
+
+
+def test_gpaw_fermi_dos_requires_dos_mesh():
+    """Existing Gamma-only restart data cannot supply a tetrahedron carrier DOS."""
+    pytest.importorskip("gpaw")
+    with pytest.raises(ValueError, match="at least two k-points"):
+        get_fermi_dos(Path(gpaw_data_dir) / "MgO" / "bulk")
+
+
+def test_gpaw_fermi_dos_unsupported_spin(tmp_path):
+    """Reject real spinor and constrained-spin restarts before DOS spin counting."""
+    gpaw = pytest.importorskip("gpaw")
+    atoms = molecule("OH")
+    atoms.center(vacuum=2)
+    atoms.pbc = True
+    for name, settings, message in [
+        ("spinor", {"magmoms": [[0, 0, 1], [0, 0, 0]], "symmetry": "off"}, "non-collinear"),
+        (
+            "fixed",
+            {"spinpol": True, "occupations": {"name": "fermi-dirac", "width": 0.1, "fixmagmom": True}},
+            "single Fermi level",
+        ),
+    ]:
+        atoms.set_initial_magnetic_moments([1.0, 0.0])
+        atoms.calc = gpaw.GPAW(mode={"name": "pw", "ecut": 250}, xc="LDA", txt=None, **settings)
+        atoms.get_potential_energy()
+        path = tmp_path / f"{name}.gpw"
+        atoms.calc.write(path)
+        with pytest.raises(NotImplementedError, match=message):
+            get_fermi_dos(path)
+        atoms.calc = None
+
+
+def test_gpaw_fermi_dos_invalid_sampling_and_bands(tmp_path):
+    """Real restarts without a full DOS mesh or empty bands give actionable errors."""
+    pytest.importorskip("gpaw")
+    _band_edge_calculation("Cu", tmp_path / "irregular", kpts=[[0, 0, 0], [0.13, 0.2, 0.3]])
+    with pytest.raises(ValueError, match="regular Monkhorst-Pack"):
+        get_fermi_dos(tmp_path / "irregular")
+    structure = AseAtomsAdaptor.get_structure(bulk("MgO", "rocksalt", a=4.21))
+    _run_phase_calculation(
+        structure,
+        tmp_path / "occupied_only",
+        {
+            "mode": {"name": "pw", "ecut": 250},
+            "xc": "PBE",
+            "spinpol": False,
+            "kpts": (2, 2, 2),
+            "nbands": 0,
+        },
+    )
+    with pytest.raises(ValueError, match="occupied and unoccupied"):
+        get_fermi_dos(tmp_path / "occupied_only")

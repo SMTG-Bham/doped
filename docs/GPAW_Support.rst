@@ -228,6 +228,58 @@ The complete MgO example prepares a primitive-cell MgO host calculation, Mg
 structures obtained from the |CompetingPhases| workflow and an isolated triplet
 O2 reference, then generates Mg-rich and O-rich formation-energy diagrams.
 
+Bulk DOS and carrier concentrations
+-----------------------------------
+
+A bulk DOS ``.gpw`` file (or its containing directory) can be supplied directly
+to |DefectThermodynamics| and |FermiSolver| with ``calculator="gpaw"`` on the
+thermodynamics object:
+
+.. code-block:: python
+
+   from doped.thermodynamics import DefectThermodynamics, FermiSolver
+
+   thermo = DefectThermodynamics(
+       defect_dict,
+       chempots=phase_analyzer.chempots,
+       calculator="gpaw",
+       bulk_dos="MgO_DOS/singlepoint.gpw",
+   )
+   solver = FermiSolver(thermo)
+   equilibrium = solver.scan_temperature(temperature_range=[300, 600, 1000])
+
+Run a separate static bulk DOS calculation, usually in the primitive cell,
+with a converged regular three-dimensional k-point mesh and sufficient empty
+bands. Use consistent functionals, PAW datasets and basis settings with the
+defect calculations. A Gamma-only bulk supercell restart is insufficient:
+the DOS reader requires at least two k-points along each reciprocal direction.
+This minimum is a technical requirement, not a convergence recommendation.
+
+:func:`~doped.io.gpaw.outputs.get_fermi_dos` uses energy-bin differences of
+GPAW's integrated linear-tetrahedron state counts. This preserves narrow
+semicore bands which point sampling can miss, without Gaussian broadening.
+Band edges are resolved to the energy-bin width.
+It retains the absolute GPAW energy reference and obtains the VBM and gap
+from the stored occupations, as for supercell parsing. For insulators the
+``FermiDos.efermi`` is set to mid-gap, independently of the stored SCF Fermi
+level, so smearing does not change the carrier-integration bounds. The reader
+does not run an SCF calculation or evaluate electrostatic potentials.
+
+Collinear spin-polarised and unpolarised calculations are supported. DOS
+parsing for non-collinear/SOC calculations, separate spin-channel Fermi levels
+(``fixmagmom=True``), irregular k-point lists and reduced-dimensional meshes
+is not currently supported; an independently constructed ``FermiDos`` may be
+supplied instead. These restrictions concern the DOS reader, not defect
+output parsing. The returned DOS is in states/eV per calculation cell;
+``FermiDos`` uses the GPAW valence-electron count and cell volume to calculate
+carrier concentrations in cm\ :sup:`-3`.
+
+The default DOS energy grid contains 10001 points. For an energy-grid
+convergence check, call ``get_fermi_dos(path, npoints=20001)`` and pass its
+first return value to ``DefectThermodynamics``. Converge the k-point mesh and
+number of empty bands separately, over the intended temperature/Fermi-level
+range.
+
 Anisotropic and two-dimensional systems
 ---------------------------------------
 
