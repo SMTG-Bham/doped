@@ -97,13 +97,6 @@ Equilibrium bond lengths (in Å) of the diatomic gaseous elements, used when
 generating molecule-in-a-box structures.
 """
 
-# TODO: Update chemical potentials tutorial notebook for new code/function names. Show example of
-#  combining entries from a previously parsed CPA with a new one (i.e. similar functionality to previous
-#  ``combine_extrinsic`` function, but more appropriate), and example adjusting entry energy as noted below
-#  and maybe note the possibility of using ``single_extrinsic_phase_limits`` for generation but not parsing
-#  as a reasonable approach to boosting efficiency without major accuracy loss.
-# Check tutorial links working!
-# Show example of generating `NKRED` folders for competing phases, and mention in docstrings.
 # TODO: Use Codex and Claude to review the full new module
 
 MPRESTER_PROPERTY_DATA = (
@@ -2251,8 +2244,18 @@ class CompetingPhases(_EntriesMixin, MSONable):
         defect calculations for a final single-point energy calculation), to
         avoid spurious Pulay stress effects.
 
-        See the |Competing Phases Tips| tips section for tips on boosting the
-        efficiency of competing phases calculations.
+        For hybrid DFT relaxations, one can typically use down-sampling in the
+        Fock exchange `q`-point grid (i.e. ``NKRED`` in ``VASP``) for phases
+        requiring high `k`-point densities (e.g. metals), to reduce
+        computational costs without significant loss of accuracy.
+        ``NKRED(X,Y,Z)`` is not set automatically, and must divide the number
+        of `k`-points in each direction. It can be set for each phase by
+        updating the ``user_incar_settings`` of the ``DopedDictSet``\s from
+        :meth:`get_relaxation_sets` -- see the example in the
+        :ref:`chemical_potentials_tutorial:Generating input files` section of
+        the competing phases tutorial. See the |Competing Phases Tips| tips
+        section for further tips on boosting the efficiency of competing phases
+        calculations.
 
         Args:
             kpoints_metals (float):
@@ -2395,8 +2398,18 @@ class CompetingPhases(_EntriesMixin, MSONable):
         defect calculations for a final single-point energy calculation), to
         avoid spurious Pulay stress effects.
 
-        See the |Competing Phases Tips| tips section for tips on boosting the
-        efficiency of competing phases calculations.
+        For hybrid DFT relaxations, one can typically use down-sampling in the
+        Fock exchange `q`-point grid (i.e. ``NKRED`` in ``VASP``) for phases
+        requiring high `k`-point densities (e.g. metals), to reduce
+        computational costs without significant loss of accuracy.
+        ``NKRED(X,Y,Z)`` is not set automatically, and must divide the number
+        of `k`-points in each direction. It can be set for each phase by
+        updating the ``user_incar_settings`` of the ``DopedDictSet``\s from
+        :meth:`get_relaxation_sets` -- see the example in the
+        :ref:`chemical_potentials_tutorial:Generating input files` section of
+        the competing phases tutorial. See the |Competing Phases Tips| tips
+        section for further tips on boosting the efficiency of competing phases
+        calculations.
 
         Args:
             kpoints_metals (float):
@@ -3903,8 +3916,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 |ComputedStructureEntry|\s.
             subfolder (PathLike):
                 Restrict parsing to ``vasprun.xml(.gz)`` files inside
-                directories with this name (e.g. ``"vasp_std"``; default) --
-                i.e. with a file-structure like:
+                directories with this name (e.g. ``"Relax"``) -- i.e. with a
+                file-structure like:
                 ``{Formula}_{spg}_EaH_{EaH}/{subfolder}/vasprun.xml(.gz)``)
                 If ``None`` (default), then auto-detects the subfolder: the
                 highest-priority name (case-insensitive) among

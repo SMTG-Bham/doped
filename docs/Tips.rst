@@ -342,7 +342,10 @@ particularly for metals, which are often the most expensive competing phases -- 
   spin-orbit coupling (SOC), but can often use reduced Fock exchange `k`-point densities without 
   significant loss of accuracy. Of course, if using results from calculations with reduced Fock exchange
   `k`-point densities, it's important to check the accuracy of this approximation for your system (e.g. by
-  running some quick accuracy/convergence tests).
+  running some quick accuracy/convergence tests). For competing phases, ``NKRED(X,Y,Z)`` can be set for
+  each phase (according to its `k`-point mesh) by adjusting the input sets from
+  :meth:`~doped.chemical_potentials.CompetingPhases.get_relaxation_sets`, as shown in the
+  :ref:`competing phases tutorial <chemical_potentials_tutorial:Generating input files>`.
 
   - Note however that ``NKRED`` (or alternatively ``ODDONLY``/``EVENONLY``) must divide the number of 
     `k`-points in each direction, so they can sometimes be awkward to use with symmetry-on ``vasp_std`` 
