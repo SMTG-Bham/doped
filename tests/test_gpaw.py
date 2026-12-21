@@ -8,7 +8,10 @@ import os
 import pickle
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -736,6 +739,185 @@ class GPAWMgOEndToEndTest(unittest.TestCase):
         fig, warnings = self._correction_plot("Mg_i_Td_+2", fnv=True)
         _check_warnings(warnings, [("(FNV) charge correction for defect Mg_i_Td_+2 is",)])
         return fig
+
+
+@pytest.fixture(scope="module")
+def gpaw_supercell_correction_entries():
+    """
+    Parse the stored 96-atom MgO bulk/defect calculations, without applying
+    corrections, so each plot test loads its potentials from the real GPAW
+    restart files.
+
+    The vacancy has no in-gap states; the off-centred antisite has an occupied
+    localised state (see the eigenvalue analysis tests).
+    """
+    pytest.importorskip("gpaw")
+    entries = {}
+    for folder, name in [("MgO", "v_Mg_-2"), ("MgO_450", "Mg_O_+2")]:
+        root = Path(gpaw_data_dir) / folder
+        entries[name] = DefectParser.from_paths(
+            root / name,
+            root / "bulk",
+            dielectric=9.9934,
+            calculator="gpaw",
+            skip_corrections=True,
+            parse_projected_eigen=False,
+        ).defect_entry
+        assert len(entries[name].bulk_supercell) == 96
+        assert not entries[name].corrections
+    return entries
+
+
+def _gpaw_supercell_correction_plot(entry, fnv, expected_energy, expected_error):
+    """
+    Check correction energies, sampling-error warnings and the plotted
+    potentials before returning a figure for image comparison.
+
+    Use independent entries so FNV and eFNV are never counted together.
+    """
+    entry = copy.deepcopy(entry)
+    method, key, potential_type = (
+        (entry.get_freysoldt_correction, "freysoldt", "planar_averaged")
+        if fnv
+        else (entry.get_kumagai_correction, "kumagai", "site")
+    )
+    kwargs = {
+        f"{label}_{potential_type}_potentials": entry.calculation_metadata[f"{label}_path"]
+        for label in ("defect", "bulk")
+    }
+    (correction, fig), _, warnings = _run_func_and_capture_stdout_warnings(method, plot=True, **kwargs)
+    correction_key = f"{key}_charge_correction"
+    assert entry.corrections == {correction_key: pytest.approx(expected_energy, abs=1e-6)}
+    assert correction.correction_energy == pytest.approx(expected_energy, abs=1e-6)
+    error = entry.corrections_metadata[f"{correction_key}_error"]
+    if expected_error is None:
+        assert 0 <= error < 0.025
+    else:
+        assert error == pytest.approx(expected_error, abs=1e-3)
+    _check_warnings(
+        warnings,
+        [(f"({'FNV' if fnv else 'eFNV'}) charge correction for defect {entry.name} is",)]
+        if expected_error is not None and expected_error > 0.025
+        else [],
+    )
+
+    if fnv:
+        assert len(fig.axes) == 3
+        for axis, ax in enumerate(fig.axes):
+            data = correction.metadata["plot_data"][axis]["pot_plot_data"]
+            for line, field in zip(ax.lines[:3], ("Vr", "dft_diff", "short_range"), strict=True):
+                np.testing.assert_allclose(line.get_xdata(), data["x"])
+                np.testing.assert_allclose(line.get_ydata(), data[field])
+            np.testing.assert_allclose(data["short_range"], data["dft_diff"] - data["Vr"], atol=1e-10)
+            np.testing.assert_allclose(ax.lines[3].get_ydata(), data["shift"])
+    else:
+        assert len(fig.axes) == 1
+        ax = fig.axes[0]
+        efnv = correction.metadata["pydefect_ExtendedFnvCorrection"]
+        # The scatter must contain every Mg/O site, including the far-field sites
+        # used for the PC model and potential-alignment residuals.
+        sites = sorted(efnv.sites, key=lambda site: site.specie)
+        for collection in ax.collections[:4]:
+            label = collection.get_label()
+            selected = (
+                [s for s in sites if s.specie == label]
+                if label in ("Mg", "O")
+                else [s for s in sites if s.distance > efnv.defect_region_radius]
+            )
+            field = {"point charge": "pc_potential", "potential difference": "diff_pot"}.get(
+                label, "potential"
+            )
+            np.testing.assert_allclose(
+                collection.get_offsets(), [(s.distance, getattr(s, field)) for s in selected]
+            )
+        np.testing.assert_allclose(ax.lines[0].get_xdata(), efnv.defect_region_radius)
+        np.testing.assert_allclose(ax.lines[1].get_ydata(), efnv.average_potential_diff)
+        assert len(efnv.sites) == 95  # the vacancy or antisite site is excluded from site matching
+    return fig
+
+
+@custom_mpl_image_compare("GPAW_MgO_96_v_Mg_-2_eFNV_plot.png")
+def test_gpaw_supercell_efnv_plot_vacancy(gpaw_supercell_correction_entries):
+    """
+    Plot site potentials and check the sampling error for the Mg vacancy.
+    """
+    return _gpaw_supercell_correction_plot(
+        gpaw_supercell_correction_entries["v_Mg_-2"], False, 1.13310384, 0.051
+    )
+
+
+@custom_mpl_image_compare("GPAW_MgO_96_v_Mg_-2_FNV_plot.png")
+def test_gpaw_supercell_fnv_plot_vacancy(gpaw_supercell_correction_entries):
+    """
+    Plot all three planar-averaged potentials for the Mg vacancy.
+    """
+    return _gpaw_supercell_correction_plot(
+        gpaw_supercell_correction_entries["v_Mg_-2"], True, 1.20494505, 0.042
+    )
+
+
+@custom_mpl_image_compare("GPAW_MgO_96_Mg_O_+2_eFNV_plot.png")
+def test_gpaw_supercell_efnv_plot_antisite(gpaw_supercell_correction_entries):
+    """
+    Plot site potentials for the off-centred, localised Mg antisite.
+    """
+    return _gpaw_supercell_correction_plot(
+        gpaw_supercell_correction_entries["Mg_O_+2"], False, 0.97465165, None
+    )
+
+
+@custom_mpl_image_compare("GPAW_MgO_96_Mg_O_+2_FNV_plot.png")
+def test_gpaw_supercell_fnv_plot_antisite(gpaw_supercell_correction_entries):
+    """
+    Retain the poorly converged FNV sampling and its error warning.
+    """
+    return _gpaw_supercell_correction_plot(
+        gpaw_supercell_correction_entries["Mg_O_+2"], True, 0.73633018, 0.429
+    )
+
+
+@pytest.mark.parametrize("folder", ["MgO", "MgO_450"], ids=["legacy", "new"])
+def test_gpaw_restart_interpreter_shutdown(folder):
+    """
+    Retain parsed outputs until a child interpreter exits, for both legacy and
+    new GPAW restarts. Unraisable destructor exceptions only reach stderr, so a
+    successful process exit alone does not rule out shutdown errors.
+
+    Also exercise the restart context manager's exceptional exit, retaining the
+    detached atoms and calculator until interpreter shutdown.
+    """
+    pytest.importorskip("gpaw")
+    script = textwrap.dedent(
+        """
+        import sys
+        from doped.io import get_calculation_outputs
+        from doped.io.gpaw.outputs import _open_gpaw_restart
+
+        path = sys.argv[1]
+        outputs = get_calculation_outputs(path, calculator="gpaw", parse_projected_eigen=True)
+        assert outputs.projected_eigenvalues is not None
+        assert outputs.site_potentials is not None
+        assert outputs.planar_averaged_potentials is not None
+        try:
+            with _open_gpaw_restart(path, txt=None) as calc:
+                atoms = calc.atoms
+                raise RuntimeError("exercise exceptional cleanup")
+        except RuntimeError as exc:
+            assert str(exc) == "exercise exceptional cleanup"
+        assert atoms.calc is None
+        print("parsed and closed")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(Path(gpaw_data_dir) / folder / "bulk/relaxed.gpw")],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "parsed and closed" in result.stdout
+    assert not result.stderr, result.stderr
 
 
 def _run_phase_calculation(structure, folder, settings):

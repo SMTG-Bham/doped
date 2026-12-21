@@ -229,22 +229,44 @@ calculation directory and stores the parsed entries in ``defect_dict``:
    defect_dict = parser.defect_dict
 
 When a dielectric constant is supplied, the Kumagai (eFNV) finite-size charge
-correction is applied by default. The Freysoldt (FNV) correction is also
-supported. To compare it for a particular entry, first remove the existing eFNV
-correction to avoid counting both corrections, then pass the bulk and defect
+correction is applied by default. Plot the site potentials to inspect the
+far-field sampling region and the residual after subtracting the point-charge
+model:
+
+.. code-block:: python
+
+   entry = defect_dict["v_Mg_-2"]
+   correction, fig = entry.get_kumagai_correction(plot=True)
+
+The Freysoldt (FNV) correction is also supported. To compare it for a particular
+entry, remove the existing eFNV correction from a copy to avoid counting both
+corrections, then pass the bulk and defect
 calculation directories, from which the planar-averaged potentials are loaded
 (they are not kept in ``calculation_metadata`` when the eFNV correction has
 been applied):
 
 .. code-block:: python
 
-   entry = defect_dict["v_Mg_+1"]
+   import copy
+
+   entry = copy.deepcopy(defect_dict["v_Mg_-2"])
    entry.corrections.pop("kumagai_charge_correction", None)
    entry.corrections_metadata.pop("kumagai_charge_correction", None)
-   entry.get_freysoldt_correction(
-       defect_planar_averaged_potentials="v_Mg_+1",  # the calculation directories
+   correction, fig = entry.get_freysoldt_correction(
+       defect_planar_averaged_potentials="v_Mg_-2",  # the calculation directories
        bulk_planar_averaged_potentials="MgO_bulk",
+       plot=True,
    )
+
+The GPAW tests include FNV and eFNV plot comparisons for the Mg vacancy and
+off-centred Mg-on-O antisite, using stored calculations with 96-atom bulk
+supercells, as well as the small-cell end-to-end examples. They check the
+correction energies, plotted potentials and sampling-error warnings. For the
+off-centred antisite, the planar-averaged FNV residual is much less uniform
+than the eFNV site-potential residual; agreement between the two methods is
+not guaranteed. The estimated error is a lower bound from the sampled
+potentials, so these plots do not replace convergence checks with respect to
+supercell size, k-points and other calculation settings.
 
 Eigenvalue and orbital analysis
 -------------------------------
