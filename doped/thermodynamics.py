@@ -7431,14 +7431,13 @@ class FermiSolver(MSONable):
                 ``DefectThermodynamics.el_refs = ...`` if you want to update
                 the elemental reference energies for any reason.
             n_points (int):
-                `Minimum` number of grid points to generate. The output grid
-                will contain at least this many points (regularly spaced in
-                barycentric or Cartesian space depending ``cartesian``), in
-                addition to the chemical potential limit vertices themselves,
-                then with any duplicate / overlapping points dropped. Note that
-                large values (>= 1e5) with multinary systems can explode,
-                crashing system memory.
-                Default is 100.
+                Target number of grid points to generate (regularly spaced in
+                barycentric or Cartesian space depending on ``cartesian``), in
+                addition to the chemical potential limit vertices themselves.
+                This sets the grid density, and so is only an estimate of the
+                output grid size (with any duplicate / overlapping points
+                dropped). Note that large values (>= 1e5) with multinary
+                systems can explode, crashing system memory. Default is 100.
             annealing_temperature (float | None):
                 Temperature in Kelvin at which to calculate the high
                 temperature (fixed) total defect concentrations, which should
@@ -7826,9 +7825,9 @@ class FermiSolver(MSONable):
                 and audit improvements within this (relative) value do not
                 trigger re-seeding. Defaults to ``0.01`` (i.e. 1%).
             n_points (int):
-                `Minimum` number of grid points to generate for each zoom
-                iteration of each search branch (the first-pass grid density
-                is instead controlled by ``initial_grid_resolution``); see
+                Target number of grid points to generate for each zoom
+                iteration of each search branch (the first-pass grid density is
+                instead controlled by ``initial_grid_resolution``); see
                 ``scan_chemical_potential_grid`` docstring. Large values are
                 typically not required as each branch iterates to convergence.
                 Defaults to 30.

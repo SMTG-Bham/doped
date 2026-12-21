@@ -3083,9 +3083,8 @@ def get_doped_chempots_from_entries(
 
     Limits are named by the phases in equilibrium at that limit (e.g.
     ``"Zr3O-ZrO2"``). If extrinsic phases (with elements not in
-    ``composition``) are present, the intrinsic phases are listed first, as in
-    the corresponding intrinsic limit name, followed by the extrinsic phases
-    (e.g. ``"Zr3O-ZrO2-La2Zr2O7"``).
+    ``composition``) are present, the intrinsic phases are listed first,
+    followed by the extrinsic phases (e.g. ``"Zr3O-ZrO2-La2Zr2O7"``).
 
     Args:
         entries (list[|ComputedEntry|]):
@@ -3116,26 +3115,20 @@ def get_doped_chempots_from_entries(
     chem_lims = phase_diagram.get_all_chempots(composition.reduced_composition)
     host_elements = composition.chemical_system_set  # (element symbols)
     intrinsic_entries = [e for e in entries if e.composition.chemical_system_set <= host_elements]
-    if len(intrinsic_entries) < len(entries):  # extrinsic phases present; name limits with the intrinsic
-        # phases first (as in the corresponding intrinsic limit name, if any), then the extrinsic phases:
-        intrinsic_limit_names = {
-            frozenset(limit.split("-")): limit
-            for limit in PhaseDiagram(intrinsic_entries).get_all_chempots(composition.reduced_composition)
-        }
-        intrinsic_phases = {entry.name for entry in intrinsic_entries}
+    if len(intrinsic_entries) < len(entries):  # extrinsic phases present; name limits as the corresponding
+        # intrinsic limit name (if any), followed by the extrinsic phases (ordered by extrinsic element):
+        intrinsic_lims = PhaseDiagram(intrinsic_entries).get_all_chempots(composition.reduced_composition)
+        intrinsic_names = {frozenset(name.split("-")): name for name in intrinsic_lims}
 
-        def _intrinsic_first(limit: str) -> str:
-            intrinsic = [phase for phase in limit.split("-") if phase in intrinsic_phases]
-            extrinsic = sorted(  # ordered by extrinsic element, as with single-extrinsic-phase limits
-                (phase for phase in limit.split("-") if phase not in intrinsic_phases),
-                key=lambda phase: min(
-                    _element_sort_func(el) for el in Composition(phase).chemical_system_set - host_elements
-                ),
-            )
-            intrinsic_name = intrinsic_limit_names.get(frozenset(intrinsic), "-".join(intrinsic))
-            return "-".join([intrinsic_name, *extrinsic])
+        def _extrinsic_elements(phase: str) -> list:  # sort key; empty (so listed first) for host phases
+            return sorted(map(_element_sort_func, Composition(phase).chemical_system_set - host_elements))
 
-        chem_lims = {_intrinsic_first(limit): chempot_dict for limit, chempot_dict in chem_lims.items()}
+        def _rename(limit: str) -> str:
+            phases = sorted(limit.split("-"), key=_extrinsic_elements)
+            host = [phase for phase in phases if not _extrinsic_elements(phase)]
+            return "-".join([intrinsic_names.get(frozenset(host), "-".join(host)), *phases[len(host) :]])
+
+        chem_lims = {_rename(limit): chempot_dict for limit, chempot_dict in chem_lims.items()}
 
     chem_lims_iterator = list(chem_lims.items())[:1] if single_chempot_limit else chem_lims.items()
 
@@ -3287,11 +3280,13 @@ class ChemicalPotentialGrid(MSONable):
 
         Args:
             n_points (int | None):
-                `Minimum` number of grid points to generate. The output grid
-                will contain at least this many distinct points (regularly
-                spaced in barycentric or Cartesian space depending on
-                ``cartesian``), as well as the exact vertices themselves if
-                ``include_vertices`` is ``True`` (default). Default is 1000.
+                Target number of grid points to generate (regularly spaced in
+                barycentric or Cartesian space depending on ``cartesian``).
+                This sets the grid density, and so is only an estimate of the
+                output grid size; e.g. barycentric grids have fewer points for
+                multinary systems, as the points shared between simplices are
+                only kept once. The exact vertices themselves are also included
+                if ``include_vertices`` is ``True`` (default). Default is 1000.
                 Note that large values (>= 1e5) with multinary systems can
                 explode, crashing system memory (especially with
                 ``cartesian=True``).
@@ -3431,26 +3426,18 @@ class ChemicalPotentialGrid(MSONable):
             else:  # hull volume (in N-D) / num points = volume per point = step size^N:
                 step = (hull.volume / n_points) ** (1 / n_dims)
 
-            while True:  # (refining ``step`` until ``n_points`` are in the hull, if not ``resolution``)
-                grid_ranges = [
-                    np.linspace(ind_vars[:, i].min(), ind_vars[:, i].max(), num_intervals + 1)
-                    for i, num_intervals in enumerate(_num_intervals(step))
-                ]
-                # flattened N-D grid of points, without full-grid temporaries (for memory):
-                grid_points = np.stack(np.meshgrid(*grid_ranges, indexing="ij", copy=False), axis=-1)
-                grid_points = grid_points.reshape(-1, n_dims)
+            grid_ranges = [
+                np.linspace(ind_vars[:, i].min(), ind_vars[:, i].max(), num_intervals + 1)
+                for i, num_intervals in enumerate(_num_intervals(step))
+            ]
+            # flattened N-D grid of points, without full-grid temporaries (for memory):
+            grid_points = np.stack(np.meshgrid(*grid_ranges, indexing="ij", copy=False), axis=-1)
+            grid_points = grid_points.reshape(-1, n_dims)
 
-                try:  # Delaunay triangulation to get points inside the convex hull
-                    grid_with_values = _griddata_linear_in_hull(
-                        coords_hull, values_hull, grid_points, tol=10 ** (-decimal_places)
-                    )
-                except ValueError:  # no grid points inside the convex hull
-                    if use_resolution:
-                        raise
-                else:
-                    if use_resolution or len(grid_with_values) >= n_points:
-                        break
-                step *= 0.9
+            # Delaunay triangulation to get points inside the convex hull
+            grid_with_values = _griddata_linear_in_hull(
+                coords_hull, values_hull, grid_points, tol=10 ** (-decimal_places)
+            )
 
         else:  # efficiently generate a grid of points inside the convex hull, using barycentric coords:
             grid_with_values = _lattice_in_hull(
@@ -3460,7 +3447,6 @@ class ChemicalPotentialGrid(MSONable):
                 resolution=resolution,  # resolution handling in ``_lattice_in_hull``
                 max_points=max_points,
                 include_vertices=include_vertices,
-                decimal_places=decimal_places,
             )
 
         grid_df = pd.DataFrame(  # round in-place & don't copy, to minimise memory for large grids
@@ -3525,11 +3511,13 @@ class ChemicalPotentialGrid(MSONable):
                 system, with at most ``n_elements - 2`` fixed), otherwise no
                 chemical potential range remains to grid over.
             n_points (int | None):
-                `Minimum` number of grid points to generate, within the
-                constrained subspace. The output grid will contain at least
-                this many distinct points (regularly spaced in barycentric or
-                Cartesian space depending on ``cartesian``), as well as the
-                exact vertices of the constrained subspace if
+                Target number of grid points to generate within the constrained
+                subspace (regularly spaced in barycentric or Cartesian space
+                depending on ``cartesian``). This sets the grid density, and so
+                is only an estimate of the output grid size; e.g. barycentric
+                grids have fewer points for multinary systems, as the points
+                shared between simplices are only kept once. The exact vertices
+                of the constrained subspace are also included if
                 ``include_vertices`` is ``True`` (default). Default is 1000.
                 Note that large values (>= 1e5) with multinary systems can
                 explode, crashing system memory (especially with
@@ -3717,7 +3705,6 @@ def _lattice_in_hull(
     resolution: float | None = None,
     max_points: int | None = None,
     include_vertices: bool = True,
-    decimal_places: int | None = None,
 ) -> np.ndarray:
     """
     Generate a grid of points inside the convex hull of the given vertices,
@@ -3740,10 +3727,10 @@ def _lattice_in_hull(
             values at the generated points inside the convex hull. Default is
             ``None``.
         n_points (int):
-            `Minimum` number of grid points to generate. The output grid will
-            contain at least this many `distinct` points (i.e. not counting
-            the copies of points on faces shared between simplices), regularly
-            spaced in barycentric space. Default is 1000.
+            Target number of grid points to generate. At least this many
+            points are generated, regularly spaced in barycentric space, but
+            those on faces shared between simplices are repeated, so fewer of
+            them are `distinct`. Default is 1000.
         qhull_options (str):
             Options to pass to ``QHull`` via ``~scipy.spatial.Delaunay``.
             Default is "QJ Qbb Qc", where "QJ" means joggled input to avoid
@@ -3765,12 +3752,7 @@ def _lattice_in_hull(
             cap).
         include_vertices (bool):
             Whether to include the vertices themselves in the generated grid.
-            If ``False``, they are excluded (and not counted for
-            ``n_points``). Default is ``True``.
-        decimal_places (int | None):
-            If set, the output grid is rounded to this many decimal places,
-            with ``n_points`` then being the minimum number of distinct points
-            after rounding. Default is ``None`` (no rounding).
+            If ``False``, they are excluded. Default is ``True``.
 
     Returns:
         np.ndarray:
@@ -3814,9 +3796,8 @@ def _lattice_in_hull(
     def _n_bary_points(n: int) -> int:  # exact total grid points generated for n subdivisions per simplex
         return len(simplices) * math.comb(n + k_s, k_s)
 
-    max_edge = np.linalg.norm(vertices[:, None] - vertices[None], axis=-1).max()
-    use_resolution = resolution is not None and np.isfinite(resolution)
-    if resolution is not None and use_resolution:  # direct spacing-based entry point:
+    if resolution is not None and np.isfinite(resolution):  # direct spacing-based entry point:
+        max_edge = np.linalg.norm(vertices[:, None] - vertices[None], axis=-1).max()
         n_points_per_dim = requested_n_per_dim = max(int(np.ceil(max_edge / resolution)), 1)
         if max_points is not None:  # clamp `before` materialising the grid, to the largest n (floored
             # at 1) within budget; ``_n_bary_points`` increases monotonically with n, so bisect:
@@ -3834,31 +3815,18 @@ def _lattice_in_hull(
     # more precision is needed in output predictions, can just scale ``n_points`` as needed). Can always
     # be implemented if needed
 
+    compositions = np.array(list(_compositions(n_points_per_dim, k_s)))  # (L, k_s+1)
+    if not include_vertices:  # drop the simplex vertices (i.e. all weight on a single vertex)
+        compositions = compositions[compositions.max(axis=1) < n_points_per_dim]
+    bary_coords = compositions / n_points_per_dim
+
+    # Vectorised Cartesian coordinates (and interpolated values if ``Y`` is provided), written directly
+    # into the output array to avoid output-sized temporaries: (S, L, k[+m]) -> reshape -> (S*L, k[+m]):
     Y_2d = np.empty((len(vertices), 0)) if Y is None else np.asarray(Y).reshape(len(Y), -1)  # (n, m)
-    precision = 9 if decimal_places is None else decimal_places  # for distinguishing grid points
-    while True:  # (refining until ``n_points`` grid points are distinct, if not using ``resolution``)
-        compositions = np.array(list(_compositions(n_points_per_dim, k_s)))  # (L, k_s+1)
-        if not include_vertices:  # drop the simplex vertices (i.e. all weight on a single vertex)
-            compositions = compositions[compositions.max(axis=1) < n_points_per_dim]
-        bary_coords = compositions / n_points_per_dim
-
-        # Vectorised Cartesian coordinates (and interpolated values if ``Y`` is provided), written directly
-        # into the output array to avoid output-sized temporaries; (S, L, k[+m]) -> reshape -> (S*L, k[+m])
-        out = np.empty((len(simplices), len(bary_coords), k + Y_2d.shape[1]))  # S = number of simplices
-        np.einsum("LK,SKk->SLk", bary_coords, vertices[simplices], out=out[..., :k])  # K = k_s+1
-        np.einsum("LK,SKm->SLm", bary_coords, Y_2d[simplices], out=out[..., k:])  # (S, L, m)
-        out = out.reshape(-1, out.shape[-1])
-        if decimal_places is not None:
-            np.round(out, decimal_places, out=out)
-
-        # simplices share faces, and so the grid points on them (and can overlap for coplanar vertices), so
-        # count the distinct points -- stopping if the grid spacing reaches the precision of the points:
-        if use_resolution or max_edge / n_points_per_dim < 10.0**-precision:
-            return out
-        coords = out[:, :k] if decimal_places is not None else np.round(out[:, :k], precision)
-        if len(coords) - pd.DataFrame(coords).duplicated().sum() >= n_points:
-            return out
-        n_points_per_dim += 1
+    out = np.empty((len(simplices), len(bary_coords), k + Y_2d.shape[1]))  # S = number of simplices
+    np.einsum("LK,SKk->SLk", bary_coords, vertices[simplices], out=out[..., :k])  # K = k_s+1
+    np.einsum("LK,SKm->SLm", bary_coords, Y_2d[simplices], out=out[..., k:])  # (S, L, m)
+    return out.reshape(-1, out.shape[-1])
 
 
 def _griddata_linear_in_hull(
