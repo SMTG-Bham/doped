@@ -426,7 +426,8 @@ def _get_calc_files_df(root: Path, calc_output_mask: Iterable[str] = _CALC_OUTPU
         calc_output_mask (Iterable[str]):
             Iterable of filename patterns to match.  Defaults to
             ``_CALC_OUTPUT_MASK`` (``("vasprun.xml", "vasprun.xml.gz")``).
-            Matching is case-insensitive.
+            Filenames containing any of these patterns are matched
+            (case-sensitive).
 
     Returns:
         pd.DataFrame:
@@ -2298,6 +2299,7 @@ default_energy_affecting_incar_tags: dict[str, str | int | float] = {
     "LREAL": False,
     "HFSCREEN": 0,
     "GGA": "PE",
+    "METAGGA": "None",
     "LHFCALC": False,
     "ADDGRID": False,
     "ISIF": 2,

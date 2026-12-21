@@ -93,22 +93,6 @@ from doped.utils.symmetry import (
     point_symmetry_from_defect_entry,
 )
 
-
-def _custom_formatwarning(
-    message: Warning | str,
-    category: type[Warning],
-    filename: str,
-    lineno: int,
-    line: str | None = None,
-) -> str:
-    """
-    Reformat warnings to just print the warning message, and add two newlines
-    for spacing.
-    """
-    return f"{message}\n\n"
-
-
-warnings.formatwarning = _custom_formatwarning
 _ignore_pmg_warnings()  # ignore unnecessary pymatgen warnings
 
 _BULK_FOLDER_PATTERN = "bulk"

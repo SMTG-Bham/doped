@@ -108,7 +108,7 @@ def _raise_limit_with_user_chempots_error(no_chempots=True):
 
 def _parse_limit(chempots: dict, limit: str | None = None):
     if limit is not None:
-        if limit in chempots["limits"]:
+        if limit in chempots.get("limits", {}):
             return limit  # direct match, just return limit name
         if "limits" not in chempots or "User Chemical Potentials" in chempots["limits"]:
             # user specified chempots
@@ -4924,9 +4924,11 @@ class DefectThermodynamics(MSONable):
         Args:
             dependent_element (str or Element):
                 The element for which the chemical potential is plotted as a
-                heatmap. If None (default), the last element in the bulk
-                composition formula is used (which corresponds to the most
-                electronegative element present).
+                heatmap. If None (default), the last element of the host
+                composition (in the order written in its formula, i.e.
+                ``Composition`` order) which is not in ``fixed_elements`` is
+                used (typically the most electronegative element, for
+                conventionally-ordered formulae).
             fixed_elements (dict):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{element: value}``; e.g. ``{"Li": -2}``) if the chemical
@@ -4998,8 +5000,10 @@ class DefectThermodynamics(MSONable):
                 the whole figure. Default: None.
             **kwargs:
                 Additional keyword arguments to pass to |get_grid|, such as
-                ``n_points`` (default = 1000) and ``cartesian`` (default =
-                ``True`` for heatmap plotting, to ensure smooth interpolation).
+                ``n_points`` (default = 10,000 for heatmap plotting, rather
+                than the |get_grid| default of 1000) and ``cartesian`` (default
+                = ``True`` for heatmap plotting, to ensure smooth
+                interpolation).
 
         Returns:
             plt.Figure: The ``matplotlib`` ``Figure`` object.
@@ -7446,14 +7450,17 @@ class FermiSolver(MSONable):
                 ``DefectThermodynamics.el_refs = ...`` if you want to update
                 the elemental reference energies for any reason.
             n_points (int):
-                `Minimum` number of grid points to generate. The output grid
-                will contain at least this many points (regularly spaced in
-                barycentric or Cartesian space depending ``cartesian``), in
-                addition to the chemical potential limit vertices themselves,
-                then with any duplicate / overlapping points dropped. Note that
-                large values (>= 1e5) with multinary systems can explode,
-                crashing system memory.
-                Default is 100.
+                Target number of grid points to generate (regularly spaced in
+                barycentric or Cartesian space depending on ``cartesian``), in
+                addition to the chemical potential limit vertices themselves.
+                This sets the grid density, and so is only an estimate of the
+                output grid size (with any duplicate / overlapping points
+                dropped). Note that the runtime and memory use scale with the
+                number of grid points times the number of defects, so large
+                values (>= 1e5) can be slow and exhaust system memory;
+                particularly with ``cartesian=True`` for multinary systems,
+                where the grid is first generated over the full range of each
+                chemical potential. Default is 100.
             annealing_temperature (float | None):
                 Temperature in Kelvin at which to calculate the high
                 temperature (fixed) total defect concentrations, which should
@@ -7841,9 +7848,9 @@ class FermiSolver(MSONable):
                 and audit improvements within this (relative) value do not
                 trigger re-seeding. Defaults to ``0.01`` (i.e. 1%).
             n_points (int):
-                `Minimum` number of grid points to generate for each zoom
-                iteration of each search branch (the first-pass grid density
-                is instead controlled by ``initial_grid_resolution``); see
+                Target number of grid points to generate for each zoom
+                iteration of each search branch (the first-pass grid density is
+                instead controlled by ``initial_grid_resolution``); see
                 ``scan_chemical_potential_grid`` docstring. Large values are
                 typically not required as each branch iterates to convergence.
                 Defaults to 30.
@@ -8743,8 +8750,8 @@ def get_interpolated_chempots(
     .. code-block:: python
 
         chempots = solver.defect_thermodynamics.chempots
-        mu_start = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Cd-rich")]
-        mu_end = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Te-rich")]
+        mu_start = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Cd-rich", chempots)]
+        mu_end = chempots["limits_wrt_el_refs"][get_X_rich_poor_limit("Te-rich", chempots)]
         mu_df = solver.scan_chempots(
             get_interpolated_chempots(mu_start, mu_end, n_points=20),
             annealing_temperature=1000,

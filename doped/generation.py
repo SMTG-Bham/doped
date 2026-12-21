@@ -64,22 +64,6 @@ core._logger.setLevel(logging.CRITICAL)  # avoid unnecessary pymatgen-analysis-d
 # oxi states (already handled within doped)
 
 
-def _custom_formatwarning(
-    message: Warning | str,
-    category: type[Warning],
-    filename: str,
-    lineno: int,
-    line: str | None = None,
-) -> str:
-    """
-    Reformat warnings to just print the warning message.
-    """
-    return f"{message}\n"
-
-
-warnings.formatwarning = _custom_formatwarning
-
-
 def _list_index_or_val(lst, item, val=100):
     """
     Returns the index of the item in the list, or val if not found.

@@ -51,6 +51,7 @@ from doped.utils import _doped_obj_properties_methods, _ignore_pmg_warnings, get
 from doped.utils._optimise import _independent_columns
 from doped.utils.efficiency import StructureMatcher_scan_stol
 from doped.utils.parsing import (
+    _element_from_potcar_symbol,
     _find_calc_outputs,
     _format_mismatching_incar_warning,
     _get_output_files_and_check_if_multiple,
@@ -96,15 +97,6 @@ elemental_diatomic_bond_lengths = {"H": 0.74, "O": 1.21, "N": 1.10, "F": 1.42, "
 Equilibrium bond lengths (in Å) of the diatomic gaseous elements, used when
 generating molecule-in-a-box structures.
 """
-
-# TODO: Update chemical potentials tutorial notebook for new code/function names. Show example of
-#  combining entries from a previously parsed CPA with a new one (i.e. similar functionality to previous
-#  ``combine_extrinsic`` function, but more appropriate), and example adjusting entry energy as noted below
-#  and maybe note the possibility of using ``single_extrinsic_phase_limits`` for generation but not parsing
-#  as a reasonable approach to boosting efficiency without major accuracy loss.
-# Check tutorial links working!
-# Show example of generating `NKRED` folders for competing phases, and mention in docstrings.
-# TODO: Use Codex and Claude to review the full new module
 
 MPRESTER_PROPERTY_DATA = (
     "material_id",  # populated in ``entry.data``; needed to map entries to summary docs
@@ -157,16 +149,20 @@ def _attach_summary_data_to_entries(
     ``SummaryDoc.model_dump(mode="json")``) so entries round-trip cleanly
     through ``MontyEncoder`` (and ``ComputedEntry.to_json()``).
     """
+    summary_data = list(summary_data)
     material_ids = [mpid for entry in entries if (mpid := entry.data.get("material_id"))]
     if material_ids:  # otherwise mp-api treats material_ids=[] as "no filter" and returns the entire DB...
         docs_by_mpid = {
             doc.material_id: doc.model_dump(mode="json")
-            for doc in mpr.materials.summary.search(material_ids=material_ids, fields=list(summary_data))
+            for doc in mpr.materials.summary.search(material_ids=material_ids, fields=summary_data)
         }
         for entry in entries:
             if doc := docs_by_mpid.get(entry.data.get("material_id")):
-                # drop ``material_id`` (already in the entry data):
-                entry.data["summary"] = {k: v for k, v in doc.items() if k != "material_id"}
+                # only the requested fields (``mp-api`` docs also carry e.g. ``fields_not_requested``),
+                # without ``material_id`` (already in the entry data):
+                entry.data["summary"] = {
+                    k: doc[k] for k in summary_data if k in doc and k != "material_id"
+                }
 
 
 def _get_magnetic_ordering(magmoms: Iterable[float | None]) -> str:
@@ -373,7 +369,7 @@ def make_molecular_entry(computed_entry: ComputedEntry) -> ComputedStructureEntr
             "nsites": 2,
             "volume": 27000,
             "formation_energy_per_atom": 0.0,
-            "energy_per_atom": computed_entry.data["energy_per_atom"],
+            "energy_per_atom": computed_entry.energy_per_atom,
             "nelements": 1,
             "elements": [element],
             "molecule": True,
@@ -539,8 +535,9 @@ def get_entries_in_chemsys(
             hull. Default is ``None`` (i.e. all entries are returned).
         bulk_composition (str/|Composition|):
             Optional input; formula of the bulk host material, to use for
-            sorting the output entries (with all those matching the bulk
-            composition first). Default is ``None``.
+            sorting the output entries (with those matching the bulk
+            composition first, among entries with equal energies above hull).
+            Default is ``None``.
         **kwargs:
             Additional keyword arguments to pass to the Materials Project API
             ``get_entries_in_chemsys()`` query -- e.g.
@@ -593,7 +590,7 @@ def get_entries_in_chemsys(
             if entry.data.get("energy_above_hull", 0) <= energy_above_hull
         ]
 
-    # sort by host composition?, energy above hull, num_species, then by periodic table positioning:
+    # sort by energy above hull, host composition?, num_species, then by periodic table positioning:
     MP_full_pd_entries.sort(key=lambda x: _entries_sort_func(x, bulk_composition=bulk_composition))
 
     return MP_full_pd_entries
@@ -632,8 +629,9 @@ def get_entries(
             |Installation docs|.
         bulk_composition (str/|Composition|):
             Optional input; formula of the bulk host material, to use for
-            sorting the output entries (with all those matching the bulk
-            composition first). Default is ``None``.
+            sorting the output entries (with those matching the bulk
+            composition first, among entries with equal energies above hull).
+            Default is ``None``.
         **kwargs:
             Additional keyword arguments to pass to the Materials Project API
             ``get_entries()`` query -- e.g.
@@ -667,7 +665,7 @@ def get_entries(
         _attach_summary_data_to_entries(entries, mpr)
         _attach_r2SCAN_magnetic_data_to_entries(entries, mpr)
 
-    # sort by host composition?, energy above hull, num_species, then by periodic table positioning:
+    # sort by energy above hull, host composition?, num_species, then by periodic table positioning:
     entries.sort(key=lambda x: _entries_sort_func(x, bulk_composition=bulk_composition))
 
     return entries
@@ -704,8 +702,9 @@ def _check_MP_API_key(api_key: str | None = None) -> str | None:
         if isinstance(mp_exc.__context__, RequestException):  # connection issue (network, rate limits...)
             raise
 
+        masked_api_key = f"'{api_key[:4]}...'" if api_key else repr(api_key)  # don't print private keys
         raise ValueError(
-            f"The supplied API key (either ``api_key={api_key}``, the ``MP_API_KEY`` environment "
+            f"The supplied API key (either ``api_key={masked_api_key}``, the ``MP_API_KEY`` environment "
             f"variable, or 'PMG_MAPI_KEY' in ``~/.pmgrc.yaml`` or ``~/.config/.pmgrc.yaml``; in order of "
             f"precedence) is not a valid Materials Project API key, which is required for automatic "
             f"competing phase generation. See the doped installation instructions for details:\n"
@@ -844,8 +843,7 @@ def prune_entries_to_border_candidates(
     border the host on the phase diagram (and therefore be a competing phase
     which determines the host chemical potential limits), allowing for an error
     tolerance (i.e. for the semi-local (mixed GGA/GGA+U/r2SCAN) DFT database
-    energies (``energy_above_hull``, set to ``self.energy_above_hull`` -- 0.05
-    eV/atom by default)).
+    energies (``energy_above_hull``; 0.05 eV/atom by default)).
 
     If ``phase_diagram`` is provided then this is used as the reference phase
     diagram, otherwise it is generated from ``entries`` and
@@ -945,10 +943,10 @@ def _known_MP_ground_states() -> dict[Composition, frozenset[str]]:
 
 def prune_to_expected_polymorphs(entries: list[ComputedEntry]) -> list[ComputedEntry]:
     r"""
-    For each composition listed in ``doped/utils/known_MP_ground_states.yaml``,
-    retain only the lowest energy-above-hull entry plus any entries whose
-    Materials Project ID is included in the listed set; entries for
-    compositions not listed in the data file are returned unchanged.
+    For each composition listed in |known_MP_ground_states.yaml|, retain only
+    the lowest energy-above-hull entry plus any entries whose Materials Project
+    ID is included in the listed set; entries for compositions not listed in
+    the data file are returned unchanged.
 
     Args:
         entries (list[|ComputedEntry|]):
@@ -1051,10 +1049,10 @@ def _nominal_structure_for_input_writing(composition: Composition) -> Structure:
     can be written when an entry has no crystal structure (e.g. MP-missing host
     composition represented only by a hull-energy |ComputedEntry|).
     """
-    reduced_comp, _factor = composition.get_reduced_composition_and_factor()
+    reduced_comp = Composition(composition.get_integer_formula_and_factor()[0])  # Li0.5CoO2 -> LiCo2O4
     species: list[Element | str] = []
     for element in sorted(reduced_comp.elements, key=lambda el: el.symbol):
-        species.extend([element] * int(reduced_comp[element]))
+        species.extend([element] * round(reduced_comp[element]))
 
     lattice_parameter = 100.0
     site_spacing = lattice_parameter / len(species)
@@ -1274,6 +1272,8 @@ class _EntriesMixin:
         # partially-initialised object), so guard against infinite recursion:
         if attr in ("entries", "entries_dict"):
             raise AttributeError(attr)
+        if attr in ("pop", "popitem", "update", "clear", "setdefault"):  # would mutate a temporary dict
+            raise AttributeError(f"'{type(self).__name__}' has no '{attr}' method; modify `entries`.")
         return getattr(self.entries_dict, attr)
 
     @overload
@@ -1399,7 +1399,10 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 which case the primitive structure (retaining any magnetic
                 ordering, if ``magmom`` site properties are present) will be
                 used as the only host composition phase, reducing the number of
-                calculations.
+                calculations. It is matched to the Materials Project entries
+                for the host composition (preferentially those within
+                ``energy_above_hull``), with the data of the matching entry (or
+                the lowest energy one, if none match) being used for it.
             energy_above_hull (float):
                 Maximum energy above hull (in eV/atom) of Materials Project
                 entries to be considered as competing phases. This is an
@@ -1456,15 +1459,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 present), then ``single_extrinsic_phase_limits`` is forced to
                 be ``False``. Default is ``False``.
             expected_polymorphs (bool):
-                If ``True``, prune competing phase entries to expected ground-
-                state / room-temperature polymorphs for compositions listed in
-                ``doped/utils/known_MP_ground_states.yaml`` (common elements
-                and oxides with many low-energy polymorphs on the MP database,
-                and known ground-state phases). For each listed composition,
-                only the lowest MP energy-above-hull entry plus any entries
-                whose Materials Project ID is in the listed set are retained.
-                See ``docs/known_MP_ground_states.md`` for the rationale and
-                citations behind each composition's curated set. See the
+                If ``True``, prune competing phase entries to expected
+                ground-state / room-temperature polymorphs for compositions
+                listed in |known_MP_ground_states.yaml| (common elements and
+                oxides with many low-energy polymorphs on the MP database, and
+                known ground-state phases). For each listed composition, only
+                the lowest MP energy-above-hull entry plus any entries whose
+                Materials Project ID is in the listed set are retained. See
+                :doc:`known_MP_ground_states` for the rationale and citations
+                behind each composition's curated set. See the
                 :ref:`chemical_potentials_tutorial:Chemical Systems with Many Polymorphs`
                 section of the competing phases tutorial for discussion and
                 examples. Default is ``False``.
@@ -1534,11 +1537,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 system (only set when ``extrinsic`` is ``None``).
             MP_bulk_computed_entry (|ComputedStructureEntry|):
                 Materials Project |ComputedStructureEntry| for the host
-                composition (downshifted to the convex hull if MP-unstable, or
-                a hull-energy placeholder if not present on MP).
+                composition (or a hull-energy placeholder if not present on
+                MP). If MP-unstable, a copy of this entry is used, downshifted
+                to the convex hull, to determine the competing phases.
             MP_doc_dicts (dict[str, dict]):
                 Materials Project summary dictionaries for ``self.entries``,
-                keyed by entry name (empty unless ``MP_doc_dicts=True``).
+                keyed by Materials Project ID (empty unless
+                ``MP_doc_dicts=True``).
             intrinsic_MP_doc_dicts (dict[str, dict]):
                 Materials Project summary dictionaries for
                 ``self.intrinsic_entries`` only (set when ``MP_doc_dicts=True``
@@ -1568,6 +1573,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
         self._get_entries_kwargs = kwargs
 
         if isinstance(composition, Structure):
+            composition = composition.copy().remove_oxidation_states()  # these break phase diagrams
             primitive_structure = (  # retaining any magnetic ordering
                 _get_competing_phase_structure(composition)
                 if "magmom" in composition.site_properties
@@ -1585,14 +1591,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
         self.intrinsic_elements = [s.symbol for s in self.composition.reduced_composition.elements]
 
         # parse & validate any extrinsic species first, for the single chemsys query below:
-        extrinsic = [extrinsic] if isinstance(extrinsic, str) else extrinsic or []
-        self.extrinsic_elements = [Element(el).symbol for el in extrinsic]
+        extrinsic = [extrinsic] if isinstance(extrinsic, str | Element) else extrinsic or []
+        self.extrinsic_elements = list(dict.fromkeys(Element(el).symbol for el in extrinsic))  # unique
         if ext_int_overlap := [el for el in self.extrinsic_elements if el in self.intrinsic_elements]:
             raise ValueError(
                 f"Extrinsic species {ext_int_overlap} are already present in the host composition "
                 f"({self.composition}), and so cannot be considered as extrinsic species!"
             )
-        if self.codoping and self.extrinsic_elements:  # codoping implies no single-extrinsic-phase limits
+        codoping = self.codoping and len(self.extrinsic_elements) > 1  # ignored for a single element
+        if codoping:  # codoping implies no single-extrinsic-phase limits
             self.single_extrinsic_phase_limits = False
 
         # now we use a single MP query over the full (host + extrinsic) chemical system, so that all
@@ -1687,21 +1694,22 @@ class CompetingPhases(_EntriesMixin, MSONable):
 
         if self.bulk_structure:  # prune all bulk phases to this structure
             manual_bulk_entry = None
-            candidate_bulk_entries = [
-                (
-                    entry,
-                    StructureMatcher_scan_stol(
-                        self.bulk_structure, entry.structure, func_name="get_rms_dist", max_stol=0.5
+            window_entries = _host_entries(formatted_entries)  # within the EaH window; matched first
+            other_entries = [e for e in _host_entries(all_chemsys_entries) if e not in window_entries]
+            for candidate_host_entries in (window_entries, other_entries):
+                rms_dists = [
+                    (
+                        entry,
+                        StructureMatcher_scan_stol(
+                            self.bulk_structure, entry.structure, func_name="get_rms_dist", max_stol=0.5
+                        ),
                     )
-                    or float("inf"),
-                )
-                for entry in _host_entries(formatted_entries)
-                if hasattr(entry, "structure")
-            ]
-            if matching_bulk_entries := [  # those with non-inf RMS (i.e. matching)
-                entry for entry in candidate_bulk_entries if entry[1] != float("inf")
-            ]:
-                manual_bulk_entry = min(matching_bulk_entries, key=lambda x: x[1])[0]  # lowest RMS
+                    for entry in candidate_host_entries
+                    if hasattr(entry, "structure")
+                ]
+                if matching_bulk_entries := [(entry, rms) for entry, rms in rms_dists if rms]:
+                    manual_bulk_entry = min(matching_bulk_entries, key=lambda x: x[1])[0]  # lowest RMS
+                    break
 
             mp_bulk_entry = self.MP_bulk_computed_entry if manual_bulk_entry is None else manual_bulk_entry
             if "magmom" not in self.bulk_structure.site_properties and hasattr(mp_bulk_entry, "structure"):
@@ -1748,7 +1756,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
         if self.expected_polymorphs:
             self.entries = prune_to_expected_polymorphs(self.entries)
 
-        # sort by host composition?, energy above hull, num_species, then by periodic table positioning:
+        # sort by energy above hull, host composition?, num_species, then by periodic table positioning:
         self.entries.sort(key=lambda x: _entries_sort_func(x, bulk_composition=self.composition))
         _name_entries_and_handle_duplicates(self.entries)  # set entry names
 
@@ -1783,15 +1791,20 @@ class CompetingPhases(_EntriesMixin, MSONable):
             # here for MP-missing or beyond-EaH-window unstable hosts):
             formatted_full_pd_entries.append(self.MP_bulk_computed_entry)
 
-        if self.codoping:
-            self.entries = formatted_full_pd_entries
-
+        if codoping:
+            codoping_entries = formatted_full_pd_entries
             if not self.full_phase_diagram:
-                self.entries = prune_entries_to_border_candidates(
-                    entries=self.entries,
-                    bulk_computed_entry=self.MP_bulk_computed_entry,
+                codoping_entries = prune_entries_to_border_candidates(
+                    entries=codoping_entries,
+                    bulk_computed_entry=bulk_computed_entry,  # downshifted bulk entry, if MP-unstable
                     energy_above_hull=self.energy_above_hull,
                 )  # prune using phase diagram with all extrinsic species
+
+            self.entries += [  # intrinsic entries as determined above (e.g. with ``bulk_structure``)
+                entry
+                for entry in codoping_entries
+                if not set(entry.composition.elements) <= intrinsic_el_set
+            ]
 
         else:  # not co-doping, so consider each extrinsic species separately (via subsets of the single
             # shared entry pool; multi-extrinsic (co-doping) phases are thus excluded):
@@ -1808,7 +1821,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
                     # `energy_above_hull`; prune using phase diagrams for one extrinsic species at a time:
                     ext_elt_pd_entries = prune_entries_to_border_candidates(
                         entries=ext_elt_pd_entries,
-                        bulk_computed_entry=self.MP_bulk_computed_entry,
+                        bulk_computed_entry=bulk_computed_entry,  # downshifted bulk entry, if MP-unstable
                         energy_above_hull=self.energy_above_hull,
                     )
 
@@ -1834,7 +1847,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
 
                     ext_elt_phase_diagram = PhaseDiagram([*self.intrinsic_entries, *ext_elt_entries])
                     MP_extrinsic_gga_chempots = get_chempots_from_phase_diagram(
-                        self.MP_bulk_computed_entry, ext_elt_phase_diagram
+                        bulk_computed_entry,
+                        ext_elt_phase_diagram,  # downshifted bulk, if MP-unstable
                     )
                     MP_extrinsic_bordering_phases: list[str] = []
 
@@ -1842,8 +1856,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
                         # note that the number of phases in equilibria at each vertex (limit) is equal
                         # to the number of elements in the chemical system (here being the host
                         # composition plus the extrinsic species)
-                        extrinsic_bordering_phases = {
-                            phase for phase in limit.split("-") if ext_elt in phase
+                        extrinsic_bordering_phases = {  # matching based on ``Composition``
+                            phase for phase in limit.split("-") if ext_elt in Composition(phase)
                         }
                         if len(  # only add when <=1 extrinsic bordering phase
                             extrinsic_bordering_phases
@@ -1852,16 +1866,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
 
                     self.entries += [
                         entry
-                        for entry in candidate_extrinsic_entries
-                        if entry.name in MP_extrinsic_bordering_phases
-                        or (entry.is_element and ext_elt in entry.name)
+                        for entry in ext_elt_entries
+                        if entry.name in MP_extrinsic_bordering_phases or entry.is_element
                     ]
 
         if self.expected_polymorphs:  # also prune extrinsic entries added above
             self.entries = prune_to_expected_polymorphs(self.entries)
             self.intrinsic_entries = prune_to_expected_polymorphs(self.intrinsic_entries)
 
-        # sort by host composition?, energy above hull, num_species, then by periodic table positioning:
+        # sort by energy above hull, host composition?, num_species, then by periodic table positioning:
         self.MP_full_pd_entries.sort(
             key=lambda x: _entries_sort_func(x, bulk_composition=self.composition.reduced_composition)
         )
@@ -2014,7 +2027,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
                 non-``True``/``False`` flags need to be input as strings with
                 quotation marks. See |ConvergenceSet.yaml| for the default
-                settings.
+                settings. If ``LHFCALC`` is set to ``True``, the ``doped``
+                hybrid DFT (HSE06) default settings (|HSESet.yaml|) are added.
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2036,10 +2050,15 @@ class CompetingPhases(_EntriesMixin, MSONable):
         Returns:
             dict[str, DopedDictSet]:
                 Mapping of output folder paths to generated ``DopedDictSet``\s
-                (subclasses of |VaspInputSet|).
+                (subclasses of |VaspInputSet|). For placeholder entries with no
+                known structure (so no k-point meshes can be generated), a
+                single set (for ``INCAR``/``POTCAR`` generation) is given, for
+                the ``kpoint_converge`` folder.
         """
         user_incar_settings = user_incar_settings or {}
         base_incar_settings = copy.deepcopy(convergence_set["INCAR"])
+        if _parse_incar_value("LHFCALC", user_incar_settings.get("LHFCALC", False)):  # hybrid requested
+            base_incar_settings.update(default_HSE_set["INCAR"])  # HSE06 (VASP defaults give PBE0)
         _handle_EDIFF_and_update_incar_settings(base_incar_settings, user_incar_settings)
         if base_incar_settings.pop("KSPACING", None) is not None:  # k-point meshes set here
             warnings.warn("KSPACING in user_incar_settings is ignored for k-point convergence tests.")
@@ -2069,9 +2088,13 @@ class CompetingPhases(_EntriesMixin, MSONable):
                     user_potcar_functional=user_potcar_functional,
                     force_gamma=True,
                 )
+                phase_folder = f"{output_path}/{_get_competing_phase_folder_name(entry)}/kpoint_converge"
+                if structure.properties.get("_is_nominal_structure"):  # unknown structure, no k-point...
+                    dict_sets[phase_folder] = dict_set  # ...meshes can be generated; INCAR/POTCAR only
+                    continue
 
                 _generated_kpoints_folders = []
-                for kpoint in np.arange(min_k, max_k, step_k):
+                for kpoint in np.arange(min_k, max_k + step_k / 2, step_k):  # (inclusive of ``max_k``)
                     kpoint_dict_set = copy.deepcopy(dict_set)  # copy base set, as ISMEAR may be reverted
                     kpoint_dict_set.user_kpoints_settings = {"reciprocal_density": kpoint}
                     kpts = kpoint_dict_set.kpoints.kpts[0]
@@ -2080,10 +2103,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
                         continue  # this set of kpoints already generated, bump reciprocal density more
 
                     self._revert_sparse_tetrahedron_smearing(kpoint_dict_set, category)
-                    fname = (
-                        f"{output_path}/{_get_competing_phase_folder_name(entry)}/kpoint_converge/{kname}"
-                    )
-                    dict_sets[fname] = kpoint_dict_set
+                    dict_sets[f"{phase_folder}/{kname}"] = kpoint_dict_set
                     _generated_kpoints_folders.append(kname)
 
         molecular_entries_to_report = (
@@ -2162,7 +2182,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
                 "LDAU": False, "ALGO": "All"}``. Note that any non-numerical or
                 non-``True``/``False`` flags need to be input as strings with
                 quotation marks. See |ConvergenceSet.yaml| for the default
-                settings.
+                settings. If ``LHFCALC`` is set to ``True``, the ``doped``
+                hybrid DFT (HSE06) default settings (|HSESet.yaml|) are added.
             user_potcar_functional (str):
                 ``POTCAR`` functional to use. Default is ``"PBE"``, which uses
                 whichever ``PBE`` ``POTCAR`` library is installed, resolved
@@ -2251,8 +2272,18 @@ class CompetingPhases(_EntriesMixin, MSONable):
         defect calculations for a final single-point energy calculation), to
         avoid spurious Pulay stress effects.
 
-        See the |Competing Phases Tips| tips section for tips on boosting the
-        efficiency of competing phases calculations.
+        For hybrid DFT relaxations, one can typically use down-sampling in the
+        Fock exchange `q`-point grid (i.e. ``NKRED`` in ``VASP``) for phases
+        requiring high `k`-point densities (e.g. metals), to reduce
+        computational costs without significant loss of accuracy.
+        ``NKRED(X,Y,Z)`` is not set automatically, and must divide the number
+        of `k`-points in each direction. It can be set for each phase by
+        updating the ``user_incar_settings`` of the ``DopedDictSet``\s from
+        :meth:`get_relaxation_sets` -- see the example in the
+        :ref:`chemical_potentials_tutorial:Generating input files` section of
+        the competing phases tutorial. See the |Competing Phases Tips| tips
+        section for further tips on boosting the efficiency of competing phases
+        calculations.
 
         Args:
             kpoints_metals (float):
@@ -2395,8 +2426,18 @@ class CompetingPhases(_EntriesMixin, MSONable):
         defect calculations for a final single-point energy calculation), to
         avoid spurious Pulay stress effects.
 
-        See the |Competing Phases Tips| tips section for tips on boosting the
-        efficiency of competing phases calculations.
+        For hybrid DFT relaxations, one can typically use down-sampling in the
+        Fock exchange `q`-point grid (i.e. ``NKRED`` in ``VASP``) for phases
+        requiring high `k`-point densities (e.g. metals), to reduce
+        computational costs without significant loss of accuracy.
+        ``NKRED(X,Y,Z)`` is not set automatically, and must divide the number
+        of `k`-points in each direction. It can be set for each phase by
+        updating the ``user_incar_settings`` of the ``DopedDictSet``\s from
+        :meth:`get_relaxation_sets` -- see the example in the
+        :ref:`chemical_potentials_tutorial:Generating input files` section of
+        the competing phases tutorial. See the |Competing Phases Tips| tips
+        section for further tips on boosting the efficiency of competing phases
+        calculations.
 
         Args:
             kpoints_metals (float):
@@ -2857,7 +2898,8 @@ class CompetingPhases(_EntriesMixin, MSONable):
         ``MAGMOM`` initialised from any non-zero ``magmom`` site properties,
         and ``NUPDOWN`` set to the integer-rounded total magnetization for
         non-metals (but not metals, which can have fractional magnetizations),
-        if consistent with any ``magmom`` site properties.
+        if consistent with any ``magmom`` site properties (neither being set if
+        ``ISPIN = 1`` is set in ``user_incar_settings``).
 
         Otherwise ``ISPIN`` is not set, so spin polarisation is not allowed (as
         typically desired for non-magnetic phases, for efficiency).
@@ -2877,7 +2919,9 @@ class CompetingPhases(_EntriesMixin, MSONable):
             return  # ISPIN not set, so no spin polarisation
 
         incar_settings["ISPIN"] = user_incar_settings.get("ISPIN", 2)
-        if has_magmoms and _parse_incar_value("ISPIN", incar_settings["ISPIN"]) == 2:
+        if _parse_incar_value("ISPIN", incar_settings["ISPIN"]) != 2:
+            return  # user-set ``ISPIN = 1``, so no ``MAGMOM`` / ``NUPDOWN``
+        if has_magmoms:
             incar_settings.setdefault("MAGMOM", {})  # {}: initialise from the ``magmom`` site properties
         nupdown = round(magnetization or 0)
         if has_magmoms and abs(nupdown - sum(magmoms)) > max(1, 0.3 * nupdown):
@@ -2963,7 +3007,7 @@ class CompetingPhases(_EntriesMixin, MSONable):
         """
         formula = self.composition.get_reduced_formula_and_factor(iupac_ordering=True)[0]
         properties, methods = _doped_obj_properties_methods(self)
-        joined_entry_list = "\n".join([entry.data["doped_name"] for entry in self.entries])
+        joined_entry_list = "\n".join(get_and_set_competing_phase_name(entry) for entry in self.entries)
         return (
             f"doped CompetingPhases for bulk composition {formula} with {len(self.entries)} entries "
             f"(in self.entries):\n{joined_entry_list}\n\n"
@@ -3035,6 +3079,11 @@ def get_doped_chempots_from_entries(
     limits dictionary in the ``doped`` format (i.e. ``{"limits": [{'limit':
     [chempot_dict]}], ...}``) for the host material.
 
+    Limits are named by the phases in equilibrium at that limit (e.g.
+    ``"Zr3O-ZrO2"``). If extrinsic phases (with elements not in
+    ``composition``) are present, the intrinsic phases are listed first,
+    followed by the extrinsic phases (e.g. ``"Zr3O-ZrO2-La2Zr2O7"``).
+
     Args:
         entries (list[|ComputedEntry|]):
             List of |ComputedEntry|\s / |ComputedStructureEntry|\s /
@@ -3062,6 +3111,23 @@ def get_doped_chempots_from_entries(
 
     phase_diagram = PhaseDiagram(entries)
     chem_lims = phase_diagram.get_all_chempots(composition.reduced_composition)
+    host_elements = composition.chemical_system_set  # (element symbols)
+    intrinsic_entries = [e for e in entries if e.composition.chemical_system_set <= host_elements]
+    if len(intrinsic_entries) < len(entries):  # extrinsic phases present; name limits as the corresponding
+        # intrinsic limit name (if any), followed by the extrinsic phases (ordered by extrinsic element):
+        intrinsic_lims = PhaseDiagram(intrinsic_entries).get_all_chempots(composition.reduced_composition)
+        intrinsic_names = {frozenset(name.split("-")): name for name in intrinsic_lims}
+
+        def _extrinsic_elements(phase: str) -> list:  # sort key; empty (so listed first) for host phases
+            return sorted(map(_element_sort_func, Composition(phase).chemical_system_set - host_elements))
+
+        def _rename(limit: str) -> str:
+            phases = sorted(limit.split("-"), key=_extrinsic_elements)
+            host = [phase for phase in phases if not _extrinsic_elements(phase)]
+            return "-".join([intrinsic_names.get(frozenset(host), "-".join(host)), *phases[len(host) :]])
+
+        chem_lims = {_rename(limit): chempot_dict for limit, chempot_dict in chem_lims.items()}
+
     chem_lims_iterator = list(chem_lims.items())[:1] if single_chempot_limit else chem_lims.items()
 
     chempots = {  # convert ``Element``\s to ``str`` to make dict ``JSONable``:
@@ -3098,11 +3164,12 @@ class ChemicalPotentialGrid(MSONable):
         Args:
             chempots (dict):
                 Dictionary of chemical potentials for the grid. This can have
-                the form of ``{"limits": [{'limit': [chempot_dict]}], ...}``
-                (the format generated by ``doped``\'s chemical potential
-                parsing functions), or alternatively can be a dictionary of the
-                form ``{'limit': [chempot_dict, ...]}`` (i.e. matching the
-                format of ``chempots["limits_wrt_el_refs"]`` from the ``doped``
+                the form of ``{"limits": {limit: chempot_dict, ...},
+                "elemental_refs": {...}, "limits_wrt_el_refs": {...}}`` (the
+                format generated by ``doped``\'s chemical potential parsing
+                functions), or alternatively can be a dictionary of the form
+                ``{limit: chempot_dict, ...}`` (i.e. matching the format of
+                ``chempots["limits_wrt_el_refs"]`` from the ``doped``
                 ``chempots`` dict) where the keys are the limit names (e.g.
                 "Cd-CdTe", "Cd-rich" etc) and the values are dictionaries of a
                 single chemical potential limit in the format: ``{element
@@ -3116,6 +3183,11 @@ class ChemicalPotentialGrid(MSONable):
                 Whether to format the elemental chemical potential labels as
                 "µ_{elt} (eV)" (default) or just "{elt}" (if ``False``).
         """
+        if "limits" in chempots and "limits_wrt_el_refs" not in chempots:
+            raise ValueError(
+                "`chempots` has 'limits' but no 'limits_wrt_el_refs'; the chemical potential limits with "
+                "respect to the elemental reference energies are required for `ChemicalPotentialGrid`!"
+            )
         chempots_dict = chempots.get("limits_wrt_el_refs", chempots)  # unformatted chempots dict
         if format_chempot_labels:
             chempots_dict = {
@@ -3206,14 +3278,17 @@ class ChemicalPotentialGrid(MSONable):
 
         Args:
             n_points (int | None):
-                `Minimum` number of grid points to generate. The output grid
-                will contain at least this many points (regularly spaced in
-                barycentric or Cartesian space depending ``cartesian``), in
-                addition to the vertices themselves (if ``include_vertices`` is
-                ``True``; default), then with any duplicate / overlapping
-                points dropped. Default is 1000. Note that large values
-                (>= 1e5) with multinary systems can explode, crashing system
-                memory (especially with ``cartesian=True``).
+                Target number of grid points to generate (regularly spaced in
+                barycentric or Cartesian space depending on ``cartesian``).
+                This sets the grid density, and so is only an estimate of the
+                output grid size; e.g. barycentric grids have fewer points for
+                multinary systems, as the points shared between simplices are
+                only kept once. The exact vertices themselves are also included
+                if ``include_vertices`` is ``True`` (default). Default is 1000.
+                Note that with ``cartesian=True``, the grid is first generated
+                over the full range of each chemical potential, which can be
+                orders of magnitude more points for multinary systems, so large
+                values (>= 1e5) can then exhaust system memory.
             fixed_elements (dict | None):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{column_name: value}``; e.g. ``{"Li": -2}``), if a reduced /
@@ -3228,16 +3303,21 @@ class ChemicalPotentialGrid(MSONable):
                 is a 1D chemical potential space.
             resolution (float | None):
                 If set (and finite), used as the target grid spacing in eV,
-                overriding ``n_points``. With barycentric generation, the
-                number of subdivisions along each simplex dimension is set to
+                overriding ``n_points``. This is measured over the independent
+                chemical potentials (i.e. excluding those which are determined
+                by the others). With barycentric generation, the number of
+                subdivisions along each simplex dimension is set to
                 ``ceil(max_vertex_separation / resolution)`` (so the spacing
                 along the longest hull edge is at most ``resolution``); with
-                ``cartesian=True``, the Cartesian grid step is set to
-                ``resolution`` directly. Default is ``None`` (use
-                ``n_points``).
+                ``cartesian=True``, the range of each chemical potential is
+                divided into equal steps of at most ``resolution``. Default is
+                ``None`` (use ``n_points``).
             max_points (int | None):
-                If set (with ``resolution``), hard cap on the number of
-                generated grid points. A warning stating the achieved vs
+                If set (with ``resolution``), hard cap on the number of grid
+                points generated -- i.e. before any points outside the convex
+                hull (with ``cartesian``) or duplicates (``drop_duplicates``)
+                are dropped, and the exact vertices are added
+                (``include_vertices``). A warning stating the achieved vs
                 requested resolution is thrown if this cap is hit. Default is
                 ``None`` (no cap).
             decimal_places (int):
@@ -3255,7 +3335,9 @@ class ChemicalPotentialGrid(MSONable):
                 speed up runtime and reduce peak memory. Default is ``True``.
             include_vertices (bool):
                 Whether to include the vertices themselves in the generated
-                grid. Default is ``True``.
+                grid. If ``False``, they are not added (``cartesian=True``) or
+                are excluded (barycentric generation, where the vertices are
+                otherwise grid points). Default is ``True``.
             sort (bool):
                 Whether to sort the output rows along the largest-span chemical
                 potential coordinate (e.g. so 1D chemical potential spaces are
@@ -3282,6 +3364,12 @@ class ChemicalPotentialGrid(MSONable):
                 include_vertices,
                 sort,
             )
+
+        use_resolution = resolution is not None and np.isfinite(resolution)
+        if resolution is not None and resolution <= 0:
+            raise ValueError(f"`resolution` must be positive, but got {resolution}!")
+        if not use_resolution and n_points is None:
+            raise ValueError("Either `n_points` or a (finite) `resolution` must be set to generate grids!")
 
         if self.vertices.shape[1] < 2:
             raise ValueError(
@@ -3314,31 +3402,32 @@ class ChemicalPotentialGrid(MSONable):
         coords_hull = ind_vars[hull_idx]
         values_hull = dependent_vars.to_numpy()[hull_idx]
 
-        if cartesian:  # Create a dense grid that covers the entire range of the vertices
-            if resolution is not None and np.isfinite(resolution):
-                step = resolution  # direct grid spacing (eV) requested
+        if cartesian:  # dense grid covering the entire range of the vertices (inclusive of its bounds)
 
-                def _num_cartesian_points(grid_step: float) -> int:
-                    # ``np.arange`` creates ``ceil(span / step)`` values per axis
-                    return math.prod(max(math.ceil(float(span) / grid_step), 1) for span in spans)
+            def _num_intervals(grid_step: float) -> list[int]:  # per axis (>= 1), so spacings <= step
+                return [max(math.ceil(float(span) / grid_step), 1) for span in spans]
 
+            def _num_cartesian_points(grid_step: float) -> int:  # interval endpoints along each axis
+                return math.prod(n + 1 for n in _num_intervals(grid_step))
+
+            if resolution is not None and use_resolution:
+                step = resolution  # direct (maximum) grid spacing (eV) requested
                 if max_points is not None and (n := _num_cartesian_points(step)) > max_points:
+                    if max_points < 2**n_dims:  # fewer than the 2 points per axis of the coarsest grid
+                        raise ValueError(
+                            f"No points found inside convex hull (of chemical potentials); `max_points` "
+                            f"({max_points}) is below the minimum {n_dims}-D Cartesian grid size!"
+                        )
                     while n > max_points:  # scale to implied density; loop covers ``ceil`` leftovers
                         step = float(np.nextafter(step * (n / max_points) ** (1 / n_dims), np.inf))
                         n = _num_cartesian_points(step)
                     _warn_resolution_clamped(resolution, max_points, step)
-            else:  # hull volume (in N-D) times grid density = num points:
-                req_grid_density = n_points / hull.volume  # points per N-D volume
-                # points per dim, inverse system units; step size = 1/points-per-dimension:
-                step = 1 / req_grid_density ** (1 / n_dims)
+            else:  # hull volume (in N-D) / num points = volume per point = step size^N:
+                step = (hull.volume / n_points) ** (1 / n_dims)
 
             grid_ranges = [
-                np.arange(
-                    independent_vars.iloc[:, i].min(),
-                    independent_vars.iloc[:, i].max(),
-                    step,  # step size in system units = 1/points-per-dimension
-                )
-                for i in range(n_dims)
+                np.linspace(ind_vars[:, i].min(), ind_vars[:, i].max(), num_intervals + 1)
+                for i, num_intervals in enumerate(_num_intervals(step))
             ]
             # flattened N-D grid of points, without full-grid temporaries (for memory):
             grid_points = np.stack(np.meshgrid(*grid_ranges, indexing="ij", copy=False), axis=-1)
@@ -3351,8 +3440,13 @@ class ChemicalPotentialGrid(MSONable):
 
         else:  # efficiently generate a grid of points inside the convex hull, using barycentric coords:
             grid_with_values = _lattice_in_hull(
-                coords_hull, values_hull, n_points=n_points, resolution=resolution, max_points=max_points
-            )  # resolution handling in ``_lattice_in_hull``
+                coords_hull,
+                values_hull,
+                n_points=n_points,
+                resolution=resolution,  # resolution handling in ``_lattice_in_hull``
+                max_points=max_points,
+                include_vertices=include_vertices,
+            )
 
         grid_df = pd.DataFrame(  # round in-place & don't copy, to minimise memory for large grids
             np.round(grid_with_values, decimal_places, out=grid_with_values),
@@ -3416,15 +3510,18 @@ class ChemicalPotentialGrid(MSONable):
                 system, with at most ``n_elements - 2`` fixed), otherwise no
                 chemical potential range remains to grid over.
             n_points (int | None):
-                `Minimum` number of grid points to generate, within the
-                constrained subspace. The output grid will contain at least
-                this many points (regularly spaced in barycentric or Cartesian
-                space depending ``cartesian``), in addition to the vertices of
-                the constrained subspace (if ``include_vertices`` is ``True``;
-                default), then with any duplicate / overlapping points dropped.
-                Default is 1000. Note that large values (>= 1e5) with
-                multinary systems can explode, crashing system memory
-                (especially with ``cartesian=True``).
+                Target number of grid points to generate within the constrained
+                subspace (regularly spaced in barycentric or Cartesian space
+                depending on ``cartesian``). This sets the grid density, and so
+                is only an estimate of the output grid size; e.g. barycentric
+                grids have fewer points for multinary systems, as the points
+                shared between simplices are only kept once. The exact vertices
+                of the constrained subspace are also included if
+                ``include_vertices`` is ``True`` (default). Default is 1000.
+                Note that with ``cartesian=True``, the grid is first generated
+                over the full range of each chemical potential, which can be
+                orders of magnitude more points for multinary systems, so large
+                values (>= 1e5) can then exhaust system memory.
             cartesian (bool):
                 Whether to generate the grid in Cartesian coordinates. If
                 ``False`` (default), the grid is generated in barycentric
@@ -3455,7 +3552,9 @@ class ChemicalPotentialGrid(MSONable):
                 speed up runtime and reduce peak memory. Default is ``True``.
             include_vertices (bool):
                 Whether to include the vertices themselves in the generated
-                grid. Default is ``True``.
+                grid. If ``False``, they are not added (``cartesian=True``) or
+                are excluded (barycentric generation, where the vertices are
+                otherwise grid points). Default is ``True``.
             sort (bool):
                 Whether to sort the output rows along the largest-span chemical
                 potential coordinate (e.g. so 1D chemical potential spaces are
@@ -3605,6 +3704,7 @@ def _lattice_in_hull(
     qhull_options: str = "QJ Qbb Qc",
     resolution: float | None = None,
     max_points: int | None = None,
+    include_vertices: bool = True,
 ) -> np.ndarray:
     """
     Generate a grid of points inside the convex hull of the given vertices,
@@ -3627,9 +3727,10 @@ def _lattice_in_hull(
             values at the generated points inside the convex hull. Default is
             ``None``.
         n_points (int):
-            `Minimum` number of grid points to generate. The output grid will
-            contain at least this many points, regularly spaced in barycentric
-            space. Default is 1000.
+            Target number of grid points to generate. At least this many
+            points are generated, regularly spaced in barycentric space, but
+            those on faces shared between simplices are repeated, so fewer of
+            them are `distinct`. Default is 1000.
         qhull_options (str):
             Options to pass to ``QHull`` via ``~scipy.spatial.Delaunay``.
             Default is "QJ Qbb Qc", where "QJ" means joggled input to avoid
@@ -3645,9 +3746,13 @@ def _lattice_in_hull(
             for shorter edges). Default is ``None`` (use ``n_points``).
         max_points (int | None):
             If set (with ``resolution``), used as a hard cap on the number of
-            generated grid points. A warning stating the achieved vs requested
+            generated grid points (including any copies of points on shared
+            simplex faces). A warning stating the achieved vs requested
             resolution is thrown if this cap is hit. Default is ``None`` (no
             cap).
+        include_vertices (bool):
+            Whether to include the vertices themselves in the generated grid.
+            If ``False``, they are excluded. Default is ``True``.
 
     Returns:
         np.ndarray:
@@ -3704,13 +3809,16 @@ def _lattice_in_hull(
     else:  # smallest n reaching ``n_points``; ``_n_bary_points(n) >= n+1``, so terminates by n = n_points:
         n_points_per_dim = next(n for n in itertools.count(1) if _n_bary_points(n) >= n_points)
 
-    bary_coords = np.array(list(_compositions(n_points_per_dim, k_s))) / n_points_per_dim  # (L, k_s+1)
-
     # Note: If one really wanted a regular(ish) grid spacing in Cartesian (i.e. energy) coordinates,
     # the barycentric coordinate grid spacing could be scaled by the Euclidean distance between the simplex
     # vertices (for each simplex), but this should not be necessary/important for most use cases (if
     # more precision is needed in output predictions, can just scale ``n_points`` as needed). Can always
     # be implemented if needed
+
+    compositions = np.array(list(_compositions(n_points_per_dim, k_s)))  # (L, k_s+1)
+    if not include_vertices:  # drop the simplex vertices (i.e. all weight on a single vertex)
+        compositions = compositions[compositions.max(axis=1) < n_points_per_dim]
+    bary_coords = compositions / n_points_per_dim
 
     # Vectorised Cartesian coordinates (and interpolated values if ``Y`` is provided), written directly
     # into the output array to avoid output-sized temporaries: (S, L, k[+m]) -> reshape -> (S*L, k[+m]):
@@ -3875,7 +3983,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
 
         This class can be initialised from VASP outputs (``vasprun.xml``\s) by
         specifying the path to the directory containing the outputs (e.g.
-        ``"CompetingPhases"``) or a list of directories, or from a list of of
+        ``"CompetingPhases"``) or a list of directories, or from a list of
         |ComputedEntry|\s / |ComputedStructureEntry|\s (e.g. for use with
         high-throughput computing architectures such as ``atomate2`` or
         ``AiiDA``).
@@ -3903,8 +4011,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 |ComputedStructureEntry|\s.
             subfolder (PathLike):
                 Restrict parsing to ``vasprun.xml(.gz)`` files inside
-                directories with this name (e.g. ``"vasp_std"``; default) --
-                i.e. with a file-structure like:
+                directories with this name (e.g. ``"Relax"``) -- i.e. with a
+                file-structure like:
                 ``{Formula}_{spg}_EaH_{EaH}/{subfolder}/vasprun.xml(.gz)``)
                 If ``None`` (default), then auto-detects the subfolder: the
                 highest-priority name (case-insensitive) among
@@ -4024,6 +4132,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 f"a list of paths, or a list of ComputedEntry/ComputedStructureEntry objects, "
                 f"got type {type(entries)} instead!"
             )
+        if not entries:
+            raise ValueError("`entries` is empty! Please supply a path / list of paths or entries.")
 
         self.vasprun_paths: list[str] = []
         self.parsed_folders: list[str] = []
@@ -4036,8 +4146,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 processes=processes,
                 check_compatibility=check_compatibility,
             )
-        else:
-            self._from_entries(entries, check_compatibility=check_compatibility)
+        else:  # copy, to avoid modifying the input entries (e.g. names & energies above hull):
+            self._from_entries(copy.deepcopy(entries), check_compatibility=check_compatibility)
 
     def _from_entries(
         self, entries: list[ComputedEntry | ComputedStructureEntry], check_compatibility: bool = True
@@ -4056,7 +4166,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 by comparing their ``INCAR`` and ``POTCAR`` settings.
                 Default is ``True``.
         """
-        self.entries = entries
+        # drop exact duplicates (i.e. the same calculation, e.g. when combining entries from multiple
+        # analyzers, which would otherwise give non-unique names):
+        entries = [entry for i, entry in enumerate(entries) if entry not in entries[:i]]
+        self.entries = list(entries)  # copy, to avoid re-ordering the input list
         intrinsic_entries: list[ComputedEntry | ComputedStructureEntry] = []
         extrinsic_entries: list[ComputedEntry | ComputedStructureEntry] = []
         bulk_comp_entries: list[ComputedEntry | ComputedStructureEntry] = []
@@ -4134,93 +4247,6 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         self.bulk_entry = min(bulk_comp_entries, key=lambda x: x.energy_per_atom)
         self.unstable_host = False
 
-        if check_compatibility:
-            # check entry compatibilities:
-            # take first of bulk entry, bulk comp entries, intrinsic, all entries which have INCAR/POTCAR
-            # data as template entries for compatibility checking:
-            candidate_entries = [self.bulk_entry, *bulk_comp_entries, *intrinsic_entries, *entries]
-            incar_template_entry = next((e for e in candidate_entries if e.data.get("incar")), None)
-            potcar_template_entry = next(
-                (e for e in candidate_entries if e.data.get("potcar_symbols")), None
-            )
-            if incar_template_entry is not None:
-                for entry in entries:
-                    if not entry.data.get("incar"):
-                        continue  # e.g. MP entries mixed with parsed calculations; nothing to compare
-                    incar_mismatches = compare_incar_tags(
-                        entry.data["incar"],
-                        incar_template_entry.data["incar"],
-                        ignore_tags={"NKRED"},  # no NKRED mismatch warnings for competing phases
-                        warn=False,
-                    )  # warned collectively below if any mismatches
-                    # ignore ISIF warnings in cases of supercell calculations (i.e. either gas calculations
-                    # or bulk supercell -- assumed to be the correct volume):
-                    entry.data["mismatching_INCAR_tags"] = [
-                        i
-                        for i in incar_mismatches
-                        if i[0] != "ISIF"
-                        or all(ent.structure.volume < 800 for ent in [incar_template_entry, entry])
-                    ] or False
-
-                mismatching_INCAR_warnings = sorted(
-                    [
-                        (entry.name, tuple(entry.data.get("mismatching_INCAR_tags")))
-                        for entry in entries
-                        if entry.data.get("mismatching_INCAR_tags")
-                    ],
-                    key=lambda x: (len(x[1]), x[0]),
-                    reverse=True,
-                )  # sort by number of mismatches, reversed
-                if mismatching_INCAR_warnings:
-                    warnings.warn(
-                        f"There are mismatching INCAR tags for (some of) your competing phases "
-                        f"calculations which are likely to cause errors in the parsed results (energies "
-                        f"& thus chemical potential limits). Found the following differences:\n"
-                        f"(in the format: 'Entries: (INCAR tag, value in entry calculation, "
-                        f"value in reference calculation))':"
-                        f"\n{_format_mismatching_incar_warning(mismatching_INCAR_warnings)}\n"
-                        f"Where {incar_template_entry.name} was used as the reference entry calculation.\n"
-                        f"In general, the same INCAR settings should be used in all final calculations "
-                        f"for these tags which can affect energies!"
-                    )
-
-            if potcar_template_entry is not None:
-                for entry in entries:
-                    if not entry.data.get("potcar_symbols"):
-                        continue
-                    potcar_mismatches = compare_potcar_symbols(
-                        entry.data["potcar_symbols"],
-                        potcar_template_entry.data["potcar_symbols"],
-                        warn=False,
-                        only_matching_elements=True,
-                    )  # warned collectively below if any mismatches
-                    entry.data["mismatching_POTCAR_symbols"] = potcar_mismatches or False
-
-                mismatching_potcars_warnings = sorted(
-                    [
-                        (entry.name, entry.data.get("mismatching_POTCAR_symbols"))
-                        for entry in entries
-                        if entry.data.get("mismatching_POTCAR_symbols")
-                    ],
-                    key=lambda x: (len(x[1]), x[0]),
-                    reverse=True,
-                )  # sort by number of mismatches, reversed
-                if mismatching_potcars_warnings:
-                    joined_info_string = "\n".join(
-                        [f"{name}: {mismatching}" for name, mismatching in mismatching_potcars_warnings]
-                    )
-                    warnings.warn(
-                        f"There are mismatching POTCAR symbols for (some of) your competing phases "
-                        f"calculations which are likely to cause errors in the parsed results (energies & "
-                        f"thus chemical potential limits). Found the following differences:\n"
-                        f"(in the format: (entry POTCARs, reference POTCARs)):"
-                        f"\n{joined_info_string}\n"
-                        f"Where {potcar_template_entry.name} was used as the reference entry "
-                        f"calculation.\n"
-                        f"In general, the same POTCAR settings should be used in all final calculations "
-                        f"for these tags which can affect energies!"
-                    )
-
         # sort extrinsic elements and energies dict by periodic table positioning (deterministically),
         # and add to self.elements:
         self.extrinsic_elements = sorted(self.extrinsic_elements, key=_element_sort_func)
@@ -4247,9 +4273,13 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 f"host may be stabilised by temperature effects etc, or just a metastable phase.\n"
                 f"Here we will determine a single chemical potential 'limit' corresponding to the least "
                 f"unstable (i.e. closest) point on the convex hull for the host material, "
-                f"as an approximation for the true chemical potentials."
-            )  # TODO: Add example of adjusting the entry energy after loading (if user has calculated
-            # e.g. temperature effects) and link in this warning
+                f"as an approximation for the true chemical potentials.\n"
+                f"If you have calculated energy corrections for the host and/or competing phases (e.g. "
+                f"finite-temperature free energy contributions), these can be included by adjusting the "
+                f"entry energies, as shown at: "
+                f"https://doped.readthedocs.io/en/latest/Tips.html#formation-energy-corrections-"
+                f"temperature-theory"
+            )
             # decrease bulk_pde energy per atom by ``energy_above_hull`` + 0.1 meV/atom
             name = description = (
                 "Manual energy adjustment to move the host composition to the calculated convex hull"
@@ -4279,9 +4309,116 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             # set energies above hull of entries in the intrinsic phase diagram
             entry.data["energy_above_hull"] = self.phase_diagram.get_e_above_hull(entry)
 
+        for entry in self.entries:  # regenerate existing ``doped`` names with outdated energies above hull
+            # (e.g. entries reused from another analyzer, with different competing phases / energies):
+            named_eah = (entry.data.get("doped_name") or "").partition("_EaH_")[2].split("_")[0]
+            if named_eah.replace(".", "", 1).isdigit() and float(named_eah) != round(
+                entry.data.get("energy_above_hull", 0), max(len(named_eah.partition(".")[2]), 3)
+            ):
+                entry.data["doped_name"] = None
+
         # then sort:
         self.entries.sort(key=lambda x: _entries_sort_func(x, bulk_composition=self.composition))
         _name_entries_and_handle_duplicates(self.entries)  # set entry names
+
+        if check_compatibility:  # after naming, so that warnings distinguish polymorphs
+            # check entry compatibilities:
+            # take first of bulk entry, bulk comp entries, intrinsic, all entries which have INCAR/POTCAR
+            # data as template entries for compatibility checking:
+            candidate_entries = [self.bulk_entry, *bulk_comp_entries, *intrinsic_entries, *self.entries]
+            incar_template_entry = next((e for e in candidate_entries if e.data.get("incar")), None)
+            potcar_template_entry = next(
+                (e for e in candidate_entries if e.data.get("potcar_symbols")), None
+            )
+            if incar_template_entry is not None:
+                for entry in self.entries:
+                    if not entry.data.get("incar"):
+                        continue  # e.g. MP entries mixed with parsed calculations; nothing to compare
+                    incar_mismatches = compare_incar_tags(
+                        entry.data["incar"],
+                        incar_template_entry.data["incar"],
+                        ignore_tags={"NKRED"},  # no NKRED mismatch warnings for competing phases
+                        warn=False,
+                    )  # warned collectively below if any mismatches
+                    # ignore ISIF warnings in cases of supercell calculations (i.e. either gas calculations
+                    # or bulk supercell -- assumed to be the correct volume), or unknown cell volumes:
+                    entry.data["mismatching_INCAR_tags"] = [
+                        i
+                        for i in incar_mismatches
+                        if i[0] != "ISIF"
+                        or all(
+                            (ent.structure.volume if hasattr(ent, "structure") else np.inf) < 800
+                            for ent in [incar_template_entry, entry]
+                        )
+                    ] or False
+
+                mismatching_INCAR_warnings = sorted(
+                    [
+                        (entry.data["doped_name"], tuple(entry.data.get("mismatching_INCAR_tags")))
+                        for entry in self.entries
+                        if entry.data.get("mismatching_INCAR_tags")
+                    ],
+                    key=lambda x: (len(x[1]), x[0]),
+                    reverse=True,
+                )  # sort by number of mismatches, reversed
+                if mismatching_INCAR_warnings:
+                    warnings.warn(
+                        f"There are mismatching INCAR tags for (some of) your competing phases "
+                        f"calculations which are likely to cause errors in the parsed results (energies "
+                        f"& thus chemical potential limits). Found the following differences:\n"
+                        f"(in the format: 'Entries: (INCAR tag, value in entry calculation, "
+                        f"value in reference calculation))':"
+                        f"\n{_format_mismatching_incar_warning(mismatching_INCAR_warnings)}\n"
+                        f"Where {incar_template_entry.data['doped_name']} was used as the reference entry "
+                        f"calculation.\n"
+                        f"In general, the same INCAR settings should be used in all final calculations "
+                        f"for these tags which can affect energies!"
+                    )
+
+            if potcar_template_entry is not None:
+                # reference POTCAR for each element, from the template entry, or (for elements absent from
+                # it, e.g. extrinsic species) the lowest energy above hull entry containing that element:
+                reference_potcar_symbols: dict[str, dict] = {}
+                for ref_entry in [potcar_template_entry, *self.entries]:
+                    for symbol in ref_entry.data.get("potcar_symbols") or []:
+                        reference_potcar_symbols.setdefault(_element_from_potcar_symbol(symbol), symbol)
+
+                for entry in self.entries:
+                    if not entry.data.get("potcar_symbols"):
+                        continue
+                    potcar_mismatches = compare_potcar_symbols(
+                        entry.data["potcar_symbols"],
+                        list(reference_potcar_symbols.values()),
+                        warn=False,
+                        only_matching_elements=True,
+                    )  # warned collectively below if any mismatches
+                    entry.data["mismatching_POTCAR_symbols"] = potcar_mismatches or False
+
+                mismatching_potcars_warnings = sorted(
+                    [
+                        (entry.data["doped_name"], entry.data.get("mismatching_POTCAR_symbols"))
+                        for entry in self.entries
+                        if entry.data.get("mismatching_POTCAR_symbols")
+                    ],
+                    key=lambda x: (len(x[1]), x[0]),
+                    reverse=True,
+                )  # sort by number of mismatches, reversed
+                if mismatching_potcars_warnings:
+                    joined_info_string = "\n".join(
+                        [f"{name}: {mismatching}" for name, mismatching in mismatching_potcars_warnings]
+                    )
+                    warnings.warn(
+                        f"There are mismatching POTCAR symbols for (some of) your competing phases "
+                        f"calculations which are likely to cause errors in the parsed results (energies & "
+                        f"thus chemical potential limits). Found the following differences:\n"
+                        f"(in the format: (entry POTCARs, reference POTCARs)):"
+                        f"\n{joined_info_string}\n"
+                        f"Where {potcar_template_entry.data['doped_name']} (or, for elements absent from "
+                        f"it, the lowest energy above hull entry containing that element) was used as the "
+                        f"reference entry calculation.\n"
+                        f"In general, the same POTCAR settings should be used in all final calculations "
+                        f"for these tags which can affect energies!"
+                    )
 
         self.extrinsic_entries = [
             entry
@@ -4380,7 +4517,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             # updates to vasprun parsing in pymatgen v2025.4.16).
             # So for multiprocessing to be worth it, we need at least 2 vaspruns to parse, with a summed
             # uncompressed vasprun file size, excluding the largest one, of around >100 Mb
-            def _estimate_uncompressed_vasprun_size(vasprun_path: PathLike) -> float:
+            def _estimate_uncompressed_vasprun_size(vasprun_path: str) -> float:
+                if not os.path.exists(vasprun_path):  # e.g. listed without ``.gz``; handled when parsing
+                    return 0
                 return (os.path.getsize(vasprun_path) / 1e6) * (20 if vasprun_path.endswith(".gz") else 1)
 
             vasprun_sizes_MB = [
@@ -4388,9 +4527,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             ]
             mp_context = get_mp_context()
             if sum(vasprun_sizes_MB) - max(vasprun_sizes_MB) > 100:
-                # only multiprocess as much as makes sense:
+                # only multiprocess as much as makes sense (at most one process per large vasprun):
                 num_large_vaspruns = sum(1 for size in vasprun_sizes_MB if size > 20)
-                processes = min(max(1, mp_context.cpu_count() - 1), num_large_vaspruns - 1)
+                processes = min(max(1, mp_context.cpu_count() - 1), num_large_vaspruns)
             else:
                 processes = 1
 
@@ -4462,7 +4601,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         """
         skipped_folders = []
         for entry_path in path_list:
-            if "vasprun.xml" in str(entry_path) and not os.path.basename(entry_path).startswith("."):
+            if os.path.isfile(entry_path) or (
+                "vasprun.xml" in str(entry_path) and not os.path.basename(entry_path).startswith(".")
+            ):
                 self.vasprun_paths.append(str(entry_path))
                 continue
 
@@ -4491,6 +4632,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             raise FileNotFoundError(f"No such file or directory: '{path}'")
 
         calc_files_df, _folders, resolved_subfolder = _find_calc_outputs(root, subfolder)
+        if not calc_files_df.empty:  # ignore ``k``-point convergence test calculations:
+            calc_files_df = calc_files_df[
+                ["kpoint_converge" not in p.relative_to(root).parts for p in calc_files_df["folder_path"]]
+            ]
         if calc_files_df.empty:
             return
 
@@ -4502,11 +4647,13 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             if not filtered.empty:
                 calc_files_df = filtered
                 subfolder_suffix = f"/{resolved_subfolder}"
-            elif verbose:
+            else:
                 warnings.warn(
                     f"No vasprun.xml files found in '{resolved_subfolder}' subfolders under {path}. "
                     f"Using all {len(calc_files_df)} vasprun.xml files found."
                 )
+        elif subfolder is not None:  # ``subfolder = "."``; only outputs directly in the phase directories
+            calc_files_df = calc_files_df[calc_files_df["folder_path"].apply(lambda p: p.parent == root)]
 
         parsed_folders = set()  # top-level folders in ``path`` with parsed outputs
         for directory in sorted(calc_files_df["folder_path"].unique()):
@@ -4624,7 +4771,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
     def calculate_chempots(
         self,
         extrinsic: str | Element | Iterable[str] | Iterable[Element] | None = None,
-        single_extrinsic_phase_limits: bool = False,
+        single_extrinsic_phase_limits: bool | None = None,
         sort_by: str | None = None,
         verbose: bool = True,
     ) -> pd.DataFrame:
@@ -4645,7 +4792,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 single element (``str`` or ``Element``), or a list of elements.
                 If ``None`` (default), uses ``self.extrinsic_elements`` (all
                 extrinsic elements present).
-            single_extrinsic_phase_limits (bool):
+            single_extrinsic_phase_limits (bool | None):
                 If ``True``, pin ``μ_host`` at the intrinsic chemical potential
                 limits, with the corresponding ``μ_extrinsic`` then determined
                 at these points -- equivalent to only considering the chemical
@@ -4661,9 +4808,11 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 of extrinsic phases to calculate), but keeping it as ``False``
                 in parsing here is a significantly improved (though still
                 imperfect) approximation, compared to ``True`` for parsing.
-                Default is ``False`` (recommended; parse as normal with no
-                restriction on the number of extrinsic phases in equilibrium at
-                each facet (limit)).
+                If ``None`` (default), uses
+                ``self.single_extrinsic_phase_limits`` (as set in
+                initialisation; ``False`` by default (recommended), parsing as
+                normal with no restriction on the number of extrinsic phases in
+                equilibrium at each facet (limit)).
             sort_by (str):
                 If set, will sort the chemical potential limits in
                 ``self.(intrinsic_)chempots`` and the output ``DataFrame``
@@ -4674,7 +4823,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 limits.
 
         Returns:
-            ``pandas`` ``DataFrame``, optionally saved to csv.
+            pd.DataFrame:
+                ``DataFrame`` of the chemical potential limits (with respect to
+                the elemental reference energies), also stored as
+                ``self.chempots_df``.
         """
         if extrinsic is None:
             extrinsic_iter: Iterable[str | Element] = self.extrinsic_elements
@@ -4682,7 +4834,11 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             extrinsic_iter = [extrinsic]
         else:
             extrinsic_iter = list(extrinsic)
-        extrinsic_elements = [Element(e) for e in extrinsic_iter]
+        extrinsic_elements = [  # (ignoring any host elements, which are always included)
+            Element(e) for e in extrinsic_iter if Element(e).symbol not in self.intrinsic_elements
+        ]
+        if single_extrinsic_phase_limits is None:
+            single_extrinsic_phase_limits = self.single_extrinsic_phase_limits
 
         if missing_extrinsic := [
             elt for elt in extrinsic_elements if elt.symbol not in self.elemental_energies
@@ -4693,6 +4849,10 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                 f"chemical potential calculations. Please ensure that this phase is present in the "
                 f"calculation directory and is being correctly parsed."
             )
+        if sort_by is not None and sort_by not in (
+            elements := [*self.intrinsic_elements, *(elt.symbol for elt in extrinsic_elements)]
+        ):
+            raise ValueError(f"`sort_by` ({sort_by}) must be one of the elements considered: {elements}!")
 
         self.chempots = self.intrinsic_chempots = get_doped_chempots_from_entries(
             self.intrinsic_phase_diagram.entries,
@@ -4728,7 +4888,8 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                     )  # updates self.chempots, returns the updated chempots_df
 
         if sort_by is not None:  # sort chempots_df, self.chempots and self.intrinsic_chempots:
-            chempots_df = chempots_df.sort_values(by=sort_by, ascending=False)
+            # (stable sort, for the same ordering of tied limits in the ``DataFrame``\s and dicts)
+            chempots_df = chempots_df.sort_values(by=sort_by, ascending=False, kind="stable")
 
             def _sort_chempots_dict_by(chempots_dict: dict, sort_by: str) -> dict:
                 for limit_key in ["limits_wrt_el_refs", "limits"]:
@@ -4740,7 +4901,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             _sort_chempots_dict_by(self.chempots, sort_by)
             if sort_by in self.intrinsic_elements:  # extrinsic species are absent from intrinsic_chempots
                 self.intrinsic_chempots_df = self.intrinsic_chempots_df.sort_values(
-                    by=sort_by, ascending=False
+                    by=sort_by, ascending=False, kind="stable"
                 )
                 _sort_chempots_dict_by(self.intrinsic_chempots, sort_by)
 
@@ -4763,6 +4924,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             print("Calculated chemical potential limits (in eV wrt elemental reference phases): \n")
             print(chempots_df)
 
+        self.chempots_df = chempots_df
         return chempots_df
 
     def _calculate_dilute_extrinsic_chempot_lims(
@@ -4801,6 +4963,22 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         while the other extrinsic species' chempots are not).
         """
         host_element_symbols = {elt.symbol for elt in self.composition.elements}
+        # co-doping phases (containing ``extrinsic_element`` and other extrinsic species with chempots
+        # already determined) are skipped below, and so could be violated by the returned limits; warn:
+        prior_extrinsic = set(chempots_df.columns) - host_element_symbols - {extrinsic_element.symbol}
+        if co_doping_phases := [
+            entry.data.get("doped_name", entry.name)
+            for entry in self.extrinsic_entries
+            if extrinsic_element in entry.composition
+            and prior_extrinsic & {el.symbol for el in entry.composition.elements}
+        ]:
+            warnings.warn(
+                f"Competing phases containing both {extrinsic_element.symbol} and other extrinsic species "
+                f"({co_doping_phases}) are not considered with `single_extrinsic_phase_limits=True`, and "
+                f"so the returned chemical potential limits may lie outside their stability constraints. "
+                f"Use `single_extrinsic_phase_limits=False` (recommended) to account for these phases."
+            )
+
         for limit, chempot_series in list(chempots_df.iterrows()):
             assert isinstance(limit, str)  # typing
             potential_limiting_extrinsic_entries: list[tuple[ComputedEntry, float]] = []
@@ -4857,7 +5035,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                     }
                     for limit in limits_wrt_el_refs
                 },
-                "elemental_refs": self.elemental_energies,
+                "elemental_refs": {  # only for the elements considered here (as in the joint approach)
+                    el: self.elemental_energies[el] for el in self.elemental_energies if el in chempots_df
+                },
                 "limits_wrt_el_refs": limits_wrt_el_refs,
             },
             4,
@@ -4999,7 +5179,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
 
         If the heatmap interpolation looks odd (e.g. striation effects),
         generally this can be easily solved by setting ``n_points`` (via
-        ``**kwargs``) to a higher value (default = 1000).
+        ``**kwargs``) to a higher value (default = 10000 for heatmap plotting).
 
         If using the default colour map (``batlow``) in publications, please
         consider citing: https://zenodo.org/records/8409685
@@ -5011,9 +5191,11 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
         Args:
             dependent_element (str or Element):
                 The element for which the chemical potential is plotted as a
-                heatmap. If None (default), the last element in the bulk
-                composition formula is used (which corresponds to the most
-                electronegative element present).
+                heatmap. If None (default), the last element of the host
+                composition (in the order written in its formula, i.e.
+                ``Composition`` order) which is not in ``fixed_elements`` is
+                used (typically the most electronegative element, for
+                conventionally-ordered formulae).
             fixed_elements (dict):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{element: value}``; e.g. ``{"Li": -2}``) if the chemical
@@ -5086,8 +5268,9 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             **kwargs:
                 Additional keyword arguments to pass to
                 ``ChemicalPotentialGrid.get_grid()``, such as ``n_points``
-                (default = 1000) and ``cartesian`` (default = ``True`` for
-                heatmap plotting, to ensure smooth interpolation).
+                (default = 10,000 for heatmap plotting, rather than the
+                ``get_grid()`` default of 1000) and ``cartesian`` (default =
+                ``True`` for heatmap plotting, to ensure smooth interpolation).
 
         Returns:
             plt.Figure: The ``matplotlib`` ``Figure`` object.
@@ -5126,6 +5309,7 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
             "bulk_entry": self.bulk_entry,
             "parsed_folders": self.parsed_folders,
             "vasprun_paths": self.vasprun_paths,
+            "single_extrinsic_phase_limits": self.single_extrinsic_phase_limits,
         }
 
     @classmethod
@@ -5150,12 +5334,12 @@ class CompetingPhasesAnalyzer(_EntriesMixin, MSONable):
                     return ComputedEntry.from_dict(entry_or_dict)
             return entry_or_dict
 
-        cpa = cls(
+        cpa = cls(  # ``unstable_host`` & ``bulk_entry`` are re-determined from ``entries``
             composition=Composition.from_dict(d["composition"]),
             entries=[get_entry(entry) for entry in entries],
+            single_extrinsic_phase_limits=d.get("single_extrinsic_phase_limits", False),
+            check_compatibility=False,  # already checked (and warned) when first parsed
         )
-        cpa.unstable_host = d.get("unstable_host", cpa.unstable_host)
-        cpa.bulk_entry = get_entry(d.get("bulk_entry", cpa.bulk_entry))
         cpa.parsed_folders = d.get("parsed_folders", cpa.parsed_folders)
         cpa.vasprun_paths = d.get("vasprun_paths", cpa.vasprun_paths)
         return cpa
@@ -5263,10 +5447,9 @@ def plot_chempot_heatmap(
     dimensions to the chemical potential diagram and can be used as plot axes
     (see ``dependent_element`` / ``fixed_elements``). Note that extrinsic
     chemical potentials are unbounded at the poor (low) chemical potential
-    limit, and so by default the lower limit is set equal to 3 eV lower than
-    the lowest chemical potential bound, rounded down to the nearest integer.
-    This behavior can be controlled by setting ``xlim``, ``ylim`` and/or
-    ``cbar_range``.
+    limit, and so by default their lower axis limit is set to 3 eV below their
+    lowest chemical potential limit. This behavior can be controlled by setting
+    ``xlim``, ``ylim`` and/or ``cbar_range``.
 
     Note that due to an issue with ``matplotlib`` ``Stroke`` path effects,
     sometimes there can be odd holes in the whitespace around the chemical
@@ -5297,9 +5480,11 @@ def plot_chempot_heatmap(
             (and for which ``chempots`` corresponds to).
         dependent_element (str or Element):
             The element for which the chemical potential is plotted as a
-            heatmap. If None (default), the last element in the bulk
-            composition formula is used (which corresponds to the most
-            electronegative element present).
+            heatmap. If None (default), the last element of the host
+            composition (in the order written in its formula, i.e.
+            ``Composition`` order) which is not in ``fixed_elements`` is used
+            (typically the most electronegative element, for
+            conventionally-ordered formulae).
         fixed_elements (dict):
             A dictionary of chemical potentials to fix (in the format:
             ``{element: value}``; e.g. ``{"Li": -2}``) if the chemical
@@ -5394,6 +5579,7 @@ def plot_chempot_heatmap(
     default_min_limit = np.floor(
         min(
             *element_wise_min_limit.values(),
+            *(fixed_elements or {}).values(),  # e.g. (unbounded) extrinsic chempots fixed at low values
             min(xlim) if xlim else 0,
             min(ylim) if ylim else 0,
             min(cbar_range) if cbar_range else 0,
@@ -5407,6 +5593,16 @@ def plot_chempot_heatmap(
     )
 
     fixed_elements = fixed_elements or {}
+    chemsys_symbols = [el.symbol for el in cpd.elements]
+    if unknown_elements := [
+        str(el)
+        for el in [*fixed_elements, dependent_element]
+        if el is not None and str(el) not in chemsys_symbols
+    ]:
+        raise ValueError(
+            f"Element(s) {unknown_elements} in `fixed_elements` / `dependent_element` are not in the "
+            f"chemical system of the input chemical potentials ({chemsys_symbols})!"
+        )
     host_elements = list(composition.elements)
     extrinsic_elements = [el for el in cpd.elements if el not in host_elements]
     # ordered host-first, then extrinsic; used both for default ``dependent_element`` selection and
@@ -5414,12 +5610,24 @@ def plot_chempot_heatmap(
     ordered_variable_elements = [
         el for el in (*host_elements, *extrinsic_elements) if el.symbol not in fixed_elements
     ]
-    if dependent_element is None:  # default to the last non-fixed host element (i.e. the most
-        # electronegative anion in the bulk composition):
+    if dependent_element is None:  # default to the last non-fixed host element (typically the most
+        # electronegative anion, for conventionally-ordered formulae):
+        if all(el.symbol in fixed_elements for el in host_elements):
+            raise ValueError("All host elements are in `fixed_elements`, leaving no dependent element!")
         dependent_element = next(el for el in reversed(host_elements) if el.symbol not in fixed_elements)
     elif isinstance(dependent_element, str):
         dependent_element = Element(dependent_element)
     assert isinstance(dependent_element, Element)  # typing
+    if dependent_element.symbol in fixed_elements:
+        raise ValueError(
+            f"`dependent_element` ({dependent_element.symbol}) cannot also be fixed in `fixed_elements`!"
+        )
+    if dependent_element not in host_elements:  # only host chempots are constrained (dependent)
+        raise ValueError(
+            f"`dependent_element` ({dependent_element.symbol}) must be an element of the host composition "
+            f"({composition.reduced_formula}), as extrinsic chemical potentials are not determined by "
+            f"those of the other elements!"
+        )
     ordered_variable_elements.remove(dependent_element)
 
     # check dimensionality:
@@ -5429,6 +5637,14 @@ def plot_chempot_heatmap(
             "can use ``cpd = ChemicalPotentialDiagram(cpa.entries / "
             "entries_from_chempot_limits(chempots)); cpd.get_plot()`` to generate a line plot of the "
             "chemical potentials as shown in the doped competing phases tutorial."
+        )
+    if len(limits_wrt_el_refs) < len(host_elements):  # an (N-1)-D host region needs >= N limits (vertices)
+        warnings.warn(
+            f"Only {len(limits_wrt_el_refs)} chemical potential limit(s) are present in `chempots`, fewer "
+            f"than the {len(host_elements)} needed to enclose the stability region of the "
+            f"{len(host_elements)}-element host {composition.reduced_formula}, so the plotted stability "
+            f"region (bounded only by the competing phases in these limit names and the elemental "
+            f"references) is likely not physical!"
         )
     if len(cpd.elements) - len(fixed_elements) != 3:  # auto fix to centroid of stability region:
         info_message = (
@@ -5447,7 +5663,7 @@ def plot_chempot_heatmap(
         # additional constraints required to reduce to 3-D (after existing ``fixed_elements``):
         req_num_constraints = len(cpd.elements) - len(fixed_elements) - 3
         additional_fixed_elements = {
-            el.symbol: round(centroid[el.symbol], 4)
+            el.symbol: float(round(centroid[el.symbol], 4))
             for el in ordered_variable_elements[:req_num_constraints]
         }
         print(
@@ -5507,29 +5723,16 @@ def plot_chempot_heatmap(
         cbar = fig.colorbar(dep_mu, ax=ax)  # take colorbar space from ``ax`` only
 
         # Set plot limits and labels
-        xmax, ymax = points_inside.max(axis=0)
-        orig_xmin, orig_ymin = points_inside.min(axis=0)
+        def _axis_limits(i: int) -> tuple[float, float]:
+            axis_min, axis_max = points_inside[:, i].min(), points_inside[:, i].max()
+            unbounded = np.isclose(axis_min, default_min_limit)  # default_min_limit -> unbounded extrinsic
+            if unbounded:  # 3 eV below lowest limit, without padding:
+                axis_min = element_wise_min_limit[independent_elts[i].symbol] - 3
+            pad = 0.1 * abs(axis_max - axis_min) if padding is None else padding  # (0 is a valid choice)
+            return float(axis_min - (0 if unbounded else pad)), float(axis_max + pad)
 
-        if xlim is None:
-            x_padding = padding or 0.1 * abs(xmax - orig_xmin)
-            if np.isclose(orig_xmin, default_min_limit):  # default_min_limit -> unbounded extrinsic
-                xmin = element_wise_min_limit[independent_elts[0].symbol] - 3  # 3 eV below lowest limit
-                x_padding = padding or 0.1 * abs(xmax - xmin)  # padding based on updated xmin
-            else:
-                xmin = orig_xmin - x_padding
-            xlim = (float(xmin), float(xmax + x_padding))
-
-        if ylim is None:
-            y_padding = padding or 0.1 * abs(ymax - orig_ymin)
-            if np.isclose(orig_ymin, default_min_limit):  # default_min_limit -> unbounded extrinsic
-                ymin = element_wise_min_limit[independent_elts[1].symbol] - 3  # 3 eV below lowest limit
-                y_padding = padding or 0.1 * abs(ymax - ymin)  # padding based on updated ymin
-            else:
-                ymin = orig_ymin - y_padding
-            ylim = (float(ymin), float(ymax + y_padding))
-
-        ax.set_xlim(*xlim)
-        ax.set_ylim(*ylim)
+        ax.set_xlim(*(xlim if xlim is not None else _axis_limits(0)))
+        ax.set_ylim(*(ylim if ylim is not None else _axis_limits(1)))
         cbar.set_label(rf"$\Delta\mu$ ({dependent_element.symbol}) (eV)")
         ax.set_xlabel(rf"$\Delta\mu$ ({independent_elts[0].symbol}) (eV)")
         ax.set_ylabel(rf"$\Delta\mu$ ({independent_elts[1].symbol}) (eV)")
@@ -5583,7 +5786,7 @@ def _plot_competing_phase_lines(
                 if np.any(np.all(np.isclose(host_domains, chempot_coords), axis=1))  # (M, k)
             ]
         )
-        if domain_pts.size < 2:
+        if len(domain_pts) < 2:
             continue  # not a stable bordering phase
 
         try:
@@ -5595,6 +5798,8 @@ def _plot_competing_phase_lines(
                 )  # handle fixed elements by intersecting with planes
         except ValueError:
             continue  # no intersection with plane, skip to next phase
+        if len(domain_pts) < 2:
+            continue  # borders the host at just a single point in the fixed-element plane(s); no line
 
         # Fit line function, plot and get intersections:
         formula_x_vals = domain_pts[:, cpd.elements.index(independent_elts[0])]
@@ -5714,8 +5919,12 @@ def _get_bulk_comp_from_chempots(chempots: dict) -> str | None:
     If multiple compositions are present in every limit name (e.g. extrinsic
     chempots where an extrinsic competing phase borders the host stability
     region at every limit, or single-limit systems where this is every listed
-    composition), the bulk composition is taken as that appearing earliest in
-    the limit names, then with the fewest elements, then alphabetically.
+    composition), the bulk composition is preferentially taken as one whose
+    elements all also appear in the other (not-in-every-limit) phases (unlike
+    such an extrinsic phase, which contains the extrinsic element; e.g.
+    ``La2Zr2O7`` for La-doped ``ZrO2``, which can be listed first in the limit
+    names), then that appearing earliest in the limit names, then with the
+    fewest elements, then alphabetically.
 
     Returns ``None`` if the bulk composition cannot be determined (e.g. no
     shared composition in the limit names, or non-composition limit names).
@@ -5723,9 +5932,15 @@ def _get_bulk_comp_from_chempots(chempots: dict) -> str | None:
     try:
         limit_comps = [name.split("-") for name in chempots["limits"]]
         common = set.intersection(*(set(comps) for comps in limit_comps))
+        other_elements = (  # elements in the other (not-in-every-limit) phases, only needed for ties
+            set().union(*(Composition(c).elements for comps in limit_comps for c in set(comps) - common))
+            if len(common) > 1
+            else set()
+        )
         bulk_comp = min(  # raises if ``common`` is empty or contains non-composition strings -> None
             common,
             key=lambda comp: (
+                not set(Composition(comp).elements) <= other_elements,  # extrinsic phases deprioritised
                 min(comps.index(comp) for comps in limit_comps),  # earliest position in limit names
                 len(Composition(comp).elements),  # fewest elements
                 comp,  # alphabetically
@@ -5862,7 +6077,7 @@ def get_X_rich_poor_limit(
         tied[0]
         if len(tied) == 1
         # edge case handling; should very rarely get to this point (unless dealing w/tiny chempot ranges):
-        else extremum_fn(sorted(tied, key=lambda lim: (tuple(limits[lim][elt] for elt in el_order), lim)))
+        else extremum_fn(tied, key=lambda lim: (tuple(limits[lim][elt] for elt in el_order), lim))
     )
 
     if warn_if_multiple:
