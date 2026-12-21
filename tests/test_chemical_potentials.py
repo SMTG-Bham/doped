@@ -2193,6 +2193,59 @@ class ExtrinsicCompetingPhasesTestCase(unittest.TestCase):  # same setUp and tea
         ]
         self._check_cp_to_cpa_combinations("Na2FePO4F", ["Na", "Fe", "P", "O", "F"], ["K", "In"], cases)
 
+    def test_single_letter_extrinsic_element_single_phase_limits(self):
+        """
+        Extrinsic elements matched by composition rather than formula substring
+        (e.g. "S" in "SnO2", which would cause issues).
+
+        Also tests ``Element`` input for ``extrinsic``.
+        """
+        cp = chemical_potentials.CompetingPhases(
+            "SnO2",
+            extrinsic=Element("S"),
+            single_extrinsic_phase_limits=True,
+            energy_above_hull=0,
+            api_key=api_key,
+        )
+        assert cp.extrinsic_elements == ["S"]
+        assert any(entry.is_element for entry in cp.extrinsic_entries)
+        assert any(not entry.is_element for entry in cp.extrinsic_entries)  # e.g. SnS
+        assert len({entry.data["doped_name"] for entry in cp.entries}) == len(cp.entries)
+
+    def test_unstable_host_codoping(self):
+        """
+        ``codoping=True`` with a host which is unstable on the Materials
+        Project, beyond the ``energy_above_hull`` window; the host is
+        downshifted to the hull to determine the extrinsic competing phases.
+        """
+        with warnings.catch_warnings(record=True) as w:
+            cp = chemical_potentials.CompetingPhases(
+                "Zr2O", extrinsic=["La", "Y"], codoping=True, energy_above_hull=0, api_key=api_key
+            )
+        _print_warning_info(w)  # for debugging
+        assert any("is not stable with respect to competing phases" in str(wn.message) for wn in w)
+        assert cp.MP_bulk_computed_entry.data["energy_above_hull"] > 0  # not downshifted itself
+        assert cp.MP_bulk_computed_entry in cp.intrinsic_entries
+        assert {"La", "Y"} <= {entry.name for entry in cp.extrinsic_entries}
+        assert any(not entry.is_element for entry in cp.extrinsic_entries)
+
+    def test_codoping_host_structure_input(self):
+        """
+        ``codoping=True`` should retain the host structure handling (only the
+        input host structure, no other host polymorphs).
+        """
+        struct = Structure.from_file(os.path.join(EXAMPLE_DIR, "CdTe/relaxed_primitive_POSCAR"))
+        cp = chemical_potentials.CompetingPhases(
+            struct, extrinsic=["Cu", "Cl"], codoping=True, api_key=api_key
+        )
+        host_entries = [entry for entry in cp.entries if entry.name == "CdTe"]
+        assert len(host_entries) == 1
+        assert host_entries[0].structure == struct
+        assert not any(
+            set(entry.composition.elements) <= set(struct.elements) for entry in cp.extrinsic_entries
+        )
+        assert {"Cu", "Cl"} <= {el.symbol for entry in cp.extrinsic_entries for el in entry.composition}
+
 
 class ChemPotAnalyzerTestCase(unittest.TestCase):
     def setUp(self):
@@ -2619,6 +2672,22 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
         ):
             chemical_potentials.CompetingPhasesAnalyzer("ZrO2", entries_no_o2)
 
+    def test_from_entries_combined_duplicates(self):
+        """
+        Combining entries from multiple analyzers with overlapping phases drops
+        the duplicate calculations, without modifying the input entries.
+        """
+        source_names = list(self.ZrO2_cpa.entries_dict), list(self.La_ZrO2_cpa.entries_dict)
+        source_entries = self.ZrO2_cpa.entries + self.La_ZrO2_cpa.entries
+        cpa = chemical_potentials.CompetingPhasesAnalyzer("ZrO2", source_entries)
+        assert list(cpa.entries_dict) == list(self.La_ZrO2_cpa.entries_dict)  # unique names, no KeyError
+        assert cpa.chempots == self.La_ZrO2_cpa.chempots
+        assert (list(self.ZrO2_cpa.entries_dict), list(self.La_ZrO2_cpa.entries_dict)) == source_names
+        assert not any(entry is orig for entry in cpa.entries for orig in source_entries)  # copied
+        assert all(  # plain floats (not ``np.float64``) for clean ``repr``s
+            type(mu) is float for limit in cpa.chempots["limits"].values() for mu in limit.values()
+        )
+
     def test_unstable_host_chempots(self):
         """
         Test the chemical potentials parsing when the host phase is unstable.
@@ -2922,6 +2991,72 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
 
             cpa = chemical_potentials.CompetingPhasesAnalyzer("ZrO2", tmp_dir)
             assert len(cpa.vasprun_paths) == 3
+
+    def test_subfolder_dot_ignores_nested_outputs(self):
+        """
+        ``subfolder="."`` should only parse outputs directly in the phase
+        folders, not nested ones (e.g. ``kpoint_converge`` calculations).
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for phase in ["ZrO2_EaH_0.0", "Zr_EaH_0.0", "O2_EaH_0.0"]:
+                vasprun_path = os.path.join(self.ZrO2_path, phase, "vasp_std", "vasprun.xml.gz")
+                for dest_dir in [phase, f"{phase}/kpoint_converge/k1,1,1"]:
+                    os.makedirs(os.path.join(tmp_dir, dest_dir), exist_ok=True)
+                    shutil.copy2(vasprun_path, os.path.join(tmp_dir, dest_dir, "vasprun.xml.gz"))
+
+            cpa = chemical_potentials.CompetingPhasesAnalyzer("ZrO2", tmp_dir, subfolder=".")
+            assert len(cpa.vasprun_paths) == len(cpa.entries) == 3
+            assert not any("kpoint_converge" in path for path in cpa.vasprun_paths)
+
+    def test_vasprun_list_without_gz_suffix(self):
+        """
+        Listed ``vasprun.xml`` paths for which only the ``.gz`` file exists
+        should be parsed, with the default (automatic) ``processes`` choice.
+        """
+        vasprun_paths = [path.removesuffix(".gz") for path in self.ZrO2_cpa.vasprun_paths]
+        cpa = chemical_potentials.CompetingPhasesAnalyzer("ZrO2", vasprun_paths)
+        assert len(cpa.entries) == len(self.ZrO2_cpa.entries)
+
+    def test_entries_input_not_reordered_and_plain_entries(self):
+        r"""
+        The input ``entries`` list should not be re-ordered, and plain
+        ``ComputedEntry``\s (no structures) with mismatching ``ISIF`` should be
+        parsed fine.
+        """
+        entries = deepcopy(self.ZrO2_cpa.entries)[::-1]
+        entry_ids = [id(entry) for entry in entries]
+        chemical_potentials.CompetingPhasesAnalyzer("ZrO2", entries)
+        assert entry_ids == [id(entry) for entry in entries]
+
+        plain_entries = [
+            ComputedEntry(entry.composition, entry.energy, data=deepcopy(entry.data)) for entry in entries
+        ]
+        plain_entries[1].data["incar"]["ISIF"] = 7  # mismatching ``ISIF``, with unknown cell volumes
+        cpa = chemical_potentials.CompetingPhasesAnalyzer("ZrO2", plain_entries)
+        assert cpa.chempots == self.ZrO2_cpa.chempots
+
+    def test_single_extrinsic_phase_limits_stored_and_serialised(self):
+        """
+        ``single_extrinsic_phase_limits`` should be retained upon reloading,
+        ``chempots_df`` should match ``chempots`` after re-calculating, and
+        only the considered elements should be in ``elemental_refs``.
+        """
+        cpa = chemical_potentials.CompetingPhasesAnalyzer(
+            "ZrO2", self.La_ZrO2_path, single_extrinsic_phase_limits=True
+        )
+        single_limits = ["ZrO2-O2-La2Zr2O7", "Zr3O-ZrO2-La2Zr2O7"]
+        assert list(cpa.chempots["limits"]) == list(cpa.chempots_df.index) == single_limits
+        assert set(cpa.chempots["elemental_refs"]) == {"Zr", "O", "La"}
+
+        cpa.to_json("cpa.json")
+        reloaded_cpa = chemical_potentials.CompetingPhasesAnalyzer.from_json("cpa.json")
+        assert reloaded_cpa.single_extrinsic_phase_limits
+        assert reloaded_cpa.chempots == cpa.chempots
+
+        cpa.calculate_chempots(sort_by="Zr", verbose=False)  # default joint approach
+        assert list(cpa.chempots_df.index) == list(cpa.chempots["limits"])
+        assert list(cpa.chempots["limits"]) == ["La2Zr2O7-Zr3O-ZrO2", "La2Zr2O7-ZrO2-O2"]  # Zr-rich first
+        assert cpa.chempots_df["Zr"].is_monotonic_decreasing
 
     def test_find_calc_outputs_shared_helper(self):
         """
@@ -3541,6 +3676,22 @@ class TestChemicalPotentialGrid(unittest.TestCase):
         with pytest.raises(ValueError) as exc:
             self.Sn_in_Cs2AgBiBr6_ncl_cpa.plot_chempot_heatmap(fixed_elements={"Cd": -0.5})
         assert "not in list" in str(exc.value)
+
+    def test_chempot_heatmap_extrinsic_dependent_element_error(self):
+        with pytest.raises(ValueError) as exc:
+            self.Sn_in_Cs2AgBiBr6_ncl_cpa.plot_chempot_heatmap(dependent_element="Sn")
+        assert "`dependent_element` (Sn) must be an element of the host composition" in str(exc.value)
+
+    def test_chempot_heatmap_low_fixed_extrinsic_chempot_and_zero_padding(self):
+        # extrinsic chempots are unbounded at the poor limit, so can be fixed below all chempot limits:
+        heatmap_kwargs = {"fixed_elements": {"Sn": -12, "Ag": -0.2}, "dependent_element": "Br"}
+        fig = self.Sn_in_Cs2AgBiBr6_std_cpa.plot_chempot_heatmap(**heatmap_kwargs)
+        zero_padding_fig = self.Sn_in_Cs2AgBiBr6_std_cpa.plot_chempot_heatmap(**heatmap_kwargs, padding=0)
+        for get_lim in ("get_xlim", "get_ylim"):  # ``padding = 0`` should not be treated as unset
+            lim, zero_padding_lim = (getattr(f.axes[0], get_lim)() for f in (fig, zero_padding_fig))
+            assert lim[0] < zero_padding_lim[0] < zero_padding_lim[1] < lim[1]
+        plt.close(fig)
+        plt.close(zero_padding_fig)
 
     def test_chempot_heatmap_5D_w_fixed_elements_error(self):
         # ``Sn_in_Cs2AgBiBr6_ncl_cpa`` is 5-D (Cs, Ag, Bi, Br, Sn); fixing 3 elements leaves only
