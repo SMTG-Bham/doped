@@ -98,8 +98,6 @@ Equilibrium bond lengths (in Å) of the diatomic gaseous elements, used when
 generating molecule-in-a-box structures.
 """
 
-# TODO: Use Codex and Claude to review the full new module
-
 MPRESTER_PROPERTY_DATA = (
     "material_id",  # populated in ``entry.data``; needed to map entries to summary docs
     "formula_pretty",
@@ -3287,9 +3285,10 @@ class ChemicalPotentialGrid(MSONable):
                 multinary systems, as the points shared between simplices are
                 only kept once. The exact vertices themselves are also included
                 if ``include_vertices`` is ``True`` (default). Default is 1000.
-                Note that large values (>= 1e5) with multinary systems can
-                explode, crashing system memory (especially with
-                ``cartesian=True``).
+                Note that with ``cartesian=True``, the grid is first generated
+                over the full range of each chemical potential, which can be
+                orders of magnitude more points for multinary systems, so large
+                values (>= 1e5) can then exhaust system memory.
             fixed_elements (dict | None):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{column_name: value}``; e.g. ``{"Li": -2}``), if a reduced /
@@ -3519,9 +3518,10 @@ class ChemicalPotentialGrid(MSONable):
                 shared between simplices are only kept once. The exact vertices
                 of the constrained subspace are also included if
                 ``include_vertices`` is ``True`` (default). Default is 1000.
-                Note that large values (>= 1e5) with multinary systems can
-                explode, crashing system memory (especially with
-                ``cartesian=True``).
+                Note that with ``cartesian=True``, the grid is first generated
+                over the full range of each chemical potential, which can be
+                orders of magnitude more points for multinary systems, so large
+                values (>= 1e5) can then exhaust system memory.
             cartesian (bool):
                 Whether to generate the grid in Cartesian coordinates. If
                 ``False`` (default), the grid is generated in barycentric

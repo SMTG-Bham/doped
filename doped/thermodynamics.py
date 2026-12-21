@@ -7436,8 +7436,12 @@ class FermiSolver(MSONable):
                 addition to the chemical potential limit vertices themselves.
                 This sets the grid density, and so is only an estimate of the
                 output grid size (with any duplicate / overlapping points
-                dropped). Note that large values (>= 1e5) with multinary
-                systems can explode, crashing system memory. Default is 100.
+                dropped). Note that the runtime and memory use scale with the
+                number of grid points times the number of defects, so large
+                values (>= 1e5) can be slow and exhaust system memory;
+                particularly with ``cartesian=True`` for multinary systems,
+                where the grid is first generated over the full range of each
+                chemical potential. Default is 100.
             annealing_temperature (float | None):
                 Temperature in Kelvin at which to calculate the high
                 temperature (fixed) total defect concentrations, which should
