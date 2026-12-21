@@ -38,7 +38,15 @@ from doped.chemical_potentials import CompetingPhases, CompetingPhasesAnalyzer
 from doped.core import _get_defect_supercell
 from doped.generation import DefectsGenerator
 from doped.io import get_calculation_outputs
-from doped.io.gpaw.inputs import DefectDictSet, DefectRelaxSet, DefectsSet, default_gpaw_settings
+from doped.io.gpaw.inputs import (
+    DefectDictSet,
+    DefectRelaxSet,
+    DefectsSet,
+    SOCSet,
+    SOCSinglePointSet,
+    default_gpaw_settings,
+    write_input_sets,
+)
 from doped.io.gpaw.outputs import (
     _find_gpaw_output,
     _get_band_edges,
@@ -51,6 +59,7 @@ from doped.io.gpaw.outputs import (
     get_potentials_from_input,
     load_eigenvalue_outputs,
 )
+from doped.io.gpaw.soc import run_soc_calculation
 from doped.io.inputs import _get_bulk_folder_name
 from doped.io.outputs import nelect_from_eigenvalues
 from doped.parsing import DefectParser, DefectsParser, _handle_charge_correction_errors
@@ -2023,8 +2032,7 @@ def test_gpaw_competing_phase_inputs(gpaw_phase_inputs, tmp_path):
         assert phase_set.gpaw_settings["occupations"] == {"name": "fermi-dirac", "width": 0.03}
         assert not phase_set.gpaw_settings["spinpol"]
         assert "initial_magnetic_moments" not in phase_set.gpaw_settings
-    with pytest.raises(NotImplementedError, match="SOC"):
-        cp.get_singlepoint_sets(soc=True)
+    assert all(isinstance(s, SOCSinglePointSet) for s in cp.get_singlepoint_sets(soc=True).values())
 
 
 def test_gpaw_competing_phase_convergence_inputs(gpaw_phase_inputs, tmp_path):
@@ -2382,10 +2390,245 @@ def test_gpaw_staged_failure_stops_handoff(gpaw_staged_workflow, tmp_path):
     gpaw = pytest.importorskip("gpaw")
     _, inputs = gpaw_staged_workflow
     original = inputs["v_Mg_-2"]
-    staged = DefectRelaxSet(original.structure, charge_state=-2, gpaw_settings=original.gpaw_settings)
+    staged = DefectRelaxSet(
+        original.structure, charge_state=-2, gpaw_settings=original.gpaw_settings, soc=True
+    )
     staged.stages["gpaw_gam"].gpaw_settings["maxiter"] = 1
     staged.write_input(tmp_path)
     with contextlib.chdir(tmp_path), pytest.raises(gpaw.KohnShamConvergenceError):
         runpy.run_path("run.py")
     assert not (tmp_path / "gpaw_std/relaxed.gpw").exists()
     assert not (tmp_path / "gpaw_std/relax.traj").exists()
+    assert not (tmp_path / "gpaw_soc/soc.json.gz").exists()
+
+
+@pytest.fixture(scope="module")
+def gpaw_soc_gaas(tmp_path_factory):
+    """
+    Run the generated scalar + non-SCF SOC driver on real GaAs.
+    """
+    pytest.importorskip("gpaw")
+    root = tmp_path_factory.mktemp("gpaw_soc_gaas")
+    structure = AseAtomsAdaptor.get_structure(bulk("GaAs", "zincblende", a=5.65))
+    settings = {
+        "mode": {"name": "pw", "ecut": 250},
+        "xc": "PBE",
+        "spinpol": False,
+        "kpts": {"size": (2, 2, 2), "gamma": True},
+        "nbands": 20,
+        "occupations": {"name": "fermi-dirac", "width": 0.0},
+        "convergence": {"bands": "all"},
+    }
+    inputs = SOCSinglePointSet(structure, gpaw_settings=settings)
+    inputs.write_input(str(root))
+    with contextlib.chdir(root):
+        runpy.run_path("run.py")
+    return root, get_calculation_outputs(root, calculator="gpaw")
+
+
+def test_gpaw_soc_native_energy_and_projections(gpaw_soc_gaas):
+    """
+    Check the actual SOC band shifts, energy reference and PAW sum rule.
+    """
+    from gpaw.spinorbit import soc_eigenstates
+
+    from doped.io.gpaw.outputs import _open_gpaw_restart
+
+    root, outputs = gpaw_soc_gaas
+    scalar = get_calculation_outputs(root / "singlepoint.gpw", calculator="gpaw")
+    with _open_gpaw_restart(root / "singlepoint.gpw", txt=None) as calc:
+        zero = soc_eigenstates(calc, scale=0, zora=True)
+        soc = soc_eigenstates(calc, zora=True)
+    correction = soc.calculate_band_energy() - zero.calculate_band_energy()
+    assert abs(correction) > 1e-4
+    assert outputs.energy == pytest.approx(scalar.energy + correction, abs=1e-8)
+    assert np.max(np.abs(soc.eigenvalues() - zero.eigenvalues())) > 0.01
+    np.testing.assert_allclose(outputs.eigenvalues[Spin.up][..., 0], soc.eigenvalues(), atol=1e-10)
+    np.testing.assert_allclose(
+        outputs.projected_eigenvalues[Spin.up].sum(axis=1),
+        2 * scalar.projected_eigenvalues[Spin.up].sum(axis=1),
+        atol=1e-8,
+    )
+    assert _is_noncollinear(outputs)
+    assert nelect_from_eigenvalues(
+        outputs.eigenvalues, outputs.kpoint_weights, noncollinear=True
+    ) == pytest.approx(outputs.nelect)
+    np.testing.assert_allclose(outputs.magnetization, 0, atol=1e-6)
+    for key in ("site_potentials", "planar_averaged_potentials"):
+        if key == "site_potentials":
+            np.testing.assert_allclose(getattr(outputs, key), getattr(scalar, key))
+        else:
+            for axis in range(3):
+                np.testing.assert_allclose(getattr(outputs, key)[axis], getattr(scalar, key)[axis])
+
+
+def test_gpaw_soc_output_routes(gpaw_soc_gaas, tmp_path):
+    """
+    SOC discovery, lazy eigenvalues, relocation and potentials use the saved
+    result.
+    """
+    root, outputs = gpaw_soc_gaas
+    assert _find_gpaw_output(root).endswith("gpaw_soc/soc.json.gz")
+    direct = get_calculation_outputs(root / "gpaw_soc/soc.json.gz", calculator="gpaw")
+    assert direct.energy == outputs.energy
+    assert get_competing_phase_entry(root).energy == outputs.energy
+    assert (
+        get_calculation_outputs(root, calculator="gpaw", parse_projected_eigen=False).projected_eigenvalues
+        is None
+    )
+    lazy = load_eigenvalue_outputs(root)
+    np.testing.assert_allclose(lazy.projected_eigenvalues[Spin.up], outputs.projected_eigenvalues[Spin.up])
+    assert lazy.site_potentials is None
+    shutil.copyfile(root / "gpaw_soc/soc.json.gz", tmp_path / "soc.json.gz")
+    reloaded = get_calculation_outputs(tmp_path, calculator="gpaw")
+    assert reloaded.energy == outputs.energy
+    assert pickle.loads(pickle.dumps(reloaded)).energy == outputs.energy
+    np.testing.assert_allclose(get_gpaw_site_potentials(tmp_path), outputs.site_potentials)
+    for axis, potential in get_gpaw_planar_averaged_potential(tmp_path).items():
+        np.testing.assert_allclose(potential, outputs.planar_averaged_potentials[int(axis)])
+    with pytest.raises(NotImplementedError, match="SOC"):
+        get_fermi_dos(root)
+
+
+def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
+    """
+    Run Gamma/full-k/SOC and the corresponding static bulk SOC reference.
+    """
+    _, original = gpaw_staged_workflow
+    inputs = DefectsSet(
+        original.defect_entries,
+        gpaw_settings=original.gpaw_settings,
+        gamma_pre_relax=True,
+        soc=True,
+        soc_settings={"theta": 30, "phi": 45},
+    )
+    inputs.write_files(tmp_path, rattle=False, processes=1)
+    restored = DefectsSet.from_json(tmp_path / inputs.json_name)
+    assert restored.soc
+    assert restored.soc_settings == inputs.soc_settings
+    for name in ("v_Mg_-2", "MgO_bulk"):
+        with contextlib.chdir(tmp_path / name):
+            runpy.run_path("run.py")
+    parser = DefectsParser(
+        output_path=tmp_path,
+        calculator="gpaw",
+        dielectric=9.9934,
+        processes=1,
+        json_filename=False,
+        error_tolerance=10,
+    )
+    assert set(parser.defect_dict) == {"v_Mg_-2"}
+    entry = parser.defect_dict["v_Mg_-2"]
+    assert entry.charge_state == -2
+    assert entry.calculation_metadata["mismatching_gpaw_parameters"] is False
+    assert "gpaw_soc" in entry.calculation_metadata["defect_path"]
+    assert entry.sc_entry.energy == get_calculation_outputs(tmp_path / "v_Mg_-2", calculator="gpaw").energy
+    assert (
+        entry.bulk_entry.energy == get_calculation_outputs(tmp_path / "MgO_bulk", calculator="gpaw").energy
+    )
+
+
+def test_gpaw_soc_competing_phases(gpaw_phase_inputs, tmp_path):
+    """
+    Recompute SOC for every phase and parse each final result only once.
+    """
+    sets = gpaw_phase_inputs.get_singlepoint_sets(
+        output_path=tmp_path,
+        subfolder=".",
+        soc=True,
+        gpaw_settings={"xc": "PBE", "mode": {"name": "pw", "ecut": 300}, "kpts": (2, 2, 2)},
+    )
+    write_input_sets(sets)
+    for folder in sets:
+        with contextlib.chdir(folder):
+            runpy.run_path("run.py")
+    analyser = CompetingPhasesAnalyzer("MgO", entries=tmp_path, calculator="gpaw", processes=1)
+    assert len(analyser.entries) == 3
+    assert all("doped_soc" in e.data["gpaw_parameters"] for e in analyser.entries)
+    assert len(analyser.chempots["limits"]) == 2
+    oxygen_folder = next(
+        Path(folder) for folder, s in sets.items() if s.structure.composition.reduced_formula == "O2"
+    )
+    rotated = run_soc_calculation(oxygen_folder / "singlepoint.gpw", tmp_path / "rotated_soc", theta=90)
+    np.testing.assert_allclose(rotated.magnetization, [2, 0, 0], atol=1e-3)
+    assert rotated.structure.site_properties["final_magmom"][0][0] > 0.2
+
+
+def test_gpaw_soc_input_validation(gpaw_soc_gaas, tmp_path):
+    """
+    Invalid SOC options fail before writing and scalar inputs remain
+    selectable.
+    """
+    from gpaw import GPAW, PW
+    from gpaw.external import ConstantPotential
+
+    root, _ = gpaw_soc_gaas
+    structure = Structure.from_file(root / "structure.cif")
+    for options, error in [
+        ({"unknown": 1}, TypeError),
+        ({"theta": np.nan}, ValueError),
+        ({"zora": 1}, TypeError),
+    ]:
+        with pytest.raises(error):
+            SOCSet("missing.gpw", options).write_input(tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+    with pytest.raises(NotImplementedError, match="fixmagmom"):
+        SOCSinglePointSet(structure, gpaw_settings={"occupations": {"fixmagmom": True}})
+    with pytest.raises(ValueError, match="soc_settings requires"):
+        DefectRelaxSet(structure, soc_settings={"theta": 90})
+    single = DefectRelaxSet(
+        structure, gpaw_settings={"kpts": (2, 2, 2), "xc": "PBE"}, soc=True, gamma_pre_relax=False
+    )
+    assert list(single.stages) == ["gpaw_std", "gpaw_soc"]
+    assert _find_gpaw_output(root, subfolder=".").endswith("singlepoint.gpw")
+    legacy_atoms = bulk("Si", "diamond", a=5.43)
+    legacy_atoms.calc = GPAW(mode=PW(150), xc="PBE", external=ConstantPotential(0), txt=None)
+    legacy_atoms.get_potential_energy()
+    legacy_atoms.calc.write(tmp_path / "legacy.gpw")
+    legacy_atoms.calc = None
+    with pytest.raises(NotImplementedError, match="new GPAW"):
+        run_soc_calculation(tmp_path / "legacy.gpw", tmp_path / "legacy_soc")
+    with pytest.raises(ValueError, match=r"scalar \.gpw"):
+        run_soc_calculation(root, tmp_path / "repeated")
+
+
+def test_gpaw_soc_hybrid_singlepoint(tmp_path):
+    """
+    The default hybrid family can also supply the native non-SCF SOC subspace.
+    """
+    pytest.importorskip("gpaw")
+    structure = AseAtomsAdaptor.get_structure(bulk("Si", "diamond", a=5.43))
+    inputs = SOCSinglePointSet(structure, gpaw_settings={"mode": {"name": "pw", "ecut": 200}, "nbands": 8})
+    inputs.write_input(str(tmp_path))
+    with contextlib.chdir(tmp_path):
+        runpy.run_path("run.py")
+    outputs = get_calculation_outputs(tmp_path, calculator="gpaw")
+    assert outputs.run_metadata["gpaw_parameters"]["xc"]["name"] == "HSE06"
+    assert outputs.run_metadata["non_scf_soc"]["version"] == 1
+
+
+def test_gpaw_soc_finite_smearing_energy(tmp_path):
+    """
+    A metallic Cu calculation with finite entropy verifies the force-theorem
+    extrapolated energy independently from the Fermi-Dirac entropy formula.
+    """
+    from scipy.special import xlogy
+
+    _band_edge_calculation(
+        "Cu",
+        tmp_path / "scalar",
+        kpts={"size": (2, 2, 2), "gamma": True},
+        occupations={"name": "fermi-dirac", "width": 0.2},
+    )
+    scalar = get_calculation_outputs(tmp_path / "scalar", calculator="gpaw")
+    soc = run_soc_calculation(tmp_path / "scalar", tmp_path / "soc")
+
+    def band_plus_half_entropy(outputs, degeneracy):
+        energy, occupation = np.moveaxis(outputs.eigenvalues[Spin.up], -1, 0)
+        entropy = 0.2 * (xlogy(occupation, occupation) + xlogy(1 - occupation, 1 - occupation))
+        return degeneracy * (outputs.kpoint_weights @ (occupation * energy + entropy / 2).sum(axis=1))
+
+    components = soc.run_metadata["non_scf_soc"]
+    assert abs(components["reference_band_entropy_extrapolation"][1]) > 0.01
+    expected = scalar.energy + band_plus_half_entropy(soc, 1) - band_plus_half_entropy(scalar, 2)
+    assert soc.energy == pytest.approx(expected, abs=1e-6)

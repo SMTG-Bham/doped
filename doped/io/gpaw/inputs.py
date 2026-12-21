@@ -16,6 +16,7 @@ from pymatgen.io.vasp.inputs import Kpoints
 from pymatgen.util.typing import PathLike
 
 from doped.core import DefectEntry, _get_bulk_supercell, _get_defect_supercell
+from doped.io.gpaw.soc import _soc_settings
 from doped.io.inputs import DefectsSetBase, _get_bulk_folder_name, _get_competing_phase_magnetization
 
 if TYPE_CHECKING:
@@ -338,6 +339,132 @@ print(f"Final Energy: {{energy}} eV")
 """
 
 
+def _soc_scalar_settings(gpaw_settings: dict | None) -> dict:
+    """
+    Validate scalar-source overrides without changing the user's numerical
+    settings.
+
+    Empty-band/subspace convergence remains a calculation choice.
+    """
+    settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
+    mode = settings.get("mode", {})
+    if isinstance(mode, dict) and mode.get("soc"):
+        raise ValueError("Non-SCF SOC needs a scalar source; omit mode['soc'] and use soc=True.")
+    if (settings.get("occupations") or {}).get("fixmagmom"):
+        raise NotImplementedError("Non-SCF SOC requires a common Fermi level; fixmagmom is unsupported.")
+    return settings
+
+
+class SOCSet:
+    """
+    Generate a non-SCF SOC post-processing script for a scalar GPAW restart.
+    """
+
+    def __init__(self, source: PathLike, soc_settings: dict | None = None):
+        """
+        Args:
+            source (PathLike):
+                Scalar restart, relative to the SOC calculation directory.
+            soc_settings (dict):
+                Optional ``theta`` / ``phi`` angles (degrees), and ``zora``
+                (bool). See :func:`doped.io.gpaw.soc.run_soc_calculation`.
+        """
+        self.source = os.fspath(source)
+        self.soc_settings = _soc_settings(soc_settings)
+
+    def _generate_script(self, structure_filename: str = "structure.cif") -> str:
+        """
+        Generate the SOC script; the geometry is read from the scalar source.
+        """
+        settings = _soc_settings(self.soc_settings)
+        return (
+            "from doped.io.gpaw.soc import run_soc_calculation\n\n"
+            f"outputs = run_soc_calculation({self.source!r}, **{settings!r})\n"
+            'print(f"Non-SCF SOC energy: {outputs.energy} eV")\n'
+        )
+
+    def write_input(
+        self, output_path: PathLike, filename: str | None = None, make_dir_if_not_present: bool = True
+    ) -> None:
+        """
+        Write ``soc.py``; run it inside the SOC calculation directory.
+        """
+        script = self._generate_script()
+        root = Path(output_path)
+        if make_dir_if_not_present:
+            root.mkdir(parents=True, exist_ok=True)
+        (root / (filename or "soc.py")).write_text(script)
+
+
+class SOCSinglePointSet(DefectDictSet):
+    """
+    A static scalar GPAW reference followed by non-SCF SOC post-processing.
+    """
+
+    def __init__(
+        self,
+        structure: Structure,
+        charge_state: int = 0,
+        gpaw_settings: dict | None = None,
+        soc_settings: dict | None = None,
+        relax_cell: bool = False,
+    ):
+        """
+        Use the DefectDictSet arguments and optional SOC settings.
+        """
+        super().__init__(
+            structure,
+            charge_state,
+            _soc_scalar_settings(gpaw_settings),
+            calculation_type="singlepoint",
+            relax_cell=relax_cell,
+        )
+        self.soc_set = SOCSet("../singlepoint.gpw", soc_settings)
+
+    def write_input(
+        self,
+        output_path: str,
+        filename: str | None = None,
+        make_dir_if_not_present: bool = True,
+        rattle: bool = False,
+        stdev: float | None = None,
+        d_min: float | None = None,
+    ) -> None:
+        """
+        Write the scalar single point, ``gpaw_soc/soc.py`` and ``run.py``.
+        """
+        self.soc_set._generate_script()
+        if filename is not None:
+            raise ValueError(
+                "SOC single points use singlepoint.py and run.py; filename cannot be overridden."
+            )
+        super().write_input(
+            output_path,
+            make_dir_if_not_present=make_dir_if_not_present,
+            rattle=rattle,
+            stdev=stdev,
+            d_min=d_min,
+        )
+        root = Path(output_path)
+        self.soc_set.write_input(root / "gpaw_soc")
+        (root / "run.py").write_text("""from contextlib import chdir
+from pathlib import Path
+from runpy import run_path
+from gpaw.mpi import world
+
+root = Path(__file__).resolve().parent
+with chdir(root):
+    result = run_path("singlepoint.py")
+    result["atoms"].calc = None
+    if hasattr(result["calc"], "close"):
+        result["calc"].close()
+world.barrier()
+with chdir(root / "gpaw_soc"):
+    run_path("soc.py")
+world.barrier()
+""")
+
+
 class DefectRelaxSet:
     """
     GPAW Γ-only pre-relaxation followed by relaxation with the requested
@@ -355,6 +482,9 @@ class DefectRelaxSet:
         structure: Structure,
         charge_state: int = 0,
         gpaw_settings: dict[str, Any] | None = None,
+        soc: bool = False,
+        soc_settings: dict | None = None,
+        gamma_pre_relax: bool = True,
     ):
         """
         Args:
@@ -366,20 +496,35 @@ class DefectRelaxSet:
                 Final-stage settings. The pre-relaxation uses the same
                 settings with Gamma-only k-points. The structures retain
                 their cell throughout. Default is ``None``.
+            soc (bool):
+                Append non-SCF SOC post-processing in ``gpaw_soc``. Default False.
+            soc_settings (dict):
+                Optional ``theta``, ``phi`` and ``zora`` SOC parameters.
+                Requires ``soc=True``.
+            gamma_pre_relax (bool):
+                Include a Gamma pre-relaxation for a full-k target. Default True.
         """
         from ase.calculators.calculator import kpts2ndarray
         from pymatgen.io.ase import AseAtomsAdaptor
 
         self.structure = structure
         self.charge_state = charge_state
-        self.gpaw_settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
+        self.gpaw_settings = (
+            _soc_scalar_settings(gpaw_settings)
+            if soc
+            else copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
+        )
         kpoints = kpts2ndarray(
             self.gpaw_settings.get("kpts", default_gpaw_settings["kpts"]),
             atoms=AseAtomsAdaptor.get_atoms(structure),
         )
-        self.stages: dict[str, DefectDictSet] = {}
+        self.soc = soc
+        self.soc_settings = _soc_settings(soc_settings) if soc else None
+        if soc_settings is not None and not soc:
+            raise ValueError("soc_settings requires soc=True.")
+        self.stages: dict[str, DefectDictSet | SOCSet] = {}
         previous_stage = None
-        if not (len(kpoints) == 1 and np.allclose(kpoints, 0)):
+        if gamma_pre_relax and not (len(kpoints) == 1 and np.allclose(kpoints, 0)):
             gamma_settings = copy.deepcopy(self.gpaw_settings)
             gamma_settings["kpts"] = {"size": (1, 1, 1), "gamma": True}
             self.stages["gpaw_gam"] = DefectDictSet(structure, charge_state, gamma_settings)
@@ -387,6 +532,8 @@ class DefectRelaxSet:
         self.stages["gpaw_std"] = DefectDictSet(
             structure, charge_state, self.gpaw_settings, previous_stage=previous_stage
         )
+        if soc:
+            self.stages["gpaw_soc"] = SOCSet("../gpaw_std/relaxed.gpw", self.soc_settings)
 
     def write_input(
         self,
@@ -410,6 +557,9 @@ class DefectRelaxSet:
         if not make_dir_if_not_present and not root.is_dir():
             raise FileNotFoundError(f"Output directory does not exist: {output_path}")
         for index, (name, stage) in enumerate(self.stages.items()):
+            if isinstance(stage, SOCSet):
+                stage.write_input(root / name)
+                continue
             stage.write_input(
                 str(root / name),
                 rattle=rattle and index == 0,
@@ -425,7 +575,7 @@ from runpy import run_path
 from gpaw.mpi import world
 
 root = Path(__file__).resolve().parent
-for stage in {list(self.stages)!r}:
+for stage in {[name for name in self.stages if name != "gpaw_soc"]!r}:
     with chdir(root / stage):
         result = run_path("relax.py")
         try:
@@ -437,6 +587,11 @@ for stage in {list(self.stages)!r}:
                 result["calc"].close()
     world.barrier()
 '''
+        if self.soc:
+            driver += """with chdir(root / "gpaw_soc"):
+    run_path("soc.py")
+world.barrier()
+"""
         (root / (filename or "run.py")).write_text(driver)
 
 
@@ -460,6 +615,8 @@ class DefectsSet(DefectsSetBase):
         gpaw_settings: dict[str, Any] | None = None,
         calculation_type: Literal["relax", "singlepoint"] = "relax",
         gamma_pre_relax: bool = False,
+        soc: bool = False,
+        soc_settings: dict | None = None,
     ):
         r"""
         Args:
@@ -479,6 +636,12 @@ class DefectsSet(DefectsSetBase):
                 followed by full-k relaxation. Requires
                 ``calculation_type="relax"``. Default is ``False`` (the
                 existing single-calculation layout).
+            soc (bool):
+                Append non-SCF SOC to the defects and static bulk reference.
+                Default False; independent of ``gamma_pre_relax``.
+            soc_settings (dict):
+                Optional ``theta``, ``phi`` and ``zora`` SOC parameters.
+                Requires ``soc=True``.
         """
         initial_magnetic_moments = (gpaw_settings or {}).get("initial_magnetic_moments")
         if initial_magnetic_moments is not None and not isinstance(initial_magnetic_moments, dict):
@@ -486,13 +649,17 @@ class DefectsSet(DefectsSetBase):
                 "`initial_magnetic_moments` must be a {element: moment} dict with `DefectsSet`. Use "
                 "`DefectDictSet` directly if you wish to use site-resolved initial magnetic moments."
             )
-        if gamma_pre_relax and calculation_type != "relax":
-            raise ValueError("gamma_pre_relax=True requires calculation_type='relax'.")
+        if (gamma_pre_relax or soc) and calculation_type != "relax":
+            raise ValueError("gamma_pre_relax=True or soc=True requires calculation_type='relax'.")
+        if soc_settings is not None and not soc:
+            raise ValueError("soc_settings requires soc=True.")
 
         self.gpaw_settings = _gpaw_settings_to_dicts(gpaw_settings)  # JSON-serialisable, for provenance
         self.calculation_type = calculation_type
         self.gamma_pre_relax = gamma_pre_relax
-        if gamma_pre_relax:
+        self.soc = soc
+        self.soc_settings = _soc_settings(soc_settings) if soc else None
+        if gamma_pre_relax or soc:
             self._input_set_name = "DefectRelaxSet"
         super().__init__(defect_entries)
 
@@ -500,11 +667,14 @@ class DefectsSet(DefectsSetBase):
         """
         Build the :class:`DefectDictSet` for a single defect entry.
         """
-        if self.gamma_pre_relax:
+        if self.gamma_pre_relax or self.soc:
             return DefectRelaxSet(
                 _get_defect_supercell(defect_entry),
                 charge_state=defect_entry.charge_state,
                 gpaw_settings=self.gpaw_settings,
+                soc=self.soc,
+                soc_settings=self.soc_settings if self.soc else None,
+                gamma_pre_relax=self.gamma_pre_relax,
             )
         return DefectDictSet(
             _get_defect_supercell(defect_entry),
@@ -556,15 +726,21 @@ class DefectsSet(DefectsSetBase):
                 ``d_min`` to control the magnitude of the ``rattle``
                 displacements.
         """
+        if self.soc and kwargs.get("filename") is not None:
+            raise ValueError("SOC workflows use fixed singlepoint.py / run.py names; omit filename.")
         super().write_files(
             output_path=output_path, bulk=False, processes=processes, rattle=rattle, **kwargs
         )
         if bulk:  # write the neutral bulk reference once, with the same settings
             bulk_supercell = _get_bulk_supercell(next(iter(self.defect_entries.values())))
-            DefectDictSet(
+            bulk_class = SOCSinglePointSet if self.soc else DefectDictSet
+            bulk_kwargs = (
+                {"soc_settings": self.soc_settings} if self.soc else {"calculation_type": "singlepoint"}
+            )
+            bulk_class(
                 bulk_supercell,
                 gpaw_settings=self.gpaw_settings,
-                calculation_type="singlepoint",  # static reference (nothing to relax)
+                **bulk_kwargs,
             ).write_input(os.path.join(output_path, _get_bulk_folder_name(bulk_supercell)), **kwargs)
 
 
@@ -577,6 +753,8 @@ def _competing_phase_set(
     calculation_type: Literal["relax", "singlepoint"],
     tetrahedron: bool = False,
     relax_cell: bool = False,
+    soc: bool = False,
+    soc_settings: dict | None = None,
 ) -> DefectDictSet:
     """
     Build a neutral phase input set, preserving user calculator overrides.
@@ -640,10 +818,12 @@ def _competing_phase_set(
     if category == "molecules":  # isolated reference: always Gamma-only, with a fixed vacuum cell
         settings["kpts"] = kpts
 
-    return DefectDictSet(
+    input_class = SOCSinglePointSet if soc else DefectDictSet
+    extra_kwargs = {"soc_settings": soc_settings} if soc else {"calculation_type": calculation_type}
+    return input_class(
         structure,
         gpaw_settings=settings,
-        calculation_type=calculation_type,
+        **extra_kwargs,
         relax_cell=relax_cell and category != "molecules",
     )
 
@@ -702,6 +882,7 @@ def get_singlepoint_sets(
     output_path: PathLike = "CompetingPhases",
     subfolder: PathLike = "SinglePoint",
     soc: bool | None = False,
+    soc_settings: dict | None = None,
 ) -> dict[str, DefectDictSet]:
     """
     Generate final neutral GPAW phase single points (HSE06 by default).
@@ -710,14 +891,16 @@ def get_singlepoint_sets(
     :func:`get_relaxation_sets`. Uses tetrahedron occupations for regular
     crystal meshes with at least two points along every direction; sparse
     meshes and molecules use the relaxation smearing defaults. Explicit
-    ``gpaw_settings['occupations']`` take precedence. SOC input generation
-    (``soc=True``) is not yet supported; there is no automatic SOC selection.
+    ``gpaw_settings['occupations']`` take precedence. With ``soc=True``, append
+    non-SCF SOC post-processing using :class:`SOCSinglePointSet`. Optional
+    ``soc_settings`` contains ``theta``, ``phi`` and ``zora``; there is no
+    automatic SOC selection by atomic number.
 
     Each set writes its supplied structure, so supply relaxed phase structures
     before writing final inputs (there is no automatic relaxation hand-off).
     """
-    if soc:
-        raise NotImplementedError("GPAW competing-phase SOC input generation is not yet supported.")
+    if soc_settings is not None and not soc:
+        raise ValueError("soc_settings requires soc=True.")
     return _get_phase_sets(
         competing_phases,
         "singlepoint",
@@ -728,6 +911,8 @@ def get_singlepoint_sets(
         output_path,
         subfolder,
         tetrahedron=True,
+        soc=bool(soc),
+        soc_settings=soc_settings,
     )
 
 

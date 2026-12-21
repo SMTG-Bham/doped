@@ -183,8 +183,7 @@ logs to confirm that the final relaxation completed. Explicit paths or
 
 A Gamma-only target mesh is written as just one ``gpaw_std`` stage, avoiding
 a duplicate calculation. ``gamma_pre_relax=False`` (default) retains the
-existing single-calculation layout and trajectory behaviour. SOC input
-generation and an automatic SOC final stage are not yet implemented.
+existing single-calculation layout and trajectory behaviour.
 
 For an individual defect supercell, use
 :class:`~doped.io.gpaw.inputs.DefectRelaxSet` directly:
@@ -198,6 +197,64 @@ For an individual defect supercell, use
        charge_state=1,
        gpaw_settings=gpaw_settings,
    ).write_input("v_Mg_+1")
+
+Non-self-consistent SOC final stage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``soc=True`` to append a ``gpaw_soc/soc.py`` post-processing stage after
+the final relaxation. It uses GPAW's
+`non-SCF SOC diagonalisation <https://gpaw.readthedocs.io/tutorialsexercises/electronic/spinorbit/spinorbit.html>`__
+on the frozen scalar-relativistic state. For example:
+
+.. code-block:: python
+
+   inputs = DefectsSet(
+       defect_gen,
+       gpaw_settings=gpaw_settings,
+       gamma_pre_relax=True,
+       soc=True,
+       soc_settings={"theta": 0.0, "phi": 0.0, "zora": True},
+   )
+   inputs.write_files()
+
+Run ``python run.py`` in each defect folder and in ``MgO_bulk``. Defect
+drivers run the requested relaxation stages before SOC; the bulk driver runs
+a static scalar reference before SOC, using the same final k-points and SOC
+options. With ``gamma_pre_relax=False`` only the full-k relaxation precedes
+SOC. ``soc=False`` retains the existing scripts. Angles are in degrees and
+``zora`` selects GPAW's ZORA correction. Unknown SOC options raise an error.
+
+The completed SOC stage writes ``soc.json.gz``: a versioned ``doped``
+calculation-output object containing spinor eigenvalues and occupations,
+in-sphere PAW orbital weights, magnetic vectors and an approximate total
+energy. It is not a native self-consistent SOC ``.gpw`` file. Automatic GPAW
+parsing prefers the completed ``gpaw_soc`` stage, and the existing parser
+also accepts the result file directly. The scalar restart remains available
+for explicitly requested scalar analysis. A failed earlier stage stops the
+driver; inspect logs and ensure every final SOC result exists before analysis.
+
+The energy is the scalar total energy plus the change in band free energy
+between SOC and a zero-SOC reference on the same frozen state, including
+GPAW's entropy and zero-smearing extrapolation terms. This is the
+**force-theorem approximation**, not a self-consistent SOC total energy.
+Electrostatic potentials and charge-correction inputs retain the frozen scalar
+density. Energy components and scalar provenance are retained in run metadata;
+compatibility checks detect mixing scalar and non-SCF SOC energies or different
+SOC orientations. Use the same SOC prescription for bulk, defects and all
+competing-phase references.
+
+The non-SCF stage requires the new GPAW implementation, a collinear scalar
+source, PAW setups and a regular BZ mesh (Gamma-only is allowed). Calculations
+requiring GPAW's legacy calculator, existing non-collinear sources and fixed-spin separate Fermi levels
+(``fixmagmom=True``) are rejected. Converge the number and accuracy of empty
+states in the SOC subspace, in addition to smearing, cutoff and k-points.
+All stored bands enter the SOC diagonalisation. For instance,
+``gpaw_settings['convergence'] = {'bands': 'all'}`` requests convergence of
+all bands; explicit eigensolver tuning or fewer empty bands may be needed to
+converge the highest states. The generator preserves the user's convergence
+settings. SOC DOS/carrier integration remains unsupported. Reorientation of
+saved SOC planar-averaged potentials is unsupported; orient the scalar
+calculations consistently before post-processing, or use site-potential eFNV.
 
 Running the calculations
 ------------------------
@@ -339,7 +396,7 @@ and generate their GPAW inputs through the usual backend interface:
    phases.write_kpoint_convergence_files(gpaw_settings=settings)
    phases.write_relaxation_files(gpaw_settings=settings, relax_cell=True)
    # Run the relaxations before preparing final geometries.
-   phases.write_singlepoint_files(gpaw_settings=settings)
+    phases.write_singlepoint_files(gpaw_settings=settings)
 
 The corresponding ``get_*_sets()`` methods return dictionaries of output
 paths to :class:`~doped.io.gpaw.inputs.DefectDictSet` objects without writing
@@ -372,8 +429,12 @@ Fixed-cell atomic relaxation is the default, with HSE06 as for defects.
 ``FrechetCellFilter``, and is currently restricted to non-hybrid plane-wave
 calculations. Converge the cutoff for stress, which is more sensitive to
 Pulay errors than the final energies. Final single-point energies must use
-settings consistent with the defect and bulk calculations. SOC phase input
-generation is not yet supported (``soc=True`` raises an informative error).
+settings consistent with the defect and bulk calculations. Set ``soc=True``
+on ``get_singlepoint_sets`` / ``write_singlepoint_files`` to write a static
+scalar calculation followed by non-SCF SOC, with ``soc_settings`` as above.
+Run the generated ``run.py`` in every final phase folder. SOC is opt-in;
+there is no atomic-number-based automatic selection. Individual static
+references can use :class:`~doped.io.gpaw.inputs.SOCSinglePointSet` directly.
 
 Final single-point inputs are written from the supplied phase structures;
 there is no automatic transfer from relaxation folders. After writing the

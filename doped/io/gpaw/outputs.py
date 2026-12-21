@@ -26,15 +26,17 @@ from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.util.typing import PathLike
 
 from doped.io import utils as _io_utils
+from doped.io.gpaw.soc import SOC_FILENAME, _read_soc_outputs
 from doped.io.outputs import CalculationOutputs
 
 _GPAW_OUTPUT_PRIORITY = (
+    SOC_FILENAME,
     "relaxed.gpw",
     "singlepoint.gpw",
     "final.gpw",
 )
 
-SUBFOLDER_PRIORITY = ["gpaw_std", "gpaw_gam"]
+SUBFOLDER_PRIORITY = ["gpaw_soc", "gpaw_std", "gpaw_gam"]
 """
 Priority order for staged GPAW relaxation outputs, using the full-k result
 before its Gamma-only pre-relaxation.
@@ -59,7 +61,7 @@ def _find_gpaw_output(
     """
     calc_path = Path(output_path)
     if calc_path.is_file():
-        if calc_path.name.lower().endswith(".gpw"):
+        if calc_path.name.lower().endswith(".gpw") or calc_path.name == SOC_FILENAME:
             return str(calc_path)
         raise ValueError(f"GPAW output must be a '.gpw' file: {calc_path}")
 
@@ -74,12 +76,15 @@ def _find_gpaw_output(
         for name in SUBFOLDER_PRIORITY:
             stage = subfolders.get(name)
             if stage is not None and any(
-                path.is_file() and path.name.lower().endswith(".gpw") for path in stage.iterdir()
+                path.is_file() and (path.name.lower().endswith(".gpw") or path.name == SOC_FILENAME)
+                for path in stage.iterdir()
             ):
                 return _find_gpaw_output(stage, subfolder=".")
 
     gpw_files = [
-        path for path in calc_path.iterdir() if path.is_file() and path.name.lower().endswith(".gpw")
+        path
+        for path in calc_path.iterdir()
+        if path.is_file() and (path.name.lower().endswith(".gpw") or path.name == SOC_FILENAME)
     ]
     files_by_name = {path.name.lower(): path for path in gpw_files}
     for preferred_name in _GPAW_OUTPUT_PRIORITY:
@@ -462,7 +467,10 @@ def get_gpaw_site_potentials(
     """
     Extracts atomic site potentials from a ``GPAW`` ``.gpw`` file.
     """
-    with _open_gpaw_restart(_find_gpaw_output(gpw_file)) as calc:
+    gpw_file = _find_gpaw_output(gpw_file)
+    if Path(gpw_file).name == SOC_FILENAME:
+        return np.asarray(_read_soc_outputs(gpw_file).site_potentials)
+    with _open_gpaw_restart(gpw_file) as calc:
         return _get_site_potentials_from_calc(calc)
 
 
@@ -474,7 +482,16 @@ def get_gpaw_planar_averaged_potential(
     lattice vectors of the re-oriented supercell if ``transformation`` is
     given; see :func:`get_planar_averaged_potentials`).
     """
-    with _open_gpaw_restart(_find_gpaw_output(gpw_file)) as calc:
+    gpw_file = _find_gpaw_output(gpw_file)
+    if Path(gpw_file).name == SOC_FILENAME:
+        if transformation is not None:
+            raise NotImplementedError(
+                "Reorient the scalar calculation before non-SCF SOC post-processing."
+            )
+        potentials = _read_soc_outputs(gpw_file).planar_averaged_potentials
+        assert potentials is not None
+        return {str(k): v for k, v in potentials.items()}
+    with _open_gpaw_restart(gpw_file) as calc:
         return _get_planar_averaged_potential_from_calc(calc, transformation=transformation)
 
 
@@ -541,7 +558,7 @@ def get_potentials_from_input(
 
 
 find_calc_output = _find_gpaw_output  # used by CompetingPhasesAnalyzer for file selection
-CALC_OUTPUT_MASK = (".gpw",)
+CALC_OUTPUT_MASK = (".gpw", SOC_FILENAME)
 """
 Filename patterns identifying ``GPAW`` calculation output files, used for
 calculation folder discovery.
@@ -613,6 +630,13 @@ def _parse_gpaw_restart(
     time, and are not needed for eigenvalue analysis) are skipped.
     """
     gpw_file = _find_gpaw_output(path, subfolder)
+    if Path(gpw_file).name == SOC_FILENAME:
+        outputs = _read_soc_outputs(gpw_file)
+        if parse_projected_eigen is False:
+            outputs.projected_eigenvalues = None
+        if eigenvalue_analysis_only:
+            outputs.site_potentials = outputs.planar_averaged_potentials = None
+        return outputs
     with _open_gpaw_restart(gpw_file, txt=None) as calc:
         density = calc.density if calc.old else calc.dft.density  # (legacy or new ``GPAW`` calculator)
         _check_non_collinear_occupations(gpw_file, density.collinear)
@@ -718,6 +742,10 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
         raise ValueError("npoints must be an integer of at least 3.")
 
     gpw_file = _find_gpaw_output(dos_path)
+    if Path(gpw_file).name == SOC_FILENAME:
+        raise NotImplementedError(
+            "GPAW bulk DOS parsing does not yet support non-collinear / SOC calculations."
+        )
     with _open_gpaw_restart(gpw_file, txt=None) as calc:
         density = calc.density if calc.old else calc.dft.density
         if not density.collinear:
@@ -808,6 +836,24 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
     from ase.io.ulm import open as ulm_open
 
     gpw_file = _find_gpaw_output(path)
+    if Path(gpw_file).name == SOC_FILENAME:
+        outputs = _read_soc_outputs(gpw_file)
+        entry = outputs.get_computed_entry()
+        entry.data.update(
+            calculator="gpaw",
+            gpaw_parameters=outputs.run_metadata["gpaw_parameters"],
+            non_scf_soc=outputs.run_metadata["non_scf_soc"],
+            formula_pretty=entry.composition.reduced_formula,
+            nsites=len(entry.structure),
+            volume=entry.structure.volume,
+            energy_per_atom=entry.energy_per_atom,
+            elements=sorted(el.symbol for el in entry.composition.elements),
+            nelements=len(entry.composition.elements),
+            summary={"band_gap": outputs.band_gap, "total_magnetization": outputs.magnetization},
+            folder=str(Path(gpw_file).parent),
+            converged_electronic=True,
+        )
+        return entry
     with ulm_open(gpw_file) as reader:  # first, so that non-ULM (e.g. empty) files give a clear error
         parameters, results = reader.parameters.asdict(), reader.results.asdict()
         if "energy" not in results:
@@ -852,6 +898,7 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
 
 
 _COMPATIBILITY_PARAMETERS = (
+    "doped_soc",  # non-SCF SOC method and orientation must match for all final energies
     "mode",  # PW/LCAO/FD and the plane-wave cutoff
     "xc",
     "kpts",
@@ -995,6 +1042,9 @@ def check_run_compatibility(
         f"{label}_gpaw_parameters": (outputs.run_metadata or {}).get("gpaw_parameters", {})
         for label, outputs in (("defect", defect_outputs), ("bulk", bulk_outputs))
     }
+    for label, outputs in (("defect", defect_outputs), ("bulk", bulk_outputs)):
+        if "non_scf_soc" in outputs.run_metadata:
+            run_metadata[f"{label}_non_scf_soc"] = outputs.run_metadata["non_scf_soc"]
     return {
         **compare_calculation_settings(
             defect_outputs.run_metadata or {}, bulk_outputs.run_metadata or {}, warn=warn

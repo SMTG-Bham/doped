@@ -59,7 +59,8 @@ Functionality
        calculations with spin-orbit coupling (SOC), each in its own subfolder
      - One relaxation per defect by default; optional ``gpaw_gam``
        (Γ-only) → ``gpaw_std`` (requested k-points) with
-       ``gamma_pre_relax=True``
+       ``gamma_pre_relax=True``; optional non-SCF ``gpaw_soc`` final stage
+       with ``soc=True``
    * - Competing phase inputs
      - ✓ (`k`-point convergence tests, relaxations and single-point
        calculations)
@@ -81,7 +82,9 @@ Functionality
    * - Spin-orbit coupling (SOC)
      - ``vasp_ncl`` inputs (by default if any element has an atomic number
        Z >= 31), and parsing
-     - No input generation; non-collinear outputs can be parsed
+     - Opt-in non-SCF final-stage inputs (force-theorem energy approximation);
+       parsing of native non-collinear ``.gpw`` and saved non-SCF SOC results.
+       SOC DOS parsing is not yet supported
    * - Compatibility checks when parsing
      - ``INCAR``, ``KPOINTS`` and ``POTCAR`` settings
      - Mode (and plane-wave cutoff), functional, `k`-points, PAW datasets,
