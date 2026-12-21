@@ -947,10 +947,12 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
             CompetingPhasesAnalyzer("MgO", entries, calculator="espresso")
         messages = [str(x.message) for x in w if "There are mismatching" in str(x.message)]
         assert len(messages) == 2, messages
-        assert "Entries ['O2']: [('ecutwfc', 50.0, 80.0)]" in messages[0]
-        assert "Entries ['Mg']: [('functional', 'PBESOL', 'PBE')]" in messages[0]
-        assert "O2: [('O.pbe-rrkjus.UPF', 'O.pbe-n-kjpaw_psl.0.1.UPF')]" in messages[1]
-        assert all("Where MgO was used as the reference entry calculation" in m for m in messages)
+        assert "Entries ['O2_P4/mmm_EaH_0']: [('ecutwfc', 50.0, 80.0)]" in messages[0]
+        assert "Entries ['Mg_P6_3/mmc_EaH_0']: [('functional', 'PBESOL', 'PBE')]" in messages[0]
+        assert "O2_P4/mmm_EaH_0: [('O.pbe-rrkjus.UPF', 'O.pbe-n-kjpaw_psl.0.1.UPF')]" in messages[1]
+        assert all(
+            "Where MgO_Fm-3m_EaH_0 was used as the reference entry calculation" in m for m in messages
+        )
 
 
 class EspressoBulkDosTestCase(unittest.TestCase):

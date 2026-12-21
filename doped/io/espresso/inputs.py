@@ -33,7 +33,6 @@ from pymatgen.io.vasp.inputs import Kpoints
 from pymatgen.util.typing import PathLike
 
 from doped.core import DefectEntry, _get_defect_supercell
-from doped.generation import _custom_formatwarning
 from doped.io.inputs import (
     DefectsSetBase,
     _get_competing_phase_magnetization,
@@ -46,7 +45,6 @@ if TYPE_CHECKING:
     from doped.chemical_potentials import CompetingPhases
 
 _ignore_pmg_warnings()
-warnings.formatwarning = _custom_formatwarning
 
 MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 QE_SETS_DIR = os.path.join(MODULE_DIR, "QE_sets")

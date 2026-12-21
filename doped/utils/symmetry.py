@@ -93,8 +93,8 @@ def _round_floats(obj, places: int = 5):
     Recursively round floats in a dictionary to ``places`` decimal places,
     using the ``_custom_round`` function.
     """
-    if isinstance(obj, float):
-        return _custom_round(obj, places) + 0.0
+    if isinstance(obj, float):  # (also ``np.float64``, converted to ``float`` for clean outputs)
+        return float(_custom_round(obj, places)) + 0.0
     if isinstance(obj, dict):
         return {k: _round_floats(v, places) for k, v in obj.items()}
     if isinstance(obj, list | tuple):
