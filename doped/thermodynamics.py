@@ -107,7 +107,7 @@ def _raise_limit_with_user_chempots_error(no_chempots=True):
 
 def _parse_limit(chempots: dict, limit: str | None = None):
     if limit is not None:
-        if limit in chempots["limits"]:
+        if limit in chempots.get("limits", {}):
             return limit  # direct match, just return limit name
         if "limits" not in chempots or "User Chemical Potentials" in chempots["limits"]:
             # user specified chempots
@@ -4905,9 +4905,11 @@ class DefectThermodynamics(MSONable):
         Args:
             dependent_element (str or Element):
                 The element for which the chemical potential is plotted as a
-                heatmap. If None (default), the last element in the bulk
-                composition formula is used (which corresponds to the most
-                electronegative element present).
+                heatmap. If None (default), the last element of the host
+                composition (in the order written in its formula, i.e.
+                ``Composition`` order) which is not in ``fixed_elements`` is
+                used (typically the most electronegative element, for
+                conventionally-ordered formulae).
             fixed_elements (dict):
                 A dictionary of chemical potentials to fix (in the format:
                 ``{element: value}``; e.g. ``{"Li": -2}``) if the chemical
