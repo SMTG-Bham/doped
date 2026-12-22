@@ -5022,12 +5022,10 @@ def _check_entry_compatibility(
     the relevant settings data (``"data_key"`` in ``MISMATCH_WARNING_SPECS``)
     is used as the reference, and entries without this data (e.g.
     ``ComputedEntry``\s supplied directly by the user, rather than parsed
-    from calculation outputs) are skipped. If a ``"combine_references"``
-    function is given in ``MISMATCH_WARNING_SPECS`` for that setting, the
-    reference settings are instead this function of the settings of the
-    reference entry followed by those of ``entries`` (in order); e.g. to take
-    the reference ``POTCAR`` of elements absent from the reference entry from
-    the first (lowest energy above hull) entry containing that element.
+    from calculation outputs) are skipped. Matching entries which contain
+    elements not in the reference entry are then used as additional references
+    for the subsequent entries, so that element-specific settings (e.g.
+    pseudopotentials of extrinsic species) are compared for all elements.
 
     Args:
         backend (ModuleType):
@@ -5044,25 +5042,27 @@ def _check_entry_compatibility(
         template = next((e for e in template_candidates if e.data.get(spec["data_key"])), None)
         if template is None:
             continue
-        reference_settings = template.data
-        reference_name = template.data.get("doped_name") or template.name
-        if (combine_references := spec.get("combine_references")) is not None:
-            settings = [entry.data.get(spec["data_key"]) for entry in [template, *entries]]
-            reference_settings = {
-                **template.data,
-                spec["data_key"]: combine_references([s for s in settings if s]),
-            }
-            reference_name += spec.get("combined_reference_note", "")
+        references, elements = [template], set(template.composition.elements)
+        mismatching_references = []  # names of the references for which mismatches were found
         for entry in entries:
-            if entry.data.get(spec["data_key"]) and mismatch_key in (
-                mismatches := compare(entry.data, reference_settings, competing_phases=True)
-            ):
-                entry.data[mismatch_key] = mismatches[mismatch_key]
+            if not entry.data.get(spec["data_key"]):
+                continue
+            for reference in references:
+                mismatches = compare(entry.data, reference.data, competing_phases=True)
+                if mismatch_key in mismatches:
+                    entry.data[mismatch_key] = mismatches[mismatch_key]
+                if mismatches.get(mismatch_key):
+                    mismatching_references.append(reference.data.get("doped_name") or reference.name)
+                    break
+            else:  # matches all references, so use as a reference for any elements not in these
+                if not elements.issuperset(entry.composition.elements):
+                    references.append(entry)
+                    elements.update(entry.composition.elements)
         _io_utils._warn_calculation_mismatches(
             [(entry.data.get("doped_name") or entry.name, entry.data) for entry in entries],
             {mismatch_key: spec},
             competing_phases=True,
-            reference_name=reference_name,
+            reference_name=" / ".join(dict.fromkeys(mismatching_references)),
         )
 
 

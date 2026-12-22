@@ -3643,10 +3643,7 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
             any(i in str(warning.message) for warning in w)
             for i in [
                 "There are mismatching POTCAR symbols",
-                (
-                    "Where ZrO2_P2_1/c_EaH_0 (or, for elements absent from it, the lowest energy above "
-                    "hull entry containing that element) was used as the reference entry calculation."
-                ),
+                "Where ZrO2_P2_1/c_EaH_0 was used as the reference entry calculation.",
                 (
                     "O2_P4/mmm_EaH_0: [[{'titel': 'PAW_PBE O_h 08Apr2002_Fake', 'hash': None, "
                     "'summary_stats': {}}], [{'titel': 'PAW_PBE O 08Apr2002', 'hash': None, "
@@ -3688,6 +3685,7 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
             "La2O3_Ia-3_EaH_0: [[{'titel': 'PAW_PBE La_s 06Sep2000', 'hash': None, 'summary_stats': {}}], "
             "[{'titel': 'PAW_PBE La 06Sep2000', 'hash': None, 'summary_stats': {}}]]"
         ) in str(w[1].message)
+        assert "Where La_" in str(w[1].message)  # La absent from the host, so compared to elemental La
 
         with warnings.catch_warnings(record=True) as w:  # not re-checked (& re-warned) upon reloading
             reloaded_cpa = chemical_potentials.CompetingPhasesAnalyzer.from_dict(cpa.as_dict())
@@ -3765,10 +3763,6 @@ class ChemPotAnalyzerTestCase(unittest.TestCase):
                 "Cs3Bi2Br9_P-3m1_EaH_0: [[{'titel': 'PAW_PBE Bi_d 06Sep2000', 'hash': None, "
                 "'summary_stats': {}}], [{'titel': 'PAW_PBE Bi 08Apr2002', 'hash': None, "
                 "'summary_stats': {}}]]"
-            ),
-            (
-                "Where Cs2AgBiBr6_P2_1/c_EaH_0.017 (or, for elements absent from it, the lowest energy "
-                "above hull entry containing that element) was used as the reference entry calculation."
             ),
             (
                 "In general, the same POTCAR settings should be used for all calculations for accurate "
