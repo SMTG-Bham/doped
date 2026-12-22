@@ -236,6 +236,8 @@ GPAW's entropy and zero-smearing extrapolation terms. This is the
 **force-theorem approximation**, not a self-consistent SOC total energy.
 Electrostatic potentials and charge-correction inputs retain the frozen scalar
 density. Energy components and scalar provenance are retained in run metadata;
+the ``non_scf_soc`` record includes ``scalar_nbands``, ``soc_nbands`` and
+``nelect`` for checking the subspace and electron counts. The
 compatibility checks detect mixing scalar and non-SCF SOC energies or different
 SOC orientations. Use the same SOC prescription for bulk, defects and all
 competing-phase references.
@@ -245,7 +247,11 @@ source, PAW setups and a regular BZ mesh (Gamma-only is allowed). Calculations
 requiring GPAW's legacy calculator, existing non-collinear sources and fixed-spin separate Fermi levels
 (``fixmagmom=True``) are rejected. Converge the number and accuracy of empty
 states in the SOC subspace, in addition to smearing, cutoff and k-points.
-All stored bands enter the SOC diagonalisation. For instance,
+All stored bands enter the SOC diagonalisation. SOC source calculations
+default to ``nbands="200%"`` unless explicitly
+overridden. This is a starting point: converge the empty-band subspace,
+particularly for heavy elements, using the same ``nbands`` percentage for
+bulk, defects and competing phases. For instance,
 ``gpaw_settings['convergence'] = {'bands': 'all'}`` requests convergence of
 all bands; explicit eigensolver tuning or fewer empty bands may be needed to
 converge the highest states. The generator preserves the user's convergence
@@ -372,8 +378,9 @@ can differ). Ensure energies use consistent functionals, PAW datasets, basis
 sets and cutoffs with the bulk and defects. Pressures in GPAW competing phases
 are not checked, as GPAW's plane-wave stress includes a large Pulay error at
 the cutoffs typically used for energies (which are far less sensitive to this).
+
 Competing-phase inputs
-~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~
 
 Use ``CompetingPhases(..., calculator="gpaw")`` to query candidate phases
 and generate their GPAW inputs through the usual backend interface:
@@ -385,9 +392,10 @@ and generate their GPAW inputs through the usual backend interface:
    phases = CompetingPhases("MgO", calculator="gpaw")  # requires an MP API key
    settings = {"mode": {"name": "pw", "ecut": 400}, "xc": "PBE"}
    phases.write_kpoint_convergence_files(gpaw_settings=settings)
-   phases.write_relaxation_files(gpaw_settings=settings, relax_cell=True)
+   relaxation_settings = {**settings, "mode": {"name": "pw", "ecut": 800}}
+   phases.write_relaxation_files(gpaw_settings=relaxation_settings, relax_cell=True)
    # Run the relaxations before preparing final geometries.
-    phases.write_singlepoint_files(gpaw_settings=settings)
+   phases.write_singlepoint_files(gpaw_settings=settings)
 
 The corresponding ``get_*_sets()`` methods return dictionaries of output
 paths to :class:`~doped.io.gpaw.inputs.DefectDictSet` objects without writing
@@ -397,7 +405,10 @@ moments are taken from site moments, or seeded uniformly from the recorded
 total moment when site moments are unavailable; they are not constrained.
 Explicit ``gpaw_settings`` take precedence, including spin and occupations.
 ``extrinsic_only=True`` selects only the dopant-containing phase entries.
-Entries without real crystal structures cannot generate runnable GPAW inputs.
+Entries without real crystal structures are skipped with a warning.
+An element-to-moment dictionary changes only the listed elements, retaining
+the other phase seeds (including triplet O2). A complete moment list replaces
+all site moments. Explicit ``spinpol=False`` disables spin polarisation.
 
 K-point settings follow the common ``doped`` reciprocal-density convention
 (k-points/Å\ :sup:`-3`), with defaults of 200 for metals and 64 for other
@@ -408,14 +419,18 @@ relaxations and final single points, but is rejected for convergence tests,
 whose ``kpoints_metals`` / ``kpoints_nonmetals`` are ``(min, max, step)``
 density ranges. Repeated meshes are written only once.
 
-Relaxations and mesh tests use Methfessel-Paxton smearing of order 1 and
-width 0.2 eV for metals, and Gaussian smearing of width 0.05 eV for other
-phases. Final single points use tetrahedron occupations on regular crystal
-meshes with at least two k-points in each direction, retaining the relaxation
-smearing defaults for sparse meshes and molecules. Explicit occupations
-override these choices.
+Metals use Methfessel-Paxton smearing of order 1 and width 0.2 eV in all
+stages, with ``nbands="200%"`` to include more empty bands. GPAW's
+linear tetrahedron method does not include the Blöchl corrections used by
+VASP's ``ISMEAR=-5``. Non-metal relaxations and mesh tests use Gaussian
+smearing of width 0.05 eV; their final single points use tetrahedron
+occupations on regular meshes with at least two k-points in each direction.
+Sparse meshes and molecules retain Gaussian smearing. Explicit occupations
+and band counts override these defaults.
 
 Fixed-cell atomic relaxation is the default, with HSE06 as for defects.
+Phase relaxations use ASE's ``BFGS`` optimizer and enable point-group
+symmetry by default; both can be overridden through ``gpaw_settings``.
 ``relax_cell=True`` additionally relaxes the shape and volume through ASE's
 ``FrechetCellFilter``, and is currently restricted to non-hybrid plane-wave
 calculations. Converge the cutoff for stress, which is more sensitive to
@@ -427,10 +442,12 @@ Run the generated ``run.py`` in every final phase folder. SOC is opt-in;
 there is no atomic-number-based automatic selection. Individual static
 references can use :class:`~doped.io.gpaw.inputs.SOCSinglePointSet` directly.
 
-Final single-point inputs are written from the supplied phase structures;
-there is no automatic transfer from relaxation folders. After writing the
-single-point inputs, replace their ``structure.cif`` files with the final
-relaxation geometries before running them. For the default folder layout:
+Final single-point scripts do not write structures by default, preserving
+any relaxed geometries already present. There is no automatic transfer from
+relaxation folders: add the final relaxation geometry as ``structure.cif``
+before running each single point. Missing structures cause the script to
+fail immediately. Set ``positions=True`` to write the supplied phase
+structures instead. For the default folder layout:
 
 .. code-block:: python
 

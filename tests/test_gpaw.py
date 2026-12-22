@@ -2063,10 +2063,16 @@ def test_gpaw_competing_phase_inputs(gpaw_phase_inputs, tmp_path):
             assert np.prod(pars["kpts"]["size"]) > 1
     for phase_set in static.values():
         name = phase_set.gpaw_settings["occupations"]["name"]
-        if phase_set.structure.composition.reduced_formula == "O2":
+        phase = phase_set.structure.composition.reduced_formula
+        if phase in {"Mg", "O2"}:
             assert name == "methfessel-paxton"
         else:
             assert name == "tetrahedron-method"
+        if phase == "Mg":
+            assert phase_set.gpaw_settings["nbands"] == "200%"
+            assert tuple(phase_set.gpaw_settings["kpts"]["size"]) == (12, 12, 7)
+        elif phase == "MgO":
+            assert tuple(phase_set.gpaw_settings["kpts"]["size"]) == (9, 9, 9)
 
     explicit = cp.get_singlepoint_sets(
         gpaw_settings={
@@ -2074,13 +2080,58 @@ def test_gpaw_competing_phase_inputs(gpaw_phase_inputs, tmp_path):
             "kpts": (2, 2, 2),
             "occupations": {"name": "fermi-dirac", "width": 0.03},
             "spinpol": False,
+            "nbands": 24,
         }
     )
     for phase_set in explicit.values():
         assert phase_set.gpaw_settings["occupations"] == {"name": "fermi-dirac", "width": 0.03}
         assert not phase_set.gpaw_settings["spinpol"]
+        assert phase_set.gpaw_settings["nbands"] == 24
         assert "initial_magnetic_moments" not in phase_set.gpaw_settings
     assert all(isinstance(s, SOCSinglePointSet) for s in cp.get_singlepoint_sets(soc=True).values())
+    assert all(s.gpaw_settings["nbands"] == "200%" for s in cp.get_singlepoint_sets(soc=True).values())
+
+
+@pytest.mark.parametrize(
+    ("moments", "expected"),
+    [({"Ni": 2}, [1, 1]), ({"O": 0}, [0, 0]), ([0, 0], [0, 0])],
+)
+def test_gpaw_phase_magnetic_overrides(gpaw_phase_inputs, moments, expected):
+    """
+    Element-specific overrides retain unlisted seeds; explicit zeros remove the
+    O2 triplet.
+    """
+    settings = {"initial_magnetic_moments": moments}
+    original = copy.deepcopy(settings)
+    sets = gpaw_phase_inputs.get_singlepoint_sets(gpaw_settings=settings)
+    oxygen = next(s for s in sets.values() if s.structure.composition.reduced_formula == "O2")
+    assert oxygen.gpaw_settings["spinpol"] == bool(np.any(expected))
+    if np.any(expected):
+        assert oxygen.gpaw_settings["initial_magnetic_moments"] == expected
+    else:
+        assert "initial_magnetic_moments" not in oxygen.gpaw_settings
+    if isinstance(moments, dict):
+        assert all(
+            not s.gpaw_settings["spinpol"]
+            for s in sets.values()
+            if s.structure.composition.reduced_formula != "O2"
+        )
+    assert settings == original
+
+
+@pytest.mark.parametrize("input_class", [SOCSinglePointSet, DefectRelaxSet])
+def test_gpaw_soc_band_defaults(input_class):
+    """
+    SOC sources include empty bands by default and preserve explicit counts.
+    """
+    structure = AseAtomsAdaptor.get_structure(bulk("GaAs", "zincblende", a=5.75))
+    options = {"soc": True} if input_class is DefectRelaxSet else {}
+    for settings, expected in [({}, "200%"), ({"nbands": 20}, 20), ({"nbands": "300%"}, "300%")]:
+        original = copy.deepcopy(settings)
+        input_set = input_class(structure, gpaw_settings=settings, **options)
+        assert input_set.gpaw_settings["nbands"] == expected
+        assert settings == original
+    assert "nbands" not in DefectDictSet(structure).gpaw_settings
 
 
 def test_gpaw_competing_phase_convergence_inputs(gpaw_phase_inputs, tmp_path):
@@ -2126,11 +2177,17 @@ def test_gpaw_competing_phase_generated_scripts(gpaw_phase_inputs, tmp_path):
     """
     Generate -> run real GPAW phase scripts -> parse chemical potentials.
     """
-    settings = {"xc": "PBE", "mode": {"name": "pw", "ecut": 300}, "kpts": (2, 2, 2)}
+    settings = {
+        "xc": "PBE",
+        "mode": {"name": "pw", "ecut": 300},
+        "kpts": (2, 2, 2),
+        "initial_magnetic_moments": {"Ni": 2},
+    }
     sets = gpaw_phase_inputs.write_singlepoint_files(
         gpaw_settings=settings,
         output_path=tmp_path,
         subfolder=".",
+        positions=True,
     )
     energies = {}
     for folder, input_set in sets.items():
@@ -2238,7 +2295,7 @@ def test_gpaw_phase_magnetic_order(tmp_path):
         },
     )
     cp = CompetingPhases.from_dict({"entries": [entry], "calculator": "gpaw"})
-    sets = cp.write_singlepoint_files(gpaw_settings=settings, output_path=tmp_path)
+    sets = cp.write_singlepoint_files(gpaw_settings=settings, output_path=tmp_path, positions=True)
     folder, input_set = next(iter(sets.items()))
     assert len(input_set.structure) == 2
     assert input_set.gpaw_settings["spinpol"]
@@ -2252,20 +2309,57 @@ def test_gpaw_phase_magnetic_order(tmp_path):
 
 def test_gpaw_phase_requires_structure(gpaw_phase_inputs, tmp_path):
     """
-    A real phase energy with its structure omitted must not produce a nominal
-    runnable calculation.
+    A phase without a structure is skipped without preventing other inputs.
     """
     from pymatgen.core.entries import ComputedEntry
 
     source = next(e for e in gpaw_phase_inputs.entries if e.composition.reduced_formula == "MgO")
     entry = ComputedEntry(source.composition, source.energy, data=copy.deepcopy(source.data))
-    cp = CompetingPhases.from_dict({"entries": [entry], "calculator": "gpaw"})
-    with (
-        pytest.warns(UserWarning, match="No structure is available"),
-        pytest.raises(ValueError, match="real structure"),
+    entries = [entry, *(e for e in gpaw_phase_inputs.entries if e is not source)]
+    cp = CompetingPhases.from_dict({"entries": entries, "calculator": "gpaw"})
+    for writer in (
+        cp.write_singlepoint_files,
+        cp.write_relaxation_files,
+        cp.write_kpoint_convergence_files,
     ):
-        cp.write_singlepoint_files(output_path=tmp_path / "missing")
-    assert not (tmp_path / "missing").exists()
+        sets, _, captured = _run_func_and_capture_stdout_warnings(
+            writer, output_path=tmp_path / writer.__name__
+        )
+        _check_warnings(
+            captured,
+            [("No structure is available", "MgO"), ("Skipping GPAW inputs", "MgO")],
+        )
+        assert sets
+        assert all(s.structure.composition.reduced_formula != "MgO" for s in sets.values())
+        assert not list((tmp_path / writer.__name__).glob("MgO*"))
+
+
+@pytest.mark.parametrize("soc", [False, True])
+def test_gpaw_phase_singlepoint_positions(gpaw_phase_inputs, tmp_path, soc):
+    """
+    Single-point scripts require an explicit geometry and preserve it when
+    settings are rewritten.
+    """
+    sets = gpaw_phase_inputs.write_singlepoint_files(output_path=tmp_path, soc=soc)
+    for folder, input_set in sets.items():
+        path = Path(folder) / "structure.cif"
+        assert not path.exists()
+        with contextlib.chdir(folder), pytest.raises(FileNotFoundError, match=r"structure\.cif"):
+            runpy.run_path("singlepoint.py")
+        structure = input_set.structure.copy()
+        structure.scale_lattice(structure.volume * 1.1)
+        structure.to(filename=path)
+    before = {folder: (Path(folder) / "structure.cif").read_bytes() for folder in sets}
+    _, _, captured = _run_func_and_capture_stdout_warnings(
+        gpaw_phase_inputs.write_singlepoint_files,
+        output_path=tmp_path,
+        soc=soc,
+        gpaw_settings={"xc": "PBE"},
+    )
+    _check_warnings(captured, [(str(folder), "Overwriting") for folder in sets])
+    assert all(
+        (Path(folder) / "structure.cif").read_bytes() == content for folder, content in before.items()
+    )
 
 
 @pytest.fixture(scope="module")
@@ -2491,6 +2585,11 @@ def test_gpaw_soc_native_energy_and_projections(gpaw_soc_gaas):
     assert outputs.energy == pytest.approx(scalar.energy + correction, abs=1e-8)
     assert np.max(np.abs(soc.eigenvalues() - zero.eigenvalues())) > 0.01
     np.testing.assert_allclose(outputs.eigenvalues[Spin.up][..., 0], soc.eigenvalues(), atol=1e-10)
+    assert outputs.efermi == pytest.approx(soc.fermi_level, abs=1e-10)
+    provenance = outputs.run_metadata["non_scf_soc"]
+    assert provenance["scalar_nbands"] == 20
+    assert provenance["soc_nbands"] == 40
+    assert provenance["nelect"] == pytest.approx(scalar.nelect)
     np.testing.assert_allclose(
         outputs.projected_eigenvalues[Spin.up].sum(axis=1),
         2 * scalar.projected_eigenvalues[Spin.up].sum(axis=1),
@@ -2541,7 +2640,9 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
     """
     Run Gamma/full-k/SOC and the corresponding static bulk SOC reference.
     """
-    _, original = gpaw_staged_workflow
+    source, original = gpaw_staged_workflow
+    for name in ("v_Mg_-2", "MgO_bulk"):
+        shutil.copytree(source / name, tmp_path / name)
     inputs = DefectsSet(
         original.defect_entries,
         gpaw_settings=original.gpaw_settings,
@@ -2549,7 +2650,10 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
         soc=True,
         soc_settings={"theta": 30, "phi": 45},
     )
-    inputs.write_files(tmp_path, rattle=False, processes=1)
+    _, _, captured = _run_func_and_capture_stdout_warnings(
+        inputs.write_files, tmp_path, rattle=False, processes=1
+    )
+    _check_warnings(captured, [(stage, "relax.traj already exists") for stage in ("gpaw_gam", "gpaw_std")])
     restored = DefectsSet.from_json(tmp_path / inputs.json_name)
     assert restored.soc
     assert restored.soc_settings == inputs.soc_settings
@@ -2596,9 +2700,12 @@ def test_gpaw_soc_competing_phases(gpaw_phase_inputs, tmp_path):
     oxygen_folder = next(
         Path(folder) for folder, s in sets.items() if s.structure.composition.reduced_formula == "O2"
     )
-    rotated = run_soc_calculation(oxygen_folder / "singlepoint.gpw", tmp_path / "rotated_soc", theta=90)
-    np.testing.assert_allclose(rotated.magnetization, [2, 0, 0], atol=1e-3)
-    assert rotated.structure.site_properties["final_magmom"][0][0] > 0.2
+    for theta, phi, axis in [(0, 0, [0, 0, 1]), (90, 0, [1, 0, 0]), (90, 90, [0, 1, 0])]:
+        rotated = run_soc_calculation(
+            oxygen_folder / "singlepoint.gpw", tmp_path / "rotated_soc", theta=theta, phi=phi
+        )
+        np.testing.assert_allclose(rotated.magnetization, 2 * np.array(axis), atol=1e-3)
+        assert np.dot(rotated.structure.site_properties["final_magmom"][0], axis) > 0.2
 
 
 def test_gpaw_soc_input_validation(gpaw_soc_gaas, tmp_path):

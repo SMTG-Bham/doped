@@ -147,6 +147,11 @@ def run_soc_calculation(
             Azimuthal angle in degrees. Default 0.
         zora (bool):
             Include GPAW's ZORA SOC correction. Default True.
+
+    Returns:
+        CalculationOutputs:
+            Non-SCF SOC energies, spinor bands, PAW weights, moments and
+            frozen scalar potentials, also saved to ``soc.json.gz``.
     """
     from gpaw.mpi import world
     from gpaw.occupations import create_occ_calc
@@ -196,10 +201,17 @@ def run_soc_calculation(
         eigenvalues = {Spin.up: np.stack((soc.eigenvalues(), occupations), axis=-1)}
         weights = np.asarray(soc.weights())
         nelect = calc.get_number_of_electrons()
+        scalar_nbands = calc.get_number_of_bands()
         if not np.isclose(weights @ occupations.sum(axis=1), nelect, atol=1e-5):
             raise ValueError("Non-SCF SOC occupations do not conserve the scalar electron count.")
         projections, moments = _soc_projections(soc, calc, theta, phi)
         magnetization = np.einsum("k,kn,knv->v", weights, occupations, soc.spin_projections())
+        theta_r, phi_r = np.deg2rad([theta, phi])
+        axis = np.array(
+            [np.sin(theta_r) * np.cos(phi_r), np.sin(theta_r) * np.sin(phi_r), np.cos(theta_r)]
+        )
+        # Transverse spin components of a collinear source depend on the degenerate-state basis.
+        magnetization = axis * (magnetization @ axis)
         band_gap, cbm, vbm = _get_band_edges(eigenvalues, weights, soc.fermi_level)
 
     # SOC leaves the scalar density and its electrostatic potentials frozen.
@@ -222,6 +234,9 @@ def run_soc_calculation(
         "energy_correction": correction,
         "reference_band_entropy_extrapolation": reference_energy,
         "soc_band_entropy_extrapolation": soc_energy,
+        "scalar_nbands": scalar_nbands,
+        "soc_nbands": occupations.shape[1],
+        "nelect": nelect,
     }
     output_dir = Path(output_path)
     outputs.directory = str(output_dir)

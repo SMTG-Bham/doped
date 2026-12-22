@@ -136,6 +136,7 @@ class DefectDictSet:
         rattle: bool = False,
         stdev: float | None = None,
         d_min: float | None = None,
+        positions: bool = True,
     ):
         """
         Writes the input files (structure and script) to a directory.
@@ -170,6 +171,10 @@ class DefectDictSet:
                 Minimum interatomic distance (in Å) for the ``rattle``
                 displacements. Default (``None``) is 80% of the nearest
                 neighbour distance.
+            positions (bool):
+                Write ``structure.cif`` from the supplied structure. Default
+                is ``True``. Set ``False`` to retain a previously copied
+                relaxation geometry, or add one before running the script.
         """
         # Generate the Python script first, so that invalid settings raise before anything is written
         structure_filename = "structure.cif"
@@ -192,7 +197,7 @@ class DefectDictSet:
             )
 
         structure = self.structure
-        if rattle and self.calculation_type == "relax":
+        if positions and rattle and self.calculation_type == "relax":
             try:
                 from shakenbreak.distortions import rattle as SnB_rattle
             except ImportError as e:
@@ -201,9 +206,9 @@ class DefectDictSet:
                 ) from e
             structure = SnB_rattle(structure, stdev=stdev, d_min=d_min)
 
-        # Write structure to a file
-        writer = CifWriter(structure)  # no symprec arg -- reduces supercells to primitives
-        writer.write_file(os.path.join(output_path, structure_filename))
+        if positions:
+            writer = CifWriter(structure)  # no symprec arg -- reduces supercells to primitives
+            writer.write_file(os.path.join(output_path, structure_filename))
 
         with open(os.path.join(output_path, filename), "w") as f:
             f.write(script_content)
@@ -277,7 +282,7 @@ class DefectDictSet:
                 "os.path.getsize('relax.traj') else []"
             )
             if self.previous_stage is not None:
-                previous_output = os.path.join(self.previous_stage, "relaxed.gpw")
+                previous_output = f"{self.previous_stage}/relaxed.gpw"
                 message = (
                     f"Missing preceding GPAW relaxation output {previous_output!r}. "
                     "Run the preceding stage, or use the generated run.py driver."
@@ -349,6 +354,7 @@ def _soc_scalar_settings(gpaw_settings: dict | None) -> dict:
         raise ValueError("Non-SCF SOC needs a scalar source; omit mode['soc'] and use soc=True.")
     if (settings.get("occupations") or {}).get("fixmagmom"):
         raise NotImplementedError("Non-SCF SOC requires a common Fermi level; fixmagmom is unsupported.")
+    settings.setdefault("nbands", "200%")
     return settings
 
 
@@ -426,6 +432,7 @@ class SOCSinglePointSet(DefectDictSet):
         rattle: bool = False,
         stdev: float | None = None,
         d_min: float | None = None,
+        positions: bool = True,
     ) -> None:
         """
         Write the scalar single point, ``gpaw_soc/soc.py`` and ``run.py``.
@@ -441,6 +448,7 @@ class SOCSinglePointSet(DefectDictSet):
             rattle=rattle,
             stdev=stdev,
             d_min=d_min,
+            positions=positions,
         )
         root = Path(output_path)
         self.soc_set.write_input(root / "gpaw_soc")
@@ -525,7 +533,7 @@ class DefectRelaxSet:
             gamma_settings = copy.deepcopy(self.gpaw_settings)
             gamma_settings["kpts"] = {"size": (1, 1, 1), "gamma": True}
             self.stages["gpaw_gam"] = DefectDictSet(structure, charge_state, gamma_settings)
-            previous_stage = os.path.join("..", "gpaw_gam")
+            previous_stage = "../gpaw_gam"
         self.stages["gpaw_std"] = DefectDictSet(
             structure, charge_state, self.gpaw_settings, previous_stage=previous_stage
         )
@@ -540,6 +548,7 @@ class DefectRelaxSet:
         rattle: bool = False,
         stdev: float | None = None,
         d_min: float | None = None,
+        positions: bool = True,
     ) -> None:
         """
         Write stage inputs and a ``run.py`` driver (or ``filename``).
@@ -562,6 +571,7 @@ class DefectRelaxSet:
                 rattle=rattle and index == 0,
                 stdev=stdev,
                 d_min=d_min,
+                positions=positions,
             )
         driver = f'''"""Run GPAW relaxation stages in order, serially or within one MPI launch."""
 
@@ -786,7 +796,9 @@ def _competing_phase_set(
         if category == "metals"
         else {"name": "methfessel-paxton", "order": 0, "width": 0.05}
     )
-    if tetrahedron and category != "molecules" and "occupations" not in user_settings:
+    if category == "metals":
+        settings["nbands"] = "200%"
+    if tetrahedron and category == "non-metals" and "occupations" not in user_settings:
         try:
             mesh, _ = get_monkhorst_pack_size_and_offset(
                 kpts2ndarray(kpts, atoms=AseAtomsAdaptor.get_atoms(structure))
@@ -802,13 +814,15 @@ def _competing_phase_set(
     total = _get_competing_phase_magnetization(entry, structure)
     if not np.any(magmoms) and total is not None and abs(total) > 0.1:
         magmoms = [total / len(structure)] * len(structure)
-    initial = user_settings.get("initial_magnetic_moments", magmoms)
-    magnetic = (
-        any(np.any(moment) for moment in initial.values())
-        if isinstance(initial, dict)
-        else np.any(initial)
-    )
-    settings["spinpol"] = bool(magnetic)
+    user_magmoms = user_settings.pop("initial_magnetic_moments", None)
+    if isinstance(user_magmoms, dict):
+        seeds = magmoms if len(magmoms) else [0.0] * len(structure)
+        magmoms = [
+            user_magmoms.get(site.specie.symbol, m) for site, m in zip(structure, seeds, strict=True)
+        ]
+    elif user_magmoms is not None:
+        magmoms = user_magmoms
+    settings["spinpol"] = bool(np.any(magmoms))
     if len(magmoms) and user_settings.get("spinpol", settings["spinpol"]):
         settings["initial_magnetic_moments"] = np.asarray(magmoms).tolist()
     settings.update(user_settings)
@@ -854,8 +868,27 @@ def get_relaxation_sets(
     converged for stress. Hybrid cell relaxation is not supported. Use energy-
     consistent settings with the defects for final single-point calculations.
 
-    ``extrinsic_only`` selects only ``competing_phases.extrinsic_entries``.
-    Returns output-folder -> ``DefectDictSet`` mappings, without writing files.
+    Args:
+        competing_phases (CompetingPhases):
+            Phases whose real structures are used; missing structures are skipped.
+        kpoints_metals (float):
+            Metal reciprocal density in k-points/Å⁻³. Default 200.
+        kpoints_nonmetals (float):
+            Non-metal reciprocal density in k-points/Å⁻³. Default 64.
+        gpaw_settings (dict):
+            Calculator and optimizer overrides. Default ``None``.
+        extrinsic_only (bool):
+            Select only ``competing_phases.extrinsic_entries``. Default False.
+        output_path (PathLike):
+            Top-level directory. Default ``"CompetingPhases"``.
+        subfolder (PathLike):
+            Stage directory within each phase folder. Default ``"Relax"``.
+        relax_cell (bool):
+            Relax crystal cells with a non-hybrid PW functional. Default False.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Output paths mapped to input sets, without writing files.
     """
     return _get_phase_sets(
         competing_phases,
@@ -886,15 +919,39 @@ def get_singlepoint_sets(
 
     Arguments, structures, k-point densities and magnetisation follow
     :func:`get_relaxation_sets`. Uses tetrahedron occupations for regular
-    crystal meshes with at least two points along every direction; sparse
-    meshes and molecules use the relaxation smearing defaults. Explicit
+    non-metal meshes with at least two points along every direction; metals,
+    sparse meshes and molecules use the relaxation smearing defaults. Explicit
     ``gpaw_settings['occupations']`` take precedence. With ``soc=True``, append
     non-SCF SOC post-processing using :class:`SOCSinglePointSet`. Optional
     ``soc_settings`` contains ``theta``, ``phi`` and ``zora``; there is no
     automatic SOC selection by atomic number.
 
-    Each set writes its supplied structure, so supply relaxed phase structures
-    before writing final inputs (there is no automatic relaxation hand-off).
+    Args:
+        competing_phases (CompetingPhases):
+            Phases to calculate; missing structures are skipped.
+        kpoints_metals (float):
+            Metal reciprocal density in k-points/Å⁻³. Default 200.
+        kpoints_nonmetals (float):
+            Non-metal reciprocal density in k-points/Å⁻³. Default 64.
+        gpaw_settings (dict):
+            Calculator overrides. Metal and SOC sources default to
+            ``nbands="200%"`` unless overridden. Default ``None``.
+        extrinsic_only (bool):
+            Select only extrinsic phases. Default False.
+        output_path (PathLike):
+            Top-level directory. Default ``"CompetingPhases"``.
+        subfolder (PathLike):
+            Stage directory within each phase folder. Default ``"SinglePoint"``.
+        soc (bool):
+            Append non-SCF SOC post-processing. Default False.
+        soc_settings (dict):
+            Optional SOC angles and ZORA setting. Requires ``soc=True``.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Output paths mapped to scalar or SOC input sets, without writing
+            files. Use :func:`write_singlepoint_files` to write scripts while
+            preserving previously copied relaxed structures.
     """
     if soc_settings is not None and not soc:
         raise ValueError("soc_settings requires soc=True.")
@@ -932,6 +989,11 @@ def _get_phase_sets(
     for entry, category, structure, folder in competing_phases._iter_entries_with_categories():
         if extrinsic_only and entry not in extrinsic_entries:
             continue
+        if structure.properties.get("_is_nominal_structure"):
+            warnings.warn(
+                f"Skipping GPAW inputs for {entry.name}: no real crystal structure is available."
+            )
+            continue
         density = kpoints_metals if category == "metals" else kpoints_nonmetals
         sets[os.path.join(output_path, folder, subfolder)] = _competing_phase_set(
             entry,
@@ -962,6 +1024,24 @@ def get_kpoint_convergence_sets(
     Uses the relaxation smearing defaults; ``gpaw_settings`` can override
     calculator settings (including XC and occupations), but must not contain
     ``kpts``, since this function varies the k-point mesh.
+
+    Args:
+        competing_phases (CompetingPhases):
+            Phases to test; molecules and missing structures are skipped.
+        kpoints_metals (tuple[float, float, float]):
+            Metal ``(min, max, step)`` densities. Default ``(40, 1000, 5)``.
+        kpoints_nonmetals (tuple[float, float, float]):
+            Non-metal density range. Default ``(5, 120, 5)``.
+        gpaw_settings (dict):
+            Calculator overrides, excluding ``kpts``. Default ``None``.
+        extrinsic_only (bool):
+            Select only extrinsic phases. Default False.
+        output_path (PathLike):
+            Top-level directory. Default ``"CompetingPhases"``.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Unique mesh-test paths mapped to input sets, without writing files.
     """
     if "kpts" in (gpaw_settings or {}):
         raise ValueError("Do not set gpaw_settings['kpts'] when generating k-point convergence tests.")
@@ -981,6 +1061,11 @@ def get_kpoint_convergence_sets(
     for entry, category, structure, folder in competing_phases._iter_entries_with_categories():
         if category == "molecules" or (extrinsic_only and entry not in extrinsic_entries):
             continue
+        if structure.properties.get("_is_nominal_structure"):
+            warnings.warn(
+                f"Skipping GPAW inputs for {entry.name}: no real crystal structure is available."
+            )
+            continue
         seen = set()
         for density in np.arange(*ranges[category]):
             input_set = _competing_phase_set(entry, category, structure, density, settings, "singlepoint")
@@ -996,6 +1081,17 @@ def get_kpoint_convergence_sets(
 def write_input_sets(input_sets: dict[str, DefectDictSet], **kwargs) -> dict[str, DefectDictSet]:
     """
     Write phase scripts and CIFs; keyword arguments go to ``write_input``.
+
+    Args:
+        input_sets (dict[str, DefectDictSet]):
+            Output directories mapped to input sets.
+        **kwargs:
+            Passed to each set's ``write_input``; e.g. ``positions=False``
+            preserves existing structures. Structures are written by default.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            The supplied input sets, after writing their files.
     """
     for input_set in input_sets.values():
         input_set._generate_script("structure.cif")  # validate all sets before any files are written
@@ -1012,7 +1108,7 @@ def _write_phase_files(generator, competing_phases, kwargs):
     """
     write_kwargs = {
         name: kwargs.pop(name)
-        for name in ("filename", "make_dir_if_not_present", "rattle", "stdev", "d_min")
+        for name in ("filename", "make_dir_if_not_present", "rattle", "stdev", "d_min", "positions")
         if name in kwargs
     }
     return write_input_sets(generator(competing_phases, **kwargs), **write_kwargs)
@@ -1021,6 +1117,16 @@ def _write_phase_files(generator, competing_phases, kwargs):
 def write_relaxation_files(competing_phases: "CompetingPhases", **kwargs) -> dict[str, DefectDictSet]:
     """
     Generate and write phase relaxations; see :func:`get_relaxation_sets`.
+
+    Args:
+        competing_phases (CompetingPhases):
+            Phases to relax.
+        **kwargs:
+            Passed to :func:`get_relaxation_sets` or ``write_input``.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Written output paths mapped to input sets.
     """
     return _write_phase_files(get_relaxation_sets, competing_phases, kwargs)
 
@@ -1028,7 +1134,24 @@ def write_relaxation_files(competing_phases: "CompetingPhases", **kwargs) -> dic
 def write_singlepoint_files(competing_phases: "CompetingPhases", **kwargs) -> dict[str, DefectDictSet]:
     """
     Generate and write phase single points; see :func:`get_singlepoint_sets`.
+
+    By default, only scripts are written. Add the relaxed ``structure.cif``
+    to each calculation folder before running; rewriting scripts preserves
+    any existing structures. Set ``positions=True`` to write the supplied
+    phase structures as well.
+
+    Args:
+        competing_phases (CompetingPhases):
+            Phases for final energy calculations.
+        **kwargs:
+            Passed to :func:`get_singlepoint_sets` or ``write_input``.
+            ``positions`` defaults to ``False``.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Written output paths mapped to scalar or SOC input sets.
     """
+    kwargs.setdefault("positions", False)
     return _write_phase_files(get_singlepoint_sets, competing_phases, kwargs)
 
 
@@ -1038,5 +1161,15 @@ def write_kpoint_convergence_files(
     """
     Generate and write phase mesh tests; see
     :func:`get_kpoint_convergence_sets`.
+
+    Args:
+        competing_phases (CompetingPhases):
+            Phases whose meshes are tested.
+        **kwargs:
+            Passed to :func:`get_kpoint_convergence_sets` or ``write_input``.
+
+    Returns:
+        dict[str, DefectDictSet]:
+            Written mesh-test paths mapped to input sets.
     """
     return _write_phase_files(get_kpoint_convergence_sets, competing_phases, kwargs)
