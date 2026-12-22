@@ -1771,8 +1771,10 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
             summary info (``"summary"``; band gap & total magnetization),
             settings (``"espresso_parameters"``, ``"kpoints"``,
             ``"pseudo_filenames"``), convergence (``"converged_electronic"``,
-            ``"converged_ionic"``) and the folder it was parsed from
-            (``"folder"``).
+            ``"converged_ionic"``), the folder it was parsed from
+            (``"folder"``) and the final pressure (``"pressure"``, in GPa,
+            positive for compressive stress; if the stress was calculated, i.e.
+            ``tstress = .true.`` or ``vc-relax``, with zero target ``press``).
     """
     # TODO: a directory ``path`` raises ``IsADirectoryError`` here (only a file path works);
     # resolve it with ``_resolve_calc_output_path`` first, as ``get_calculation_outputs`` does
@@ -1812,4 +1814,8 @@ def get_competing_phase_entry(path: PathLike, **kwargs) -> ComputedStructureEntr
             "folder": os.path.dirname(str(path)),
         }
     )
+    # final pressure; not set for cells relaxed to a non-zero target ``press``:
+    stress = pwxml.ionic_steps[-1].get("stress") if pwxml.ionic_steps else None
+    if stress is not None and not (pwxml.parameters.get("cell_control") or {}).get("pressure"):
+        entry.data["pressure"] = float(np.trace(stress) / 30)  # GPa (from kbar), positive = compressive
     return entry

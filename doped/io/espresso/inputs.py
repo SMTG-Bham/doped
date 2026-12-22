@@ -602,7 +602,11 @@ class DopedDictSet(MSONable):
             filepath (str):
                 Destination path for ``pw.in``.
             structure (Structure):
-                Structure to write.
+                Structure to write. If a placeholder (i.e.
+                ``structure.properties["_is_nominal_structure"]``; for
+                competing phases with no known crystal structure), only the
+                structure-independent settings are written, without ``nat``,
+                ``K_POINTS`` or the structure cards (to be added by the user).
             namelist_settings (dict):
                 ``{namelist: {key: value, ...}}`` for the espresso
                 ``control``/``system``/``electrons``/``ions``/``cell``
@@ -647,6 +651,10 @@ class DopedDictSet(MSONable):
             structure.remove_oxidation_states()
         namelist_settings = {nl: dict(settings or {}) for nl, settings in namelist_settings.items()}
         system_settings = namelist_settings.setdefault("system", {})
+        nominal = bool(structure.properties.get("_is_nominal_structure"))  # placeholder; unknown structure
+        if nominal:  # only structure-independent settings written (as for ``INCAR``/``POTCAR`` with VASP)
+            positions = False
+            system_settings.pop("nat", None)
         seeded = system_settings.get("starting_magnetization") is not None or any(
             key.startswith("starting_magnetization(") for key in system_settings
         )  # (then used for all sites of each element, rather than any ``magmom`` site properties)
@@ -736,12 +744,19 @@ class DopedDictSet(MSONable):
 
         if not positions:  # structure left to be added to the written file
             del cards["cell_parameters"], cards["atomic_positions"]
+        if nominal:  # (the k-point grid depends on the unknown cell)
+            del cards["k_points"]
 
         pwin = PWin(namelists, cards)
         pwin._indent = 2  # matches PWin.to_file's default indent
         # strip the trailing whitespace left on the ATOMIC_POSITIONS lines by the dropped `if_pos`:
         pw_str = "\n".join(line.rstrip() for line in str(pwin).splitlines()) + "\n"
-        if not positions:
+        if nominal:
+            pw_str += (
+                "! nat (in &SYSTEM), K_POINTS, CELL_PARAMETERS & ATOMIC_POSITIONS to be added here (no "
+                "structure is available for this phase)\n"
+            )
+        elif not positions:
             pw_str += (
                 "! CELL_PARAMETERS & ATOMIC_POSITIONS to be added here (e.g. for the relaxed structure)\n"
             )
@@ -1770,8 +1785,7 @@ def qe_convergence_setup_from_structure(
             host live under a single ``{host}_QE`` folder.
         kpoint_density_range (tuple):
             ``(min, max, step)`` reciprocal k-point density (Å^-3) sweep for
-            the k-grid test (``max`` exclusive, matching ``range``). Default
-            ``(20, 200, 20)``.
+            the k-grid test (``max`` inclusive). Default ``(20, 200, 20)``.
         kpoint_sweep_ecutwfc (int or None):
             ``ecutwfc`` (Ry) held fixed while the k-grid is swept. ``None``
             (default) keeps the YAML set default (60 Ry).
@@ -1833,7 +1847,7 @@ def qe_convergence_setup_from_structure(
     if kpoint_sweep_ecutwfc is not None:
         kpoint_scf["system"]["ecutwfc"] = kpoint_sweep_ecutwfc
     seen_kgrids: set[tuple[int, int, int]] = set()
-    for density in np.arange(kp_min, kp_max, kp_step):
+    for density in np.arange(kp_min, kp_max + kp_step / 2, kp_step):  # (inclusive of ``kp_max``)
         kgrid = _kpoints_grid_from_reciprocal_density(structure, density)
         kgrid_tuple = (kgrid[0], kgrid[1], kgrid[2])
         if kgrid_tuple in seen_kgrids:
@@ -1937,6 +1951,7 @@ def get_kpoint_convergence_sets(
     kpoints_nonmetals: tuple[float, float, float] = (5, 120, 5),
     pseudo_dir: str = "./pseudo_folder_name/",
     pseudo_map: dict | None = None,
+    use_hse: bool = False,
     soc: bool = False,
     kpoints_shift: tuple[int, int, int] = (0, 0, 0),
     user_system_settings: dict | None = None,
@@ -1974,14 +1989,14 @@ def get_kpoint_convergence_sets(
             reduced formula.
         kpoints_metals (tuple[float, float, float]):
             ``(min, max, step)`` reciprocal k-point density (Å^-3) range
-            to test for metallic phases (``max`` exclusive).
+            to test for metallic phases (``max`` inclusive).
             Default ``(40, 1000, 5)``. Note that only
             unique k-point grids are generated, so small step sizes (as
             default) just result in each k-points choice between ``min``
             and ``max`` being included.
         kpoints_nonmetals (tuple[float, float, float]):
             ``(min, max, step)`` reciprocal k-point density (Å^-3) range
-            to test for non-metallic phases (``max`` exclusive).
+            to test for non-metallic phases (``max`` inclusive).
             Default ``(5, 120, 5)``. Note that
             only unique k-point grids are generated, so small step sizes
             (as default) just result in each k-points choice between
@@ -1994,6 +2009,11 @@ def get_kpoint_convergence_sets(
             ``{"O": "O.pbe-n-kjpaw_psl.0.1.UPF"}``. Defaults to the
             :data:`QE_PSEUDO_LIBRARY` filename for each element; any entries
             given here override that default per element.
+        use_hse (bool):
+            If ``True``, use the HSE06 hybrid DFT defaults
+            (:data:`default_qe_HSE_set`), rather than the functional of the
+            pseudopotentials (default). Also the case if ``input_dft = 'HSE'``
+            is set in ``user_system_settings``.
         soc (bool):
             If ``True``, include spin-orbit coupling by setting
             ``noncolin=.true.`` and ``lspinorb=.true.`` in ``&SYSTEM``
@@ -2019,11 +2039,15 @@ def get_kpoint_convergence_sets(
     Returns:
         dict[str, DopedDictSet]:
             Mapping of output folder paths to generated
-            :class:`DopedDictSet`\s.
+            :class:`DopedDictSet`\s. For placeholder entries with no known
+            structure (so no k-point meshes can be generated), a single set
+            (with the structure-independent settings) is given, for the
+            ``kpoint_converge`` folder.
     """
     if output_path is None:
         output_path = _default_qe_competing_phases_path(competing_phases.composition)
 
+    use_hse = use_hse or str((user_system_settings or {}).get("input_dft")).upper() == "HSE"
     kpoints_by_metallicity = {"non-metals": kpoints_nonmetals, "metals": kpoints_metals}
     dict_sets: dict[str, DopedDictSet] = {}
 
@@ -2037,6 +2061,7 @@ def get_kpoint_convergence_sets(
             "pseudo_dir": pseudo_dir,
             "pseudo_map": pseudo_map,
             "is_metal": category == "metals",  # only metallic phases get Gaussian smearing
+            "use_hse": use_hse,
             "soc": soc,
             "user_control_settings": user_control_settings,
             "user_system_settings": _competing_phase_system_settings(
@@ -2044,16 +2069,21 @@ def get_kpoint_convergence_sets(
             ),
             "user_electron_settings": user_electron_settings,
         }
+        phase_folder = os.path.join(str(output_path), folder_name, "kpoint_converge")
+        if structure.properties.get("_is_nominal_structure"):  # unknown structure, no k-point meshes...
+            dict_sets[phase_folder] = DopedDictSet(structure, kpoints=None, **dict_set_kwargs)
+            continue  # ...can be generated; structure-independent settings only
+
         min_k, max_k, step_k = kpoints_by_metallicity[category]
         seen_kgrids: set[tuple[int, ...]] = set()
-        for kpoint in np.arange(min_k, max_k, step_k):
+        for kpoint in np.arange(min_k, max_k + step_k / 2, step_k):  # (inclusive of ``max_k``)
             kgrid = _kpoints_grid_from_reciprocal_density(structure, kpoint)
             if tuple(kgrid) in seen_kgrids:
                 continue  # this k-point grid already generated, bump reciprocal density more
             seen_kgrids.add(tuple(kgrid))
             kname = "k" + "_".join(str(k) for k in kgrid)
-            dict_sets[os.path.join(str(output_path), folder_name, "kpoint_converge", kname)] = (
-                DopedDictSet(structure, kpoints=kgrid, **dict_set_kwargs)
+            dict_sets[os.path.join(phase_folder, kname)] = DopedDictSet(
+                structure, kpoints=kgrid, **dict_set_kwargs
             )
 
     if competing_phases.molecular_entries:
@@ -2106,6 +2136,7 @@ def write_kpoint_convergence_files(
     kpoints_nonmetals: tuple[float, float, float] = (5, 120, 5),
     pseudo_dir: str = "./pseudo_folder_name/",
     pseudo_map: dict | None = None,
+    use_hse: bool = False,
     soc: bool = False,
     kpoints_shift: tuple[int, int, int] = (0, 0, 0),
     user_system_settings: dict | None = None,
@@ -2135,14 +2166,14 @@ def write_kpoint_convergence_files(
             reduced formula.
         kpoints_metals (tuple[float, float, float]):
             ``(min, max, step)`` reciprocal k-point density (Å^-3) range
-            to test for metallic phases (``max`` exclusive).
+            to test for metallic phases (``max`` inclusive).
             Default ``(40, 1000, 5)``. Note that only
             unique k-point grids are generated, so small step sizes (as
             default) just result in each k-points choice between ``min``
             and ``max`` being included.
         kpoints_nonmetals (tuple[float, float, float]):
             ``(min, max, step)`` reciprocal k-point density (Å^-3) range
-            to test for non-metallic phases (``max`` exclusive).
+            to test for non-metallic phases (``max`` inclusive).
             Default ``(5, 120, 5)``. Note that
             only unique k-point grids are generated, so small step sizes
             (as default) just result in each k-points choice between
@@ -2155,6 +2186,11 @@ def write_kpoint_convergence_files(
             ``{"O": "O.pbe-n-kjpaw_psl.0.1.UPF"}``. Defaults to the
             :data:`QE_PSEUDO_LIBRARY` filename for each element; any entries
             given here override that default per element.
+        use_hse (bool):
+            If ``True``, use the HSE06 hybrid DFT defaults
+            (:data:`default_qe_HSE_set`), rather than the functional of the
+            pseudopotentials (default). Also the case if ``input_dft = 'HSE'``
+            is set in ``user_system_settings``.
         soc (bool):
             If ``True``, include spin-orbit coupling by setting
             ``noncolin=.true.`` and ``lspinorb=.true.`` in ``&SYSTEM``
@@ -2192,6 +2228,7 @@ def write_kpoint_convergence_files(
         kpoints_nonmetals=kpoints_nonmetals,
         pseudo_dir=pseudo_dir,
         pseudo_map=pseudo_map,
+        use_hse=use_hse,
         soc=soc,
         kpoints_shift=kpoints_shift,
         user_system_settings=user_system_settings,

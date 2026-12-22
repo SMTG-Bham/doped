@@ -50,7 +50,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from monty.serialization import loadfn
-from pymatgen.core import Element, Lattice, Structure
+from pymatgen.core import Composition, Element, Lattice, Structure
 from pymatgen.core.units import Ry_to_eV, bohr_to_angstrom
 from pymatgen.entries.computed_entries import ComputedStructureEntry
 from pymatgen.io.vasp import VolumetricData
@@ -67,13 +67,18 @@ from test_utils import (
     requires_api_key,
 )
 
-from doped.chemical_potentials import CompetingPhases, CompetingPhasesAnalyzer
+from doped.chemical_potentials import (
+    CompetingPhases,
+    CompetingPhasesAnalyzer,
+    _nominal_structure_for_input_writing,
+)
 from doped.io import get_calculation_outputs
 from doped.io.espresso.inputs import (
     DefectRelaxSet,
     DopedDictSet,
     _competing_phase_system_settings,
     _get_atomic_species,
+    _kpoints_grid_from_reciprocal_density,
     _warn_if_hybrid_with_us_paw_pseudos,
 )
 from doped.io.espresso.outputs import (
@@ -720,6 +725,21 @@ class EspressoInputsTestCase(unittest.TestCase):
         assert written["k_points"].split()[:2] == ["K_POINTS", "{gamma}"]
         assert written["system"]["tot_magnetization"] == "2"
 
+    def test_placeholder_structure(self):
+        """
+        Only the structure-independent settings are written for placeholder
+        structures (i.e. competing phases with no known crystal structure).
+        """
+        placeholder = _nominal_structure_for_input_writing(Composition("Cu2SiSe4"))
+        with warnings.catch_warnings():  # missing pseudopotential files warning not under test here
+            warnings.simplefilter("ignore")
+            DopedDictSet(placeholder, kpoints=[2, 2, 2]).write_input(os.path.join(self.tmpdir, "unknown"))
+        with open(os.path.join(self.tmpdir, "unknown", "pw.in"), encoding="utf-8") as f:
+            pw_in = f.read()
+        assert not re.search(r"^(K_POINTS|CELL_PARAMETERS|ATOMIC_POSITIONS)|^\s*nat\s*=", pw_in, re.M)
+        assert re.search(r"^\s*ntyp = 3$", pw_in, re.M)  # (with the 3 ``ATOMIC_SPECIES`` pseudopotentials)
+        assert pw_in.splitlines()[-1].startswith("! nat (in &SYSTEM), K_POINTS, CELL_PARAMETERS & ATOMIC_")
+
     def test_defect_relax_set_defaults(self):
         bulk = (
             Structure.from_spacegroup("Fm-3m", Lattice.cubic(4.21), ["Mg", "O"], [[0] * 3, [0.5] * 3]) * 2
@@ -854,12 +874,36 @@ class EspressoInputsTestCase(unittest.TestCase):
             ("get_kpoint_convergence_sets", {}),
             ("get_relaxation_sets", {}),
             ("get_singlepoint_sets", {}),
+            ("get_kpoint_convergence_sets", {"use_hse": True}),
+            ("get_kpoint_convergence_sets", {"user_system_settings": {"input_dft": "hse"}}),
             ("get_relaxation_sets", {"use_hse": True}),
             ("get_singlepoint_sets", {"use_hse": True}),
         ):
             for i, dict_set in enumerate(getattr(competing_phases, func)(**kwargs).values()):
                 written = self._write(dict_set, f"{func}_{i}_{bool(kwargs)}")  # (validated on parsing)
                 assert ("input_dft" in written["system"]) == bool(kwargs)
+                assert ("nqx1" in written["system"]) == bool(kwargs)  # (HSE06 default settings used)
+
+        # k-point convergence ranges are inclusive of ``max`` (so 2 distinct meshes here; ``min``/``max``):
+        kpoint_sets = competing_phases.get_kpoint_convergence_sets(
+            kpoints_metals=(40, 400, 360), kpoints_nonmetals=(5, 100, 95)
+        )
+        for _entry, category, structure, folder_name in competing_phases._iter_entries_with_categories():
+            if category != "molecules":
+                knames = [os.path.basename(key) for key in kpoint_sets if f"/{folder_name}/" in key]
+                max_k = 400 if category == "metals" else 100
+                max_kgrid = _kpoints_grid_from_reciprocal_density(structure, max_k)
+                assert len(knames) == 2
+                assert knames[-1] == "k" + "_".join(map(str, max_kgrid))
+
+        # no structure for (Materials-Project-missing) Cu2SiSe4, so no k-point meshes; just a single set:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            unknown_host = CompetingPhases("Cu2SiSe4", calculator="espresso", api_key=api_key)
+            kpoint_sets = unknown_host.get_kpoint_convergence_sets()
+        assert [os.path.basename(key) for key in kpoint_sets if "/Cu2SiSe4_NA_EaH_0/" in key] == [
+            "kpoint_converge"
+        ]
 
         # single-points written without the structures by default (to be added from the relaxations):
         for positions in (False, True):
@@ -927,6 +971,19 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
             assert entry.data["mismatching_pseudo_filenames"] is False
             assert "mismatching_kpoints" not in entry.data
 
+    def test_competing_phase_entry_pressure(self):
+        """
+        The final pressure is stored if the stress was calculated (Si test
+        calculation from ``pymatgen-io-espresso``).
+        """
+        data_dir = os.path.join(os.path.dirname(__file__), "data/espresso")
+        entry = get_competing_phase_entry(os.path.join(data_dir, "Si_scf.xml.gz"))
+        assert entry.data["pressure"] == pytest.approx(0.203, abs=1e-3)  # GPa, positive = compressive
+
+        cp_dir = os.path.join(os.path.dirname(__file__), "../examples/MgO_qe/Competing_phases")
+        entry = get_competing_phase_entry(f"{cp_dir}/MgO_Fm-3m_EaH_0/espresso_std/espresso.xml")
+        assert "pressure" not in entry.data  # ``tstress = .false.``
+
     def test_mgo_competing_phases_mismatch_warnings(self):
         """
         Mismatching espresso settings between competing phases (vs the MgO bulk
@@ -950,9 +1007,17 @@ class EspressoCompetingPhasesTestCase(unittest.TestCase):
         assert "Entries ['O2_P4/mmm_EaH_0']: [('ecutwfc', 50.0, 80.0)]" in messages[0]
         assert "Entries ['Mg_P6_3/mmc_EaH_0']: [('functional', 'PBESOL', 'PBE')]" in messages[0]
         assert "O2_P4/mmm_EaH_0: [('O.pbe-rrkjus.UPF', 'O.pbe-n-kjpaw_psl.0.1.UPF')]" in messages[1]
-        assert all(
-            "Where MgO_Fm-3m_EaH_0 was used as the reference entry calculation" in m for m in messages
-        )
+        for message in messages:
+            assert "Where MgO_Fm-3m_EaH_0 was used as the reference entry calculation" in message
+
+        # pseudopotentials of elements absent from the reference (host) entry are compared across phases:
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            CompetingPhasesAnalyzer("Mg", entries, calculator="espresso")  # O is then an extrinsic species
+        messages = [str(x.message) for x in w if "mismatching pseudopotentials" in str(x.message)]
+        assert len(messages) == 1, messages
+        assert "MgO_Fm-3m_EaH_0: [('O.pbe-n-kjpaw_psl.0.1.UPF', 'O.pbe-rrkjus.UPF')]" in messages[0]
+        assert "Where O2_P4/mmm_EaH_0 was used as the reference entry calculation" in messages[0]
 
 
 class EspressoBulkDosTestCase(unittest.TestCase):
