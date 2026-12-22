@@ -369,23 +369,6 @@ def _element_from_potcar_symbol(potcar_symbol: dict) -> str:
     return potcar_symbol["titel"].split()[1].split("_")[0]
 
 
-def _combine_reference_potcar_symbols(potcar_symbols_lists: Iterable[list[dict]]) -> list[dict]:
-    """
-    Combine the ``POTCAR`` symbols of multiple calculations (in priority order)
-    into a single reference list, with one ``POTCAR`` symbol for each element;
-    that of the first calculation containing that element.
-
-    Used for competing phases, where the reference (template) entry may not
-    contain all elements (e.g. extrinsic species).
-    """
-    reference_potcar_symbols: dict[str, dict] = {}
-    for potcar_symbols in potcar_symbols_lists:
-        for symbol in potcar_symbols:
-            reference_potcar_symbols.setdefault(_element_from_potcar_symbol(symbol), symbol)
-
-    return list(reference_potcar_symbols.values())
-
-
 def compare_potcar_symbols(
     potcar_symbols_1: list[dict],
     potcar_symbols_2: list[dict],
@@ -1389,11 +1372,6 @@ MISMATCH_WARNING_SPECS = {
         "data_key": "potcar_symbols",
         "per_defect_warning_prefix": "The POTCAR",
         "format": "({name_1} POTCARs, {name_2} POTCARs)):",
-        "combine_references": _combine_reference_potcar_symbols,  # per-element references
-        "combined_reference_note": (
-            " (or, for elements absent from it, the lowest energy above hull entry containing that "
-            "element)"
-        ),
         "closing": (
             "In general, the same POTCAR settings should be used for all calculations for accurate "
             "results!"
@@ -1412,11 +1390,6 @@ per-defect warning prefix (for identifying warnings to aggregate), the message
 placeholders for the calculation labels), and optional value ``"transform"`` &
 message ``"body"`` functions (see
 :func:`doped.io.utils._warn_calculation_mismatches`).
-
-For competing phases, an optional ``"combine_references"`` function gives the
-reference settings from those of the reference entry followed by all entries
-(here the ``POTCAR`` of each element, for elements absent from the reference
-entry), described by ``"combined_reference_note"`` in the warning.
 """
 
 
