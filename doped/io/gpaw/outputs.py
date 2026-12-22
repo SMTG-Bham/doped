@@ -703,6 +703,35 @@ def _parse_gpaw_restart(
         )
 
 
+def _count_states(energies: np.ndarray, eigenvalues: np.ndarray, i_ktq: np.ndarray) -> np.ndarray:
+    """
+    Count states per spin below ascending energies with linear tetrahedra.
+
+    Evaluates GPAW's ``tetrahedron.count`` over all energies at once, merging
+    symmetry-equivalent tetrahedra before integrating each band.
+    """
+    corners, n_equiv = np.unique(np.sort(i_ktq.reshape(-1, 4), axis=1), axis=0, return_counts=True)
+    weights = n_equiv / n_equiv.sum()
+    counts = np.zeros(len(energies) + 1)
+    for band in eigenvalues.T:
+        e = np.sort(band[corners], axis=1)
+        i1, i2, i3, i4 = np.searchsorted(energies, e, side="right").T
+        counts += np.cumsum(np.bincount(i4, weights, minlength=len(counts)))
+        # Only evaluate partially filled tetrahedra, at e1 < energy <= e4.
+        t = np.repeat(np.arange(len(e)), i4 - i1)
+        i = np.arange(len(t)) - np.repeat(np.cumsum(i4 - i1) - i4, i4 - i1)
+        x, (e1, e2, e3, e4) = energies[i], e[t].T
+        with np.errstate(divide="ignore", invalid="ignore"):  # only from unselected branches
+            low = (x - e1) ** 3 / ((e2 - e1) * (e3 - e1) * (e4 - e1))
+            cubic = (e3 - e1 + e4 - e2) / ((e3 - e2) * (e4 - e2)) * (x - e2) ** 3
+            mid = (e2 - e1) ** 2 + 3 * (e2 - e1) * (x - e2) + 3 * (x - e2) ** 2 - cubic
+            mid /= (e3 - e1) * (e4 - e1)
+            high = 1 - (e4 - x) ** 3 / ((e4 - e1) * (e4 - e2) * (e4 - e3))
+        filled = np.select([i < i2[t], i < i3[t]], [low, mid], high)
+        counts += np.bincount(i, weights[t] * filled, minlength=len(counts))
+    return counts[:-1]
+
+
 def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos, float, float]:
     """
     Read a bulk GPAW DOS calculation for Fermi-level / carrier analysis.
@@ -717,7 +746,9 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
 
     Args:
         dos_path (PathLike):
-            Bulk DOS ``.gpw`` restart file, or directory containing one.
+            Bulk DOS ``.gpw`` restart file from an SCF calculation on the DOS
+            mesh, or directory containing one. ``fixed_density()`` restarts
+            without stored total energies are not supported.
             The stored calculation must be collinear (spin-polarised or
             unpolarised), with unoccupied bands and a regular k-point mesh
             containing at least two points in each direction. Non-collinear
@@ -736,7 +767,7 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
             the energy grid and returned band edges are not shifted.
     """
     from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
-    from gpaw.tetrahedron import TetrahedronMethod, count
+    from gpaw.tetrahedron import TetrahedronMethod
 
     if not isinstance(npoints, int) or isinstance(npoints, bool) or npoints < 3:
         raise ValueError("npoints must be an integer of at least 3.")
@@ -780,11 +811,8 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
                 "Gamma-only supercell calculations are insufficient."
             )
 
-        # GPAW also accepts explicit (possibly permuted) meshes. TetrahedronMethod expects the full
-        # grid in lexicographic order, so reorder its BZ -> IBZ map, not the irreducible eigenvalues.
-        order = np.lexsort(bz_kpoints.T[::-1])
         tetrahedra = TetrahedronMethod(
-            calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map()[order]
+            calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map()
         )
         band_energies = [values[..., 0] for values in eigenvalues.values()]
         # Empty bins at both ends make trapezoidal integration of the bin-centred DOS conserve the
@@ -798,7 +826,7 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
         energies = (edges[:-1] + edges[1:]) / 2
         densities = {}
         for spin, values in zip(eigenvalues, band_energies, strict=True):
-            integrated = np.array([count(energy, values, tetrahedra.i_ktq)[0] for energy in edges])
+            integrated = _count_states(edges, values, tetrahedra.i_ktq)
             bin_counts = np.diff(integrated)
             if not np.all(np.isfinite(bin_counts)) or np.any(bin_counts < -1e-8):
                 raise ValueError("GPAW tetrahedron DOS is non-finite or negative; check the k-point mesh.")

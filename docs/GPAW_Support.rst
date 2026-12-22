@@ -463,14 +463,16 @@ thermodynamics object:
        bulk_dos="MgO_DOS/singlepoint.gpw",
    )
    solver = FermiSolver(thermo)
-   equilibrium = solver.scan_temperature(temperature_range=[300, 600, 1000])
+   equilibrium = solver.scan_temperature(temperature_range=[300, 600, 1000], limit="Mg-rich")
 
-Run a separate static bulk DOS calculation, usually in the primitive cell,
-with a converged regular three-dimensional k-point mesh and sufficient empty
-bands. Use consistent functionals, PAW datasets and basis settings with the
+Run a separate self-consistent static bulk DOS calculation, usually in the
+primitive cell, with a converged regular three-dimensional k-point mesh and
+sufficient empty bands. Use consistent functionals, PAW datasets and basis settings with the
 defect calculations. A Gamma-only bulk supercell restart is insufficient:
 the DOS reader requires at least two k-points along each reciprocal direction.
 This minimum is a technical requirement, not a convergence recommendation.
+The SCF calculation must be run on the DOS mesh: ``fixed_density()`` restarts
+without stored total energies cannot be read by this interface.
 
 :func:`~doped.io.gpaw.outputs.get_fermi_dos` uses energy-bin differences of
 GPAW's integrated linear-tetrahedron state counts. This preserves narrow
@@ -493,9 +495,10 @@ carrier concentrations in cm\ :sup:`-3`.
 
 The default DOS energy grid contains 10001 points. For an energy-grid
 convergence check, call ``get_fermi_dos(path, npoints=20001)`` and pass its
-first return value to ``DefectThermodynamics``. Converge the k-point mesh and
-number of empty bands separately, over the intended temperature/Fermi-level
-range.
+first return value to ``DefectThermodynamics`` with ``skip_dos_check=True``
+to avoid a warning from the DOS energy-bin resolution. Converge the k-point
+mesh and number of empty bands separately, over the intended
+temperature/Fermi-level range.
 
 Anisotropic and two-dimensional systems
 ---------------------------------------

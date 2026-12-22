@@ -48,6 +48,7 @@ from doped.io.gpaw.inputs import (
     write_input_sets,
 )
 from doped.io.gpaw.outputs import (
+    _count_states,
     _find_gpaw_output,
     _get_band_edges,
     _get_eigenvalues,
@@ -1746,6 +1747,54 @@ def test_get_band_edges_synthetic():
     assert edges == (None, None, None)
 
 
+def test_gpaw_tetrahedron_state_counts():
+    """
+    Compare vectorised state counts with GPAW, including degenerate corners and
+    energies exactly on flat bands.
+    """
+    pytest.importorskip("gpaw")
+    from gpaw.tetrahedron import TetrahedronMethod, count
+
+    tetrahedra = TetrahedronMethod(np.eye(3), (2, 2, 2))
+    eigenvalues = np.column_stack(
+        (np.full(8, -2.0), np.linspace(-1, 1, 8), np.round(np.linspace(1, 2, 8)), np.full(8, 3.0))
+    )
+    energies = np.unique(np.r_[np.linspace(-3, 4, 101), eigenvalues.ravel()])
+    expected = [count(energy, eigenvalues, tetrahedra.i_ktq)[0] for energy in energies]
+    actual = _count_states(energies, eigenvalues, tetrahedra.i_ktq)
+    np.testing.assert_allclose(actual, expected, atol=1e-12)
+    assert np.isfinite(actual).all()
+    assert np.all(np.diff(actual) >= -1e-12)
+    assert actual[0] == 0
+    assert actual[-1] == pytest.approx(eigenvalues.shape[1], abs=1e-12)
+
+
+def test_gpaw_fermi_dos_explicit_mesh(tmp_path):
+    """
+    Round-off in an explicit mesh must preserve GPAW's BZ-to-IBZ mapping.
+    """
+    gpaw = pytest.importorskip("gpaw")
+    from ase.dft.kpoints import monkhorst_pack
+    from gpaw.tetrahedron import TetrahedronMethod, count
+
+    mesh = (3, 3, 3)
+    kpoints = monkhorst_pack(mesh)
+    kpoints[:, 0] += np.linspace(1e-16, -1e-16, len(kpoints))
+    assert not np.array_equal(np.lexsort(kpoints.T[::-1]), np.arange(len(kpoints)))
+    _band_edge_calculation("GaAs", tmp_path, kpts=kpoints.tolist())
+    fdos, _, _ = get_fermi_dos(tmp_path, npoints=2001)
+    calc = gpaw.GPAW(tmp_path / "singlepoint.gpw", txt=None)
+    tetrahedra = TetrahedronMethod(calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map())
+    values = _get_eigenvalues(calc, raw=True)[Spin.up][..., 0]
+    padding = max(0.1, np.ptp(values) / (len(fdos.energies) - 2))
+    edges = np.linspace(values.min() - padding, values.max() + padding, len(fdos.energies) + 1)
+    expected = np.diff([count(energy, values, tetrahedra.i_ktq)[0] for energy in edges])
+    np.testing.assert_allclose(
+        fdos.get_densities(), 2 * np.maximum(expected, 0) / np.diff(edges), atol=1e-8
+    )
+    calc.atoms.calc = None
+
+
 def test_gpaw_fermi_dos(gpaw_competing_phases):
     """Real primitive MgO: energy reference, spin degeneracy, electron count and gap."""
     from ase.io.gpw import read_gpw
@@ -2610,6 +2659,7 @@ def test_gpaw_soc_finite_smearing_energy(tmp_path):
     A metallic Cu calculation with finite entropy verifies the force-theorem
     extrapolated energy independently from the Fermi-Dirac entropy formula.
     """
+    pytest.importorskip("gpaw")
     from scipy.special import xlogy
 
     _band_edge_calculation(
