@@ -1040,6 +1040,26 @@ def test_competing_phase_entry_real_gpaw():
         assert roundtrip.structure == entry.structure
 
 
+def test_competing_phase_entry_pressure(tmp_path):
+    """
+    The final pressure is stored if the stress was calculated, and is positive
+    for a compressed cell.
+    """
+    gpaw = pytest.importorskip("gpaw")
+    from ase.build import bulk
+
+    atoms = bulk("Al", a=3.85)  # compressed; PBE lattice constant is ~4.04 Å
+    atoms.calc = gpaw.GPAW(mode=gpaw.PW(250), xc="PBE", kpts=(4, 4, 4), txt=None)
+    atoms.get_potential_energy()
+    atoms.calc.write(tmp_path / "singlepoint.gpw")
+    assert "pressure" not in get_competing_phase_entry(tmp_path).data  # stress not calculated
+    stress = atoms.get_stress()
+    atoms.calc.write(tmp_path / "singlepoint.gpw")
+    pressure = get_competing_phase_entry(tmp_path).data["pressure"]
+    assert pressure == pytest.approx(-stress[:3].mean() * 160.21766, rel=1e-5)
+    assert pressure > 10
+
+
 def test_competing_phase_analyzer_gpaw(gpaw_competing_phases):
     """
     Parse the documented directory layout and check limits against real DFT

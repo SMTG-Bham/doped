@@ -698,14 +698,16 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
         ComputedStructureEntry:
             The uncorrected total energy and structure, with GPAW parameters
             (as set for the calculation), formula, volume, atom count, source
-            folder, k-point mesh and calculation summary info (``"summary"``;
-            band gap & total magnetization) in ``entry.data``. Ionic
-            convergence is not reported: restart files have no ionic-step
-            history.
+            folder, k-point mesh, calculation summary info (``"summary"``;
+            band gap & total magnetization) and the final pressure
+            (``"pressure"``, in GPa, positive for compressive stress; if the
+            stress was calculated) in ``entry.data``. Ionic convergence is not
+            reported: restart files have no ionic-step history.
     """
     from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
     from ase.io.gpw import read_gpw
     from ase.io.ulm import open as ulm_open
+    from ase.units import GPa
 
     gpw_file = _find_gpaw_output(path)
     with ulm_open(gpw_file) as reader:  # first, so that non-ULM (e.g. empty) files give a clear error
@@ -748,6 +750,8 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
         entry.data["kpoints"] = [
             get_monkhorst_pack_size_and_offset(atoms.calc.get_bz_k_points())[0].tolist()
         ]
+    if (stress := results.get("stress")) is not None:  # (xx, yy, zz, ...), positive = tensile
+        entry.data["pressure"] = float(-np.mean(stress[:3]) / GPa)
     return entry
 
 
