@@ -1842,7 +1842,6 @@ def test_gpaw_fermi_dos_thermodynamics(gpaw_competing_phases):
     restored.bulk_dos = dos_path  # dispatch after round-trip
     reference = thermo.get_equilibrium_fermi_level(temperature=1000, return_concs=True)
     assert np.isfinite(reference).all()
-    # Both construction routes must also reach an actual charge-neutrality solve:
     solver = FermiSolver(restored, bulk_dos=dos_path)
     solved = solver.defect_thermodynamics.get_equilibrium_fermi_level(temperature=1000, return_concs=True)
     assert solved == pytest.approx(reference)
@@ -2328,7 +2327,6 @@ def test_gpaw_staged_resume(gpaw_staged_workflow, tmp_path):
     folder = tmp_path / "defect"
     final_atoms = read(folder / "gpaw_std/relax.traj", index=-1)
     (folder / "gpaw_gam/relaxed.gpw").unlink()
-    # Execute the full real relaxation again, now without a predecessor restart:
     with contextlib.chdir(folder / "gpaw_std"):
         namespace = runpy.run_path("relax.py")
     assert namespace["dyn"].converged()

@@ -14,9 +14,7 @@ from doped.io.vasp.outputs import get_competing_phase_entry
 
 def write_competing_phase_inputs(gpaw_settings, host_structure):
     """Write GPAW single-point inputs for the host and elemental references."""
-    # Reuse the supplied VASP reference structures and phase metadata for an offline example;
-    # new studies normally query them with CompetingPhases("MgO", calculator="gpaw"). These VASP
-    # energies only identify candidate phases; chemical potentials are recomputed from the GPAW outputs.
+    # Use bundled VASP data to select candidate structures; recompute their energies with GPAW.
     script_dir = Path(__file__).resolve().parent
     reference_dir = script_dir.parent / "MgO" / "CompetingPhases"
     entries = []

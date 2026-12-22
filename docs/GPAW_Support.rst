@@ -224,14 +224,11 @@ options. With ``gamma_pre_relax=False`` only the full-k relaxation precedes
 SOC. ``soc=False`` retains the existing scripts. Angles are in degrees and
 ``zora`` selects GPAW's ZORA correction. Unknown SOC options raise an error.
 
-The completed SOC stage writes ``soc.json.gz``: a versioned ``doped``
-calculation-output object containing spinor eigenvalues and occupations,
-in-sphere PAW orbital weights, magnetic vectors and an approximate total
-energy. It is not a native self-consistent SOC ``.gpw`` file. Automatic GPAW
-parsing prefers the completed ``gpaw_soc`` stage, and the existing parser
-also accepts the result file directly. The scalar restart remains available
-for explicitly requested scalar analysis. A failed earlier stage stops the
-driver; inspect logs and ensure every final SOC result exists before analysis.
+The SOC stage writes ``soc.json.gz`` with its approximate energy, spinor bands,
+PAW weights and magnetic moments. GPAW parsing prefers this completed stage
+and also accepts the result file directly. The native scalar ``.gpw`` remains
+available for scalar analysis. A failed earlier stage stops the driver;
+check that every final SOC result exists before analysis.
 
 The energy is the scalar total energy plus the change in band free energy
 between SOC and a zero-SOC reference on the same frozen state, including
@@ -334,15 +331,9 @@ been applied):
        plot=True,
    )
 
-The GPAW tests include FNV and eFNV plot comparisons for the Mg vacancy and
-off-centred Mg-on-O antisite, using stored calculations with 96-atom bulk
-supercells, as well as the small-cell end-to-end examples. They check the
-correction energies, plotted potentials and sampling-error warnings. For the
-off-centred antisite, the planar-averaged FNV residual is much less uniform
-than the eFNV site-potential residual; agreement between the two methods is
-not guaranteed. The estimated error is a lower bound from the sampled
-potentials, so these plots do not replace convergence checks with respect to
-supercell size, k-points and other calculation settings.
+Inspect the far-field sampling and correction-error estimate. FNV and eFNV
+need not agree for poorly converged potentials. The sampling error is a lower
+bound and does not replace supercell-size and numerical convergence checks.
 
 Eigenvalue and orbital analysis
 -------------------------------

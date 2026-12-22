@@ -341,10 +341,7 @@ print(f"Final Energy: {{energy}} eV")
 
 def _soc_scalar_settings(gpaw_settings: dict | None) -> dict:
     """
-    Validate scalar-source overrides without changing the user's numerical
-    settings.
-
-    Empty-band/subspace convergence remains a calculation choice.
+    Validate scalar SOC settings without modifying the supplied dictionary.
     """
     settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))
     mode = settings.get("mode", {})

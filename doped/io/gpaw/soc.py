@@ -40,8 +40,7 @@ def _soc_settings(settings: dict | None = None) -> dict:
 
 def _read_soc_outputs(path: PathLike) -> CalculationOutputs:
     """
-    Read a completed non-SCF SOC result, rejecting unrelated or incomplete
-    serialised data rather than falling back to a scalar energy.
+    Read and validate a completed non-SCF SOC result.
     """
     outputs = loadfn(path)
     if (
@@ -87,11 +86,8 @@ def _band_energy(soc, calc) -> tuple[float, float, float]:
 
 def _soc_projections(soc, calc, theta: float, phi: float) -> tuple[np.ndarray, np.ndarray]:
     """
-    In-sphere PAW orbital charges and atomic spin vectors from the native
-    spinor projections.
-
-    Use the same N0_p metric and harmonic ordering as the restart parser,
-    rather than unnormalised squared PDOS projections.
+    Compute PAW charges and spin vectors with the restart parser's N0_p metric
+    and harmonic ordering.
     """
     from gpaw.spinorbit import basis_change
     from gpaw.utilities import unpack_hermitian
@@ -136,8 +132,8 @@ def run_soc_calculation(
     self-consistent SOC ``.gpw`` restart.
 
     Supports the new GPAW implementation, collinear inputs and regular BZ
-    sampling. Legacy, already non-collinear and fixed-total-moment restarts
-    are rejected. All calculated bands enter the SOC subspace; converge the
+    sampling. Legacy calculators, non-collinear sources and fixed-total-moment
+    sources are rejected. All calculated bands enter the SOC subspace; converge the
     empty-band count and occupations for quantitative energy differences.
 
     Args:
@@ -182,10 +178,8 @@ def run_soc_calculation(
 
         if not isinstance(calc.dft.ibzwfs.ibz.bz, MonkhorstPackKPoints):
             raise ValueError("Non-SCF SOC total energies require a regular BZ mesh, not a band path.")
-        # GPAW's SOC entry point currently creates tetrahedron occupations
-        # without their reciprocal cell. Diagonalise with temporary zero-width
-        # occupations, then restore the source prescription (with the correct
-        # reciprocal cell) in _band_energy(), before using any SOC results.
+        # GPAW's SOC tetrahedron setup omits the reciprocal cell. Diagonalise
+        # at zero width, then restore source occupations in _band_energy().
         occupation_options = calc.dft.params.occupations.params or {}
         diagonalisation_occupations = (
             create_occ_calc({"name": "fermi-dirac", "width": 0.0})
@@ -208,8 +202,7 @@ def run_soc_calculation(
         magnetization = np.einsum("k,kn,knv->v", weights, occupations, soc.spin_projections())
         band_gap, cbm, vbm = _get_band_edges(eigenvalues, weights, soc.fermi_level)
 
-    # Reuse the existing parser for the structure, scalar energy and frozen
-    # electrostatic potentials; its restart/resource handling stays unchanged.
+    # SOC leaves the scalar density and its electrostatic potentials frozen.
     outputs = get_calculation_outputs(source, parse_projected_eigen=False)
     outputs.energy += correction
     outputs.efermi = float(soc.fermi_level)
