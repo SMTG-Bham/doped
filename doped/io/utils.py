@@ -197,6 +197,18 @@ def _get_calc_files_df(root: Path, calc_output_mask: Iterable[str]) -> pd.DataFr
     return files_df[files_df["filename"].str.contains(pattern, regex=True, na=False)]
 
 
+def _get_outputs_from_directory(path: PathLike, backend: Any, **kwargs):
+    """
+    Parse an already selected directory without changing calculation stages.
+
+    Backends with file-selection rules can expose ``find_calc_output`` to
+    select a file directly in this directory before parsing it.
+    """
+    if (find_calc_output := getattr(backend, "find_calc_output", None)) is not None:
+        path = find_calc_output(path)
+    return backend.get_calculation_outputs(path, **kwargs)
+
+
 def _determine_subfolder(
     files_df: pd.DataFrame,
     candidate_folders: list[str] | None = None,

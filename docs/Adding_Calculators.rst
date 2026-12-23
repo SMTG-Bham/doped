@@ -162,9 +162,11 @@ reference backend):
   ``CompetingPhasesAnalyzer`` can still be initialised directly from a list of
   ``ComputedEntry``/``ComputedStructureEntry`` objects.
 - ``find_calc_output(directory) -> str``: selection of the calculation output
-  file to parse in a competing phase directory (e.g. with the filename
-  priorities used for defect parsing), for ``CompetingPhasesAnalyzer``. If not
-  implemented, or raising ``FileNotFoundError``/``ValueError`` (no or ambiguous
+  file directly in an already selected calculation directory (e.g. with the
+  filename priorities used for defect parsing). Used by ``DefectsParser``
+  and ``CompetingPhasesAnalyzer``; it must not search other stage folders.
+  For ``CompetingPhasesAnalyzer``, if not implemented or raising
+  ``FileNotFoundError``/``ValueError`` (no or ambiguous
   files), the generic ``CALC_OUTPUT_MASK[0]`` filename matching is used.
 
 The generic calculation-file discovery helpers in ``doped.io.utils``

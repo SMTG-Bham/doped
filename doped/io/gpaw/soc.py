@@ -60,28 +60,41 @@ def _band_energy(soc, calc) -> tuple[float, float, float]:
     Re-evaluate native occupations to retain the entropy and extrapolation
     terms which GPAW's SOCResult.calculate_band_energy() does not return.
     """
-    from ase.units import Bohr, Ha
-    from gpaw.new.smearing import OccupationNumberCalculator
+    from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
+    from ase.units import Ha
+    from gpaw.occupations import create_occ_calc
 
-    wfs = soc.bzwfs
-    # Use the same communicators and occupation prescription as GPAW's
-    # calculate_soc(), including ranks without local k-points.
-    comms = {"k": wfs.kpt_comm, "K": wfs.domain_comm}
-    occupations = OccupationNumberCalculator(
-        calc.dft.params.occupations.params,
-        calc.atoms.pbc,
-        wfs.ibz,
-        wfs.nbands,
-        comms,
-        np.full(3, np.nan),
-        4,
-        calc.get_number_of_electrons(),
-        calc.atoms.cell.reciprocal() * Bohr,
+    options = calc.dft.params.occupations.params or (
+        {"name": "fermi-dirac", "width": 0.1} if calc.atoms.pbc.any() else {"width": 0.0}
     )
-    band, entropy, extrapolation = wfs.calculate_occs(occupations, calc.get_number_of_electrons())
-    soc.e_band = band
-    soc.fermi_level = float(wfs.fermi_level * Ha)
-    return float(band * Ha), float(entropy * Ha), float(extrapolation * Ha)
+    eigenvalues, weights = soc.eigenvalues(), np.asarray(soc.weights())
+    mesh = (
+        get_monkhorst_pack_size_and_offset(calc.get_bz_k_points())[0]
+        if "tetrahedron" in options.get("name", "")
+        else None
+    )
+    occupations = create_occ_calc(
+        options,
+        rcell=calc.atoms.cell.reciprocal(),
+        monkhorst_pack_size=mesh,
+        nspins=1,
+        nelectrons=calc.get_number_of_electrons(),
+        nkpts=len(weights),
+        nbands=eigenvalues.shape[1],
+    )
+    occ_kn, fermi_levels, entropy = occupations.calculate(
+        calc.get_number_of_electrons(),
+        eigenvalues.tolist(),
+        weights.tolist(),
+        fermi_levels_guess=[soc.fermi_level],
+    )
+    band = float(np.einsum("k,kn,kn->", weights, occ_kn, eigenvalues))
+    soc.e_band = band / Ha
+    soc.fermi_level = float(fermi_levels[0])
+    soc.bzwfs.fermi_levels = np.asarray(fermi_levels) / Ha
+    for wfs in soc.bzwfs:
+        wfs._occ_n = occ_kn[wfs.k].copy()
+    return band, float(entropy), float(entropy * occupations.extrapolate_factor)
 
 
 def _soc_projections(soc, calc, theta: float, phi: float) -> tuple[np.ndarray, np.ndarray]:
@@ -131,8 +144,8 @@ def run_soc_calculation(
     The result is read by the usual GPAW parsing backend; it is not a native
     self-consistent SOC ``.gpw`` restart.
 
-    Supports the new GPAW implementation, collinear inputs and regular BZ
-    sampling. Legacy calculators, non-collinear sources and fixed-total-moment
+    Supports the new GPAW implementation, collinear inputs and SCF BZ
+    sampling. Legacy calculators, meta-GGAs, non-collinear sources and fixed-total-moment
     sources are rejected. All calculated bands enter the SOC subspace; converge the
     empty-band count and occupations for quantitative energy differences.
 
@@ -153,6 +166,7 @@ def run_soc_calculation(
             Non-SCF SOC energies, spinor bands, PAW weights, moments and
             frozen scalar potentials, also saved to ``soc.json.gz``.
     """
+    from ase.units import GPa
     from gpaw.mpi import world
     from gpaw.occupations import create_occ_calc
     from gpaw.spinorbit import soc_eigenstates
@@ -173,16 +187,14 @@ def run_soc_calculation(
             raise NotImplementedError("Non-SCF SOC requires a restart from the new GPAW implementation.")
         if not calc.dft.density.collinear:
             raise NotImplementedError("The non-SCF SOC final stage requires a collinear scalar source.")
+        if calc.dft.pot_calc.xc.type == "MGGA":
+            raise NotImplementedError("GPAW non-SCF SOC does not support meta-GGA scalar sources.")
         try:
             calc.get_fermi_level()
         except (AssertionError, ValueError) as exc:
             raise NotImplementedError(
                 "Non-SCF SOC does not support separate spin Fermi levels (fixmagmom)."
             ) from exc
-        from gpaw.new.brillouin import MonkhorstPackKPoints
-
-        if not isinstance(calc.dft.ibzwfs.ibz.bz, MonkhorstPackKPoints):
-            raise ValueError("Non-SCF SOC total energies require a regular BZ mesh, not a band path.")
         # GPAW's SOC tetrahedron setup omits the reciprocal cell. Diagonalise
         # at zero width, then restore source occupations in _band_energy().
         occupation_options = calc.dft.params.occupations.params or {}
@@ -202,6 +214,8 @@ def run_soc_calculation(
         weights = np.asarray(soc.weights())
         nelect = calc.get_number_of_electrons()
         scalar_nbands = calc.get_number_of_bands()
+        stress = calc.results.get("stress")
+        pressure = None if stress is None else float(-np.mean(stress[:3]) / GPa)
         if not np.isclose(weights @ occupations.sum(axis=1), nelect, atol=1e-5):
             raise ValueError("Non-SCF SOC occupations do not conserve the scalar electron count.")
         projections, moments = _soc_projections(soc, calc, theta, phi)
@@ -238,6 +252,8 @@ def run_soc_calculation(
         "soc_nbands": occupations.shape[1],
         "nelect": nelect,
     }
+    if pressure is not None:
+        outputs.run_metadata["non_scf_soc"]["scalar_pressure"] = pressure
     output_dir = Path(output_path)
     outputs.directory = str(output_dir)
     if world.rank == 0:

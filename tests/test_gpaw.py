@@ -52,6 +52,7 @@ from doped.io.gpaw.outputs import (
     _find_gpaw_output,
     _get_band_edges,
     _get_eigenvalues,
+    check_run_compatibility,
     get_competing_phase_entry,
     get_fermi_dos,
     get_gpaw_planar_averaged_potential,
@@ -2361,15 +2362,18 @@ def test_gpaw_phase_singlepoint_positions(gpaw_phase_inputs, tmp_path, soc):
     settings are rewritten.
     """
     sets = gpaw_phase_inputs.write_singlepoint_files(output_path=tmp_path, soc=soc)
+    geometries = []
     for folder, input_set in sets.items():
-        path = Path(folder) / "structure.cif"
+        scalar_folder = Path(folder) / "gpaw_std" if soc else Path(folder)
+        path = scalar_folder / "structure.cif"
         assert not path.exists()
-        with contextlib.chdir(folder), pytest.raises(FileNotFoundError, match=r"structure\.cif"):
+        with contextlib.chdir(scalar_folder), pytest.raises(FileNotFoundError, match=r"structure\.cif"):
             runpy.run_path("singlepoint.py")
         structure = input_set.structure.copy()
         structure.scale_lattice(structure.volume * 1.1)
         structure.to(filename=path)
-    before = {folder: (Path(folder) / "structure.cif").read_bytes() for folder in sets}
+        geometries.append(path)
+    before = {path: path.read_bytes() for path in geometries}
     _, _, captured = _run_func_and_capture_stdout_warnings(
         gpaw_phase_inputs.write_singlepoint_files,
         output_path=tmp_path,
@@ -2377,9 +2381,7 @@ def test_gpaw_phase_singlepoint_positions(gpaw_phase_inputs, tmp_path, soc):
         gpaw_settings={"xc": "PBE"},
     )
     _check_warnings(captured, [(str(folder), "Overwriting") for folder in sets])
-    assert all(
-        (Path(folder) / "structure.cif").read_bytes() == content for folder, content in before.items()
-    )
+    assert all(path.read_bytes() == content for path, content in before.items())
 
 
 @pytest.fixture(scope="module")
@@ -2543,19 +2545,29 @@ def test_gpaw_staged_input_layout(gpaw_staged_workflow, tmp_path):
     assert not (root / "MgO_bulk/run.py").exists()
 
 
-def test_gpaw_staged_failure_stops_handoff(gpaw_staged_workflow, tmp_path):
+@pytest.mark.parametrize("singlepoint", [False, True])
+def test_gpaw_staged_failure_stops_handoff(gpaw_staged_workflow, tmp_path, singlepoint):
     """
     A real SCF convergence failure in the pre-relaxation must not start the
     full-k calculation or create its restart output.
     """
     gpaw = pytest.importorskip("gpaw")
-    _, inputs = gpaw_staged_workflow
+    source, inputs = gpaw_staged_workflow
     original = inputs["v_Mg_-2"]
-    staged = DefectRelaxSet(
-        original.structure, charge_state=-2, gpaw_settings=original.gpaw_settings, soc=True
-    )
-    staged.stages["gpaw_gam"].gpaw_settings["maxiter"] = 1
+    if singlepoint:
+        staged = SOCSinglePointSet(
+            original.structure,
+            charge_state=-2,
+            gpaw_settings={**original.gpaw_settings, "maxiter": 1},
+        )
+    else:
+        staged = DefectRelaxSet(
+            original.structure, charge_state=-2, gpaw_settings=original.gpaw_settings, soc=True
+        )
+        staged.stages["gpaw_gam"].gpaw_settings["maxiter"] = 1
     staged.write_input(tmp_path)
+    run_soc_calculation(source / "v_Mg_-2/gpaw_std/relaxed.gpw", tmp_path / "gpaw_soc")
+    assert (tmp_path / "gpaw_soc/soc.json.gz").is_file()
     with contextlib.chdir(tmp_path), pytest.raises(gpaw.KohnShamConvergenceError):
         runpy.run_path("run.py")
     assert not (tmp_path / "gpaw_std/relaxed.gpw").exists()
@@ -2596,8 +2608,8 @@ def test_gpaw_soc_native_energy_and_projections(gpaw_soc_gaas):
     from doped.io.gpaw.outputs import _open_gpaw_restart
 
     root, outputs = gpaw_soc_gaas
-    scalar = get_calculation_outputs(root / "singlepoint.gpw", calculator="gpaw")
-    with _open_gpaw_restart(root / "singlepoint.gpw", txt=None) as calc:
+    scalar = get_calculation_outputs(root / "gpaw_std/singlepoint.gpw", calculator="gpaw")
+    with _open_gpaw_restart(root / "gpaw_std/singlepoint.gpw", txt=None) as calc:
         zero = soc_eigenstates(calc, scale=0, zora=True)
         soc = soc_eigenstates(calc, zora=True)
     correction = soc.calculate_band_energy() - zero.calculate_band_energy()
@@ -2606,6 +2618,13 @@ def test_gpaw_soc_native_energy_and_projections(gpaw_soc_gaas):
     assert np.max(np.abs(soc.eigenvalues() - zero.eigenvalues())) > 0.01
     np.testing.assert_allclose(outputs.eigenvalues[Spin.up][..., 0], soc.eigenvalues(), atol=1e-10)
     assert outputs.efermi == pytest.approx(soc.fermi_level, abs=1e-10)
+    occupied = round(outputs.nelect)
+    native_vbm = soc.eigenvalues()[:, occupied - 1].max()
+    native_cbm = soc.eigenvalues()[:, occupied].min()
+    assert native_cbm > native_vbm
+    assert (outputs.vbm, outputs.cbm, outputs.band_gap) == pytest.approx(
+        (native_vbm, native_cbm, native_cbm - native_vbm), abs=1e-8
+    )
     provenance = outputs.run_metadata["non_scf_soc"]
     assert provenance["scalar_nbands"] == 20
     assert provenance["soc_nbands"] == 40
@@ -2697,6 +2716,29 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
     assert (
         entry.bulk_entry.energy == get_calculation_outputs(tmp_path / "MgO_bulk", calculator="gpaw").energy
     )
+    for name, filename in [("v_Mg_-2", "relaxed.gpw"), ("MgO_bulk", "singlepoint.gpw")]:
+        shutil.copyfile(tmp_path / name / "gpaw_std" / filename, tmp_path / name / filename)
+    scalar_defect = get_calculation_outputs(tmp_path / "v_Mg_-2/gpaw_std/relaxed.gpw", calculator="gpaw")
+    scalar_bulk = get_calculation_outputs(
+        tmp_path / "MgO_bulk/gpaw_std/singlepoint.gpw", calculator="gpaw"
+    )
+    for subfolder in ("gpaw_std", "."):
+        scalar_parser, _, _ = _run_func_and_capture_stdout_warnings(
+            DefectsParser,
+            output_path=tmp_path,
+            subfolder=subfolder,
+            calculator="gpaw",
+            skip_corrections=True,
+            processes=1,
+            json_filename=False,
+            parse_projected_eigen=False,
+        )
+        selected = scalar_parser.defect_dict["v_Mg_-2"]
+        assert selected.sc_entry.energy == scalar_defect.energy
+        assert selected.bulk_entry.energy == scalar_bulk.energy
+        assert selected.calculation_metadata["mismatching_gpaw_parameters"] is False
+        if subfolder == "gpaw_std":
+            assert Path(scalar_parser.bulk_path).name == "gpaw_std"
 
 
 def test_gpaw_soc_competing_phases(gpaw_phase_inputs, tmp_path):
@@ -2722,7 +2764,7 @@ def test_gpaw_soc_competing_phases(gpaw_phase_inputs, tmp_path):
     )
     for theta, phi, axis in [(0, 0, [0, 0, 1]), (90, 0, [1, 0, 0]), (90, 90, [0, 1, 0])]:
         rotated = run_soc_calculation(
-            oxygen_folder / "singlepoint.gpw", tmp_path / "rotated_soc", theta=theta, phi=phi
+            oxygen_folder / "gpaw_std/singlepoint.gpw", tmp_path / "rotated_soc", theta=theta, phi=phi
         )
         np.testing.assert_allclose(rotated.magnetization, 2 * np.array(axis), atol=1e-3)
         assert np.dot(rotated.structure.site_properties["final_magmom"][0], axis) > 0.2
@@ -2737,7 +2779,7 @@ def test_gpaw_soc_input_validation(gpaw_soc_gaas, tmp_path):
     from gpaw.external import ConstantPotential
 
     root, _ = gpaw_soc_gaas
-    structure = Structure.from_file(root / "structure.cif")
+    structure = Structure.from_file(root / "gpaw_std/structure.cif")
     for options, error in [
         ({"unknown": 1}, TypeError),
         ({"theta": np.nan}, ValueError),
@@ -2754,7 +2796,9 @@ def test_gpaw_soc_input_validation(gpaw_soc_gaas, tmp_path):
         structure, gpaw_settings={"kpts": (2, 2, 2), "xc": "PBE"}, soc=True, gamma_pre_relax=False
     )
     assert list(single.stages) == ["gpaw_std", "gpaw_soc"]
-    assert _find_gpaw_output(root, subfolder=".").endswith("singlepoint.gpw")
+    assert _find_gpaw_output(root, subfolder="gpaw_std").endswith("singlepoint.gpw")
+    with pytest.raises(FileNotFoundError):
+        _find_gpaw_output(root, subfolder=".")
     legacy_atoms = bulk("Si", "diamond", a=5.43)
     legacy_atoms.calc = GPAW(mode=PW(150), xc="PBE", external=ConstantPotential(0), txt=None)
     legacy_atoms.get_potential_energy()
@@ -2807,3 +2851,111 @@ def test_gpaw_soc_finite_smearing_energy(tmp_path):
     assert abs(components["reference_band_entropy_extrapolation"][1]) > 0.01
     expected = scalar.energy + band_plus_half_entropy(soc, 1) - band_plus_half_entropy(scalar, 2)
     assert soc.energy == pytest.approx(expected, abs=1e-6)
+
+
+def test_gpaw_phase_output_selection(gpaw_competing_phases, tmp_path):
+    """
+    Default layouts select final stages; explicit folders select only their own
+    files, including when a nested SOC result exists.
+    """
+    root, names, _, _, _ = gpaw_competing_phases
+    scalar_paths, soc_paths, root_paths = set(), set(), set()
+    for name in names.values():
+        phase = tmp_path / name
+        for stage, filename in [
+            ("Relax", "relaxed.gpw"),
+            ("SinglePoint", "singlepoint.gpw"),
+            (".", "singlepoint.gpw"),
+        ]:
+            folder = phase / stage
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name / "singlepoint.gpw", folder / filename)
+        scalar = phase / "SinglePoint/singlepoint.gpw"
+        assert _find_gpaw_output(phase) == str(scalar)
+        scalar_paths.add(str(scalar))
+        root_paths.add(str(phase / "singlepoint.gpw"))
+    default = CompetingPhasesAnalyzer("MgO", entries=tmp_path, calculator="gpaw", processes=1)
+    assert set(default.calc_output_paths) == scalar_paths
+    for path in scalar_paths:
+        target = Path(path).parent / "gpaw_soc"
+        run_soc_calculation(path, target)
+        soc_paths.add(str(target / "soc.json.gz"))
+        assert _find_gpaw_output(Path(path).parent.parent) == str(target / "soc.json.gz")
+    for subfolder, expected in [(None, soc_paths), ("SinglePoint", scalar_paths), (".", root_paths)]:
+        selected = CompetingPhasesAnalyzer(
+            "MgO", entries=tmp_path, calculator="gpaw", processes=1, subfolder=subfolder
+        )
+        assert set(selected.calc_output_paths) == expected
+        assert len(selected.entries) == 3
+
+
+@pytest.mark.parametrize("xc", ["r2SCAN", {"name": "MGGA_X_R2SCAN+MGGA_C_R2SCAN"}])
+def test_gpaw_soc_meta_gga_inputs(xc, tmp_path):
+    """
+    Unsupported meta-GGA sources fail before writing calculation files.
+    """
+    structure = AseAtomsAdaptor.get_structure(bulk("Si", "diamond", a=5.43))
+    for input_class, options in [(SOCSinglePointSet, {}), (DefectRelaxSet, {"soc": True})]:
+        with pytest.raises(NotImplementedError, match="meta-GGA"):
+            input_class(structure, gpaw_settings={"xc": xc}, **options).write_input(tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+
+
+def test_gpaw_soc_explicit_mesh_and_pressure(tmp_path):
+    """
+    An explicit Gamma point supports SOC and retains the frozen scalar pressure
+    and k-point mesh in competing-phase entries.
+    """
+    gpaw = pytest.importorskip("gpaw")
+    atoms = bulk("Si", "diamond", a=5.4)
+    atoms.calc = gpaw.GPAW(
+        mode={"name": "pw", "ecut": 200}, xc="PBE", kpts=[[0, 0, 0]], nbands=8, txt=None
+    )
+    atoms.get_potential_energy()
+    stress = atoms.get_stress()
+    atoms.calc.write(tmp_path / "scalar.gpw")
+    atoms.calc = None
+    outputs = run_soc_calculation(tmp_path / "scalar.gpw", tmp_path / "soc")
+    entry = get_competing_phase_entry(tmp_path / "soc")
+    assert np.isfinite(outputs.energy)
+    assert entry.data["kpoints"] == [[1, 1, 1]]
+    assert entry.data["pressure"] == pytest.approx(-stress[:3].mean() * 160.21766, rel=1e-5)
+    calc = gpaw.GPAW(tmp_path / "scalar.gpw", txt=None)
+    band_calc = calc.fixed_density(kpts={"path": "GX", "npoints": 3}, symmetry="off", txt=None)
+    band_calc.write(tmp_path / "bands.gpw")
+    with pytest.raises(ValueError, match="stored results"):
+        run_soc_calculation(tmp_path / "bands.gpw", tmp_path / "band_soc")
+    calc.atoms.calc = band_calc.atoms.calc = None
+
+
+def test_gpaw_soc_meta_gga_restart(tmp_path):
+    """
+    A real meta-GGA restart receives an actionable rejection before SOC.
+    """
+    pytest.importorskip("gpaw")
+    structure = AseAtomsAdaptor.get_structure(bulk("Si", "diamond", a=5.43))
+    _run_phase_calculation(
+        structure,
+        tmp_path / "scalar",
+        {"mode": {"name": "pw", "ecut": 200}, "xc": "TPSS", "kpts": (1, 1, 1), "spinpol": False},
+    )
+    with pytest.raises(NotImplementedError, match="meta-GGA"):
+        run_soc_calculation(tmp_path / "scalar", tmp_path / "soc")
+    assert not (tmp_path / "soc/soc.json.gz").exists()
+
+
+def test_gpaw_soc_compatibility(gpaw_soc_gaas, tmp_path):
+    """
+    Scalar/SOC mixtures and differing SOC orientations are reported, while
+    matching SOC prescriptions remain compatible.
+    """
+    root, outputs = gpaw_soc_gaas
+    scalar = get_calculation_outputs(root / "gpaw_std/singlepoint.gpw", calculator="gpaw")
+    matching = check_run_compatibility(outputs, outputs)
+    assert matching["mismatching_gpaw_parameters"] is False
+    for reference in (scalar, run_soc_calculation(root / "gpaw_std/singlepoint.gpw", tmp_path, theta=90)):
+        mismatches, _, captured = _run_func_and_capture_stdout_warnings(
+            check_run_compatibility, outputs, reference
+        )
+        assert set(mismatches["mismatching_gpaw_parameters"]) == {"doped_soc"}
+        _check_warnings(captured, [("mismatching GPAW parameters", "doped_soc")])

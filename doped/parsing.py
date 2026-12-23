@@ -1025,8 +1025,9 @@ class DefectsParser:
 
         pbar = tqdm(total=len(self.defect_folders), desc="Parsing bulk reference calculation")
         # parse bulk calculation:
-        self.bulk_outputs = self._backend.get_calculation_outputs(
+        self.bulk_outputs = _io_utils._get_outputs_from_directory(
             self.bulk_path,
+            self._backend,
             parse_projected_eigen=self.parse_projected_eigen,
             label="bulk",
         )
@@ -1193,8 +1194,16 @@ class DefectsParser:
         assert isinstance(self.subfolder, str)  # typing, converted to str by this point
         try:
             self.kwargs.update(self.bulk_corrections_data)  # update with bulk corrections data
+            defect_path = os.path.join(self.output_path, defect_folder, self.subfolder)
+            defect_outputs = _io_utils._get_outputs_from_directory(
+                defect_path,
+                self._backend,
+                parse_projected_eigen=self.parse_projected_eigen,
+                label="defect",
+            )
             dp = DefectParser.from_paths(
-                defect_path=os.path.join(self.output_path, defect_folder, self.subfolder),
+                defect_path=defect_path,
+                defect_outputs=defect_outputs,
                 bulk_path=self.bulk_path,
                 bulk_outputs=self.bulk_outputs,
                 dielectric=self.dielectric,
@@ -2308,6 +2317,7 @@ class DefectParser:
         parse_projected_eigen: bool | None = None,
         calculator: str = "vasp",
         bulk_outputs: CalculationOutputs | None = None,
+        defect_outputs: CalculationOutputs | None = None,
         **kwargs,
     ):
         """
@@ -2409,6 +2419,9 @@ class DefectParser:
                 :class:`~doped.io.outputs.CalculationOutputs` object for the
                 reference bulk supercell calculation, if already parsed (can
                 be supplied to expedite parsing). Default is ``None``.
+            defect_outputs (CalculationOutputs):
+                Already parsed defect outputs, as for ``bulk_outputs``.
+                The supplied ``defect_path`` is retained in metadata.
             **kwargs:
                 Keyword arguments to pass to ``DefectParser()`` methods
                 (``load_FNV_data()``, ``load_eFNV_data()``,
@@ -2455,9 +2468,10 @@ class DefectParser:
         bulk_supercell = bulk_outputs.structure.copy()
 
         # parse defect supercell output files:
-        defect_outputs = backend.get_calculation_outputs(
-            defect_path, parse_projected_eigen=parse_projected_eigen, label="defect"
-        )
+        if defect_outputs is None:
+            defect_outputs = backend.get_calculation_outputs(
+                defect_path, parse_projected_eigen=parse_projected_eigen, label="defect"
+            )
         parse_projected_eigen = defect_outputs.projected_eigenvalues is not None
 
         # parse (possible) defect name and charge state

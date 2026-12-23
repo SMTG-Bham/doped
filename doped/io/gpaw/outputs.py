@@ -36,7 +36,7 @@ _GPAW_OUTPUT_PRIORITY = (
     "final.gpw",
 )
 
-SUBFOLDER_PRIORITY = ["gpaw_soc", "gpaw_std", "gpaw_gam"]
+SUBFOLDER_PRIORITY = ["gpaw_soc", "singlepoint", "final", "relax", "gpaw_std", "gpaw_gam"]
 """
 Priority order for staged GPAW relaxation outputs, using the full-k result
 before its Gamma-only pre-relaxation.
@@ -75,11 +75,9 @@ def _find_gpaw_output(
         subfolders = {path.name.lower(): path for path in calc_path.iterdir() if path.is_dir()}
         for name in SUBFOLDER_PRIORITY:
             stage = subfolders.get(name)
-            if stage is not None and any(
-                path.is_file() and (path.name.lower().endswith(".gpw") or path.name == SOC_FILENAME)
-                for path in stage.iterdir()
-            ):
-                return _find_gpaw_output(stage, subfolder=".")
+            if stage is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    return _find_gpaw_output(stage)
 
     gpw_files = [
         path
@@ -557,7 +555,21 @@ def get_potentials_from_input(
     return potentials_input
 
 
-find_calc_output = _find_gpaw_output  # used by CompetingPhasesAnalyzer for file selection
+def find_calc_output(path: PathLike) -> str:
+    """
+    Select a GPAW output directly inside an already chosen directory.
+
+    Args:
+        path (PathLike):
+            Calculation file or directory selected by the shared parsers.
+
+    Returns:
+        str:
+            Preferred output file, without searching other stage folders.
+    """
+    return _find_gpaw_output(path, subfolder=".")
+
+
 CALC_OUTPUT_MASK = (".gpw", SOC_FILENAME)
 """
 Filename patterns identifying ``GPAW`` calculation output files, used for
@@ -883,6 +895,10 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
             folder=str(Path(gpw_file).parent),
             converged_electronic=True,
         )
+        with contextlib.suppress(ValueError):
+            entry.data["kpoints"] = [get_monkhorst_pack_size_and_offset(outputs.kpoint_coords)[0].tolist()]
+        if "scalar_pressure" in outputs.run_metadata["non_scf_soc"]:
+            entry.data["pressure"] = outputs.run_metadata["non_scf_soc"]["scalar_pressure"]
         return entry
     with ulm_open(gpw_file) as reader:  # first, so that non-ULM (e.g. empty) files give a clear error
         parameters, results = reader.parameters.asdict(), reader.results.asdict()

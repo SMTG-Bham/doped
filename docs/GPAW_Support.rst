@@ -217,9 +217,13 @@ on the frozen scalar-relativistic state. For example:
    )
    inputs.write_files()
 
+The calculation machine must have a ``doped`` version containing the SOC
+module installed, in addition to GPAW and ASE. The drivers import it before
+starting the scalar stages so a missing installation fails immediately.
+
 Run ``python run.py`` in each defect folder and in ``MgO_bulk``. Defect
 drivers run the requested relaxation stages before SOC; the bulk driver runs
-a static scalar reference before SOC, using the same final k-points and SOC
+a static scalar reference in ``gpaw_std/`` before SOC, using the same final k-points and SOC
 options. With ``gamma_pre_relax=False`` only the full-k relaxation precedes
 SOC. ``soc=False`` retains the existing scripts. Angles are in degrees and
 ``zora`` selects GPAW's ZORA correction. Unknown SOC options raise an error.
@@ -227,8 +231,15 @@ SOC. ``soc=False`` retains the existing scripts. Angles are in degrees and
 The SOC stage writes ``soc.json.gz`` with its approximate energy, spinor bands,
 PAW weights and magnetic moments. GPAW parsing prefers this completed stage
 and also accepts the result file directly. The native scalar ``.gpw`` remains
-available for scalar analysis. A failed earlier stage stops the driver;
-check that every final SOC result exists before analysis.
+available for scalar analysis. Each driver removes its previous completed
+SOC result on rank zero, then synchronises MPI ranks before starting the
+scalar stages. A failed earlier stage stops the driver without leaving a
+stale SOC result to parse. Check that every final SOC result exists before
+analysis.
+
+Use ``subfolder="gpaw_std"`` to parse the scalar stages explicitly. An
+explicit ``subfolder`` (including ``"."``) only selects files directly in
+that folder; it does not switch to a nested SOC stage.
 
 The energy is the scalar total energy plus the change in band free energy
 between SOC and a zero-SOC reference on the same frozen state, including
@@ -243,9 +254,12 @@ SOC orientations. Use the same SOC prescription for bulk, defects and all
 competing-phase references.
 
 The non-SCF stage requires the new GPAW implementation, a collinear scalar
-source, PAW setups and a regular BZ mesh (Gamma-only is allowed). Calculations
-requiring GPAW's legacy calculator, existing non-collinear sources and fixed-spin separate Fermi levels
-(``fixmagmom=True``) are rejected. Converge the number and accuracy of empty
+source, PAW setups and SCF Brillouin-zone sampling. Explicit k-point lists,
+including ``[[0, 0, 0]]``, are supported. Band-path restarts without stored
+total energies cannot supply the source. Calculations requiring GPAW's
+legacy calculator, meta-GGAs, existing non-collinear sources and fixed-spin
+separate Fermi levels (``fixmagmom=True``) are rejected.
+Converge the number and accuracy of empty
 states in the SOC subspace, in addition to smearing, cutoff and k-points.
 All stored bands enter the SOC diagonalisation. SOC source calculations
 default to ``nbands="200%"`` unless explicitly
@@ -375,9 +389,12 @@ The parser reads the stored structures, total energies and GPAW parameters, and
 warns if the functional, PAW datasets, basis set or mode (e.g. plane-wave
 cutoff) differ between competing phases (while k-point and real-space meshes
 can differ). Ensure energies use consistent functionals, PAW datasets, basis
-sets and cutoffs with the bulk and defects. Pressures in GPAW competing phases
-are not checked, as GPAW's plane-wave stress includes a large Pulay error at
-the cutoffs typically used for energies (which are far less sensitive to this).
+sets and cutoffs with the bulk and defects. Stored pressures are included
+when stress was calculated, with the shared warnings for unusually large
+pressures. Non-SCF SOC entries retain the frozen scalar pressure; no SOC
+stress is calculated. GPAW's plane-wave stress can have large Pulay errors
+at cutoffs suitable for energies, so converge the cutoff separately for
+cell relaxation.
 
 Competing-phase inputs
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -456,7 +473,10 @@ structures instead. For the default folder layout:
 
    for folder in Path("CompetingPhases").glob("*/Relax"):
        atoms = read(folder / "relax.traj", index=-1)
-       write(folder.parent / "SinglePoint" / "structure.cif", atoms)
+       target = folder.parent / "SinglePoint"
+       if (target / "gpaw_std").is_dir():  # scalar stage of a SOC single point
+           target /= "gpaw_std"
+       write(target / "structure.cif", atoms)
 
 The complete MgO example prepares a primitive-cell MgO host calculation, Mg
 structures obtained from the |CompetingPhases| workflow and an isolated triplet

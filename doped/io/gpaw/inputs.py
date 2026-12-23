@@ -354,6 +354,19 @@ def _soc_scalar_settings(gpaw_settings: dict | None) -> dict:
         raise ValueError("Non-SCF SOC needs a scalar source; omit mode['soc'] and use soc=True.")
     if (settings.get("occupations") or {}).get("fixmagmom"):
         raise NotImplementedError("Non-SCF SOC requires a common Fermi level; fixmagmom is unsupported.")
+    xc = settings.get("xc", default_gpaw_settings["xc"])
+    name = xc.get("name", "") if isinstance(xc, dict) else xc
+    meta_gga = str(name).upper() in {"SCAN", "RSCAN", "R2SCAN", "TPSS", "REVTPSS", "M06-L"}
+    meta_gga |= "MGGA_" in str(name).upper()
+    if not meta_gga:
+        try:
+            from gpaw.xc import XC
+        except ImportError:  # input generation also works without GPAW installed
+            pass
+        else:
+            meta_gga = XC(xc).type == "MGGA"
+    if meta_gga:
+        raise NotImplementedError("GPAW non-SCF SOC does not support meta-GGA scalar sources.")
     settings.setdefault("nbands", "200%")
     return settings
 
@@ -391,6 +404,14 @@ class SOCSet:
     ) -> None:
         """
         Write ``soc.py``; run it inside the SOC calculation directory.
+
+        Args:
+            output_path (PathLike):
+                SOC calculation directory.
+            filename (str):
+                Script name. Default ``"soc.py"``.
+            make_dir_if_not_present (bool):
+                Create the directory if needed. Default True.
         """
         script = self._generate_script()
         root = Path(output_path)
@@ -413,7 +434,17 @@ class SOCSinglePointSet(DefectDictSet):
         relax_cell: bool = False,
     ):
         """
-        Use the DefectDictSet arguments and optional SOC settings.
+        Args:
+            structure (Structure):
+                Scalar reference structure, as for :class:`DefectDictSet`.
+            charge_state (int):
+                GPAW charge state. Default zero.
+            gpaw_settings (dict):
+                Scalar calculator settings. Empty bands default to ``"200%"``.
+            soc_settings (dict):
+                Optional ``theta``, ``phi`` and ``zora`` settings.
+            relax_cell (bool):
+                Must be False; this is a static calculation.
         """
         super().__init__(
             structure,
@@ -422,7 +453,7 @@ class SOCSinglePointSet(DefectDictSet):
             calculation_type="singlepoint",
             relax_cell=relax_cell,
         )
-        self.soc_set = SOCSet("../singlepoint.gpw", soc_settings)
+        self.soc_set = SOCSet("../gpaw_std/singlepoint.gpw", soc_settings)
 
     def write_input(
         self,
@@ -436,29 +467,38 @@ class SOCSinglePointSet(DefectDictSet):
     ) -> None:
         """
         Write the scalar single point, ``gpaw_soc/soc.py`` and ``run.py``.
+
+        Writing options follow :meth:`DefectDictSet.write_input`. The scalar
+        inputs are written in ``gpaw_std/``; ``positions=False`` preserves
+        its existing ``structure.cif``. ``filename`` cannot be overridden.
         """
         self.soc_set._generate_script()
         if filename is not None:
             raise ValueError(
                 "SOC single points use singlepoint.py and run.py; filename cannot be overridden."
             )
+        root = Path(output_path)
+        if not make_dir_if_not_present and not root.is_dir():
+            raise FileNotFoundError(f"Output directory does not exist: {output_path}")
         super().write_input(
-            output_path,
-            make_dir_if_not_present=make_dir_if_not_present,
+            str(root / "gpaw_std"),
             rattle=rattle,
             stdev=stdev,
             d_min=d_min,
             positions=positions,
         )
-        root = Path(output_path)
         self.soc_set.write_input(root / "gpaw_soc")
         (root / "run.py").write_text("""from contextlib import chdir
 from pathlib import Path
 from runpy import run_path
 from gpaw.mpi import world
+from doped.io.gpaw.soc import SOC_FILENAME
 
 root = Path(__file__).resolve().parent
-with chdir(root):
+if world.rank == 0:
+    (root / "gpaw_soc" / SOC_FILENAME).unlink(missing_ok=True)
+world.barrier()
+with chdir(root / "gpaw_std"):
     result = run_path("singlepoint.py")
     result["atoms"].calc = None
     if hasattr(result["calc"], "close"):
@@ -573,6 +613,15 @@ class DefectRelaxSet:
                 d_min=d_min,
                 positions=positions,
             )
+        soc_import = "from doped.io.gpaw.soc import SOC_FILENAME\n" if self.soc else ""
+        soc_cleanup = (
+            """if world.rank == 0:
+    (root / "gpaw_soc" / SOC_FILENAME).unlink(missing_ok=True)
+world.barrier()
+"""
+            if self.soc
+            else ""
+        )
         driver = f'''"""Run GPAW relaxation stages in order, serially or within one MPI launch."""
 
 from contextlib import chdir
@@ -580,9 +629,9 @@ from pathlib import Path
 from runpy import run_path
 
 from gpaw.mpi import world
-
+{soc_import}
 root = Path(__file__).resolve().parent
-for stage in {[name for name in self.stages if name != "gpaw_soc"]!r}:
+{soc_cleanup}for stage in {[name for name in self.stages if name != "gpaw_soc"]!r}:
     with chdir(root / stage):
         result = run_path("relax.py")
         try:
