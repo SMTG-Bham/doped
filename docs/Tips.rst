@@ -43,7 +43,7 @@ which you have converged for the host material:
    Γ-point-only sampling is not suitable for these pre-relaxations, see the note on special `k`-points
    in the `Difficult Structural Relaxations & Energy/Force Convergence Issues`_ section below.
 
-3. **Relaxation with** under-sampled Fock grid (``NKRED`` with ``vasp_nkred_std``): Continue the relaxations
+3. **Relaxation with under-sampled Fock grid** (``NKRED`` with ``vasp_nkred_std``): Continue the relaxations
    from the approximate ground-state structures (e.g. copied in with ``snb-groundstate -d vasp_nkred_std``)
    with the converged `k`-point mesh, using under-sampling of the Fock grid (``NKRED`` in VASP, ``nqx1/2/3``
    with Quantum Espresso) to reduce the cost of hybrid DFT calculations (typically with good accuracy
@@ -156,16 +156,16 @@ interstitials have been found to be stable in the +1 charge state (F\ :sub:`i`\ 
 `Sb₂O₅ <https://doi.org/10.1021/acs.chemmater.3c03257>`__ (and BaBi₂O₆; see references therein) and Se,
 the vacancies in `Sb₂Se₃ <https://doi.org/10.1103/PhysRevB.108.134102>`__ are four-electron negative-U
 centres, and the zinc vacancy in `ZnO <https://doi.org/10.1103/PhysRevB.95.094105>`__ can trap holes on
-its neighbouring oxygen ions (as small polarons), making this acceptor stable in charge states up to +2. In
-such cases, it is better to test more charge states than strictly necessary, to be thorough. It is often
-useful to extend to even / closed-shell electron counts, given that they are often more stable than
-open-shell states. Charge states can be added or removed with the ``add_charge_states()`` and
-``remove_charge_states()`` methods of |DefectsGenerator| (see the :doc:`generation tutorial <generation_tutorial>`),
+its neighbouring oxygen ions (as small polarons), making this nominally-acceptor defect stable in charge
+states up to +2. In such cases, it is better to test more charge states than strictly necessary, to be
+thorough. It is often useful to extend to even / closed-shell electron counts, given that they are often
+more stable than open-shell states. Charge states can be added or removed with the ``add_charge_states()``
+and ``remove_charge_states()`` methods of |DefectsGenerator| (see the :doc:`generation tutorial <generation_tutorial>`),
 and the guessed ranges can be widened or narrowed with the ``probability_threshold`` option (default = 0.0075;
 lower values give more charge states), e.g.
 ``DefectsGenerator(structure, charge_state_gen_kwargs={"probability_threshold": 0.001})`` -- though some
-states (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in the -1 oxidation state in the
-ICSD) are not generated for any threshold, and so must be added manually. The values used to estimate the
+states are not generated for any threshold (such as F\ :sub:`i`\ :sup:`+1` above, as fluorine is only found in
+the -1 oxidation state in the ICSD), and so must be added manually. The values used to estimate the
 charge state probabilities for each defect are stored in ``DefectEntry.charge_state_guessing_log``.
 
 .. tip::
@@ -174,7 +174,7 @@ charge state probabilities for each defect are stored in ``DefectEntry.charge_st
     the antisites and interstitials in your system turn out to be amphoteric (i.e. stable in both positive
     and negative charge states; as in `Sb₂Se₃ <https://doi.org/10.1016/j.joule.2024.05.004>`__), this
     suggests that the vacancies / interstitials / defect complexes may be too, and so their charge state
-    ranges should be extended and re-checked.
+    ranges should possibly be extended and re-checked.
 
 .. tip::
 
@@ -268,13 +268,13 @@ underlying calculation and/or extreme forces.
 
     In rare cases, Γ-point-only (``vasp_gam``) pre-relaxations can fail for materials with extremely
     disperse bands and small band gaps, where the low `k`-point sampling can induce a phase transition in
-    the bulk structure (as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__). In these cases,
-    using a special `k`-point (rather than Γ) is advised for the pre-relaxations. The `k`-point of the
-    supercell corresponding to a given `k`-point of the primitive cell can be obtained using the
-    ``find_K_from_k`` function from `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with the
-    ``supercell_matrix`` from |DefectsGenerator| (which is defined relative to
-    ``DefectsGenerator.primitive_structure``, so the primitive cell `k`-point should be given in the
-    reciprocal basis of this cell):
+    the bulk structure, or relaxation to a different local minimum on the PES (e.g. due to a large difference
+    in the effective band gap in the calculations; as found for `Sb₂Si₂Te₆ <https://doi.org/10.1021/jacs.4c01838>`__).
+    In these cases, using a special `k`-point (rather than Γ) is advised for the pre-relaxations. The
+    `k`-point of the supercell corresponding to a given `k`-point of the primitive cell can be obtained
+    using the ``find_K_from_k`` function from `easyunfold <https://smtg-bham.github.io/easyunfold>`__, with
+    the ``supercell_matrix`` from |DefectsGenerator| (defined relative to ``DefectsGenerator.primitive_structure``,
+    so the primitive cell `k`-point should be given in the reciprocal basis of this cell):
 
     .. code-block:: python
 
@@ -290,7 +290,8 @@ underlying calculation and/or extreme forces.
 
     Note that the ``vasp_gam`` input sets in ``doped`` are always Γ-only (``user_kpoints_settings`` is
     applied to the ``vasp_std``/``vasp_ncl`` sets), so here the ``vasp_std`` inputs (and executable, as a
-    non-Γ `k`-point is used) should be used for the pre-relaxations.
+    non-Γ `k`-point is used) should be used for the pre-relaxations. The ``vasp_nkred_std`` inputs are not
+    generated for explicit `k`-points (with a warning), as ``NKRED`` cannot then be determined.
 
 ``ShakeNBreak``
 -------------------
@@ -341,7 +342,10 @@ particularly for metals, which are often the most expensive competing phases -- 
   spin-orbit coupling (SOC), but can often use reduced Fock exchange `k`-point densities without 
   significant loss of accuracy. Of course, if using results from calculations with reduced Fock exchange
   `k`-point densities, it's important to check the accuracy of this approximation for your system (e.g. by
-  running some quick accuracy/convergence tests).
+  running some quick accuracy/convergence tests). For competing phases, ``NKRED(X,Y,Z)`` can be set for
+  each phase (according to its `k`-point mesh) by adjusting the input sets from
+  :meth:`~doped.chemical_potentials.CompetingPhases.get_relaxation_sets`, as shown in the
+  :ref:`competing phases tutorial <chemical_potentials_tutorial:Generating input files>`.
 
   - Note however that ``NKRED`` (or alternatively ``ODDONLY``/``EVENONLY``) must divide the number of 
     `k`-points in each direction, so they can sometimes be awkward to use with symmetry-on ``vasp_std`` 
@@ -351,6 +355,81 @@ particularly for metals, which are often the most expensive competing phases -- 
   can sometimes become the limiting factor (particularly if using hybrid DFT and/or SOC). In some cases, it 
   can be preferable to use a larger `supercell` of the phase, with a correspondingly reduced k-point grid 
   (rather than a small cell with a very dense mesh) to help stay within memory limits.
+
+Formation Energy Corrections (Temperature, Theory...)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+By default, the chemical potential limits are determined from the calculated (athermal) total energies of
+the host and competing phases -- and thus their formation energies. If further contributions to the
+energies of these phases have been calculated, they can (and ideally should) be included in the chemical
+potential analysis. Common examples include:
+
+- **Temperature:** Free energy contributions at the temperature(s) of interest (e.g. growth/annealing). For
+  gaseous phases (e.g. O\ :sub:`2`), the temperature and partial pressure dependence of the chemical
+  potential (e.g. from thermochemical tables or ideal gas models) is typically the largest such
+  contribution. For solids, these include vibrational (phonon) free energies (with zero-point energies),
+  configurational entropies of disordered phases and magnetic (spin-disorder) entropies of paramagnetic
+  phases. See e.g. `Mosquera-Lois et al. <https://doi.org/10.1039/D3CS00432E>`__ for a review of
+  finite-temperature (free energy) effects in defect calculations.
+
+- **Theory:** Contributions which are missing from the level of theory used (e.g. spin-orbit coupling or
+  dispersion energies, evaluated separately), corrections from a higher level of theory where the chosen
+  functional is not sufficiently accurate (e.g. the random phase approximation (RPA), as for the relative
+  phase energies of AgBiS\ :sub:`2` in `Huang et al. <https://doi.org/10.1038/s41467-026-81349-z>`__), or
+  (semi-)empirical corrections for known errors (e.g. for elemental reference energies, such as the
+  overbinding of O\ :sub:`2` with semi-local DFT).
+
+The parsed competing phases (``CompetingPhasesAnalyzer.entries``) are ``pymatgen``
+|ComputedStructureEntry|\s, so these corrections can be included by appending ``EnergyAdjustment``\s to the
+relevant entries, and then re-initialising |CompetingPhasesAnalyzer| with the adjusted entries:
+
+.. code-block:: python
+
+    from copy import deepcopy
+
+    from doped.chemical_potentials import CompetingPhasesAnalyzer
+    from pymatgen.core.entries import ManualEnergyAdjustment
+
+    cpa = CompetingPhasesAnalyzer("ZrO2", "ZrO2_CompetingPhases")  # here using the ZrO2 tutorial data
+    print(cpa)  # lists the names of the parsed competing phases
+
+    # energy corrections in eV/atom for each phase (illustrative values here!); e.g. calculated vibrational
+    # free energies for solids, and the temperature/pressure-dependent chemical potential for gases:
+    energy_corrections = {
+        "O2_P4/mmm_EaH_0": -1.1,
+        "ZrO2_P2_1/c_EaH_0": -0.15,
+        "ZrO2_Pbca_EaH_0.008": -0.14,
+        "Zr3O_R-3c_EaH_0": -0.18,
+        "Zr3O_P6_322_EaH_0.013": -0.18,
+        "Zr2O_P312_EaH_0.019": -0.17,
+        "Zr_P6_3/mmc_EaH_0": -0.2,
+        "Zr_Ibam_EaH_0.025": -0.2,
+    }
+
+    entries_dict = deepcopy(cpa.entries_dict)  # {name: ``ComputedStructureEntry``} for the parsed phases
+    for name, correction in energy_corrections.items():
+        entry = entries_dict[name]  # note that energy adjustments are `total` energies (eV), not per atom:
+        entry.energy_adjustments.append(ManualEnergyAdjustment(correction * entry.composition.num_atoms))
+
+    corrected_cpa = CompetingPhasesAnalyzer("ZrO2", list(entries_dict.values()))  # re-compute chempots
+    corrected_cpa.chempots_df  # chemical potential limits with the corrected energies
+
+Note that:
+
+- Corrections should be applied consistently to all phases for which they are significant, as it is the
+  `relative` energies of the host and competing phases which determine the chemical potential limits.
+
+- |CompetingPhasesAnalyzer| should be re-initialised with the adjusted entries, as above; modifying the
+  entries of an existing |CompetingPhasesAnalyzer| object in place leaves it in an inconsistent (only
+  partially updated) state.
+
+**Unstable host compounds:** A common use case for such corrections is when the host is calculated to be
+unstable with respect to its competing phases (i.e. has an energy above hull > 0), and so formally has no
+chemical stability region. In this case, |CompetingPhasesAnalyzer| warns and returns a single chemical
+potential 'limit', corresponding to the least unstable (i.e. closest) point on the convex hull -- obtained
+by downshifting the host energy to the hull. This is typically a reasonable approximation when the energy
+above hull is small, but such compounds are often stabilised by effects which are not captured in the
+athermal total energies (e.g. vibrational or configurational entropy), in which case including these
+corrections as shown above can recover the chemical stability region of the host.
 
 Layered / Low Dimensional Materials
 --------------------------------------

@@ -183,7 +183,8 @@ def _get_calc_files_df(root: Path, calc_output_mask: Iterable[str]) -> pd.DataFr
         calc_output_mask (Iterable[str]):
             Iterable of filename patterns identifying calculation output
             files for the calculator used (e.g. ``("vasprun.xml",
-            "vasprun.xml.gz")`` for VASP). Matching is case-insensitive.
+            "vasprun.xml.gz")`` for VASP). Filenames containing any of these
+            patterns are matched (case-sensitive).
 
     Returns:
         pd.DataFrame:

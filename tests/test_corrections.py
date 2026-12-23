@@ -851,7 +851,8 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
 
         Point defects use the exact ``defect_site_from_structures`` site, while
         cases with no composition difference to the bulk supercell (e.g.
-        polarons) are estimated with ``guess_defect_position``.
+        polarons) are estimated with ``guess_defect_position``. For complexes,
+        the centroid of the constituent point defect sites is used.
         """
         from doped.parsing import _get_defect_frac_coords_from_structures
 
@@ -861,6 +862,30 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             self.F_O_1_entry.sc_defect_frac_coords,
             atol=1e-6,
         )
+
+        # complexes; centroid of the constituent defect sites, here for a neighbouring Y-O pair across the
+        # periodic boundary, as a divacancy and as a vacancy + substitution pair:
+        _dist, image = bulk[0].distance_and_image(bulk[144])
+        assert np.any(image)
+        centroid = (bulk[0].frac_coords + bulk[144].frac_coords + image) / 2 % 1
+        divacancy_supercell, vacancy_substitution_supercell = bulk.copy(), bulk.copy()
+        vacancy_substitution_supercell.replace(144, "F")
+        vacancy_substitution_supercell.remove_sites([0])
+        divacancy_supercell.remove_sites([0, 144])
+        for complex_supercell in (divacancy_supercell, vacancy_substitution_supercell):
+            complex_corr, _output, w = _run_func_and_capture_stdout_warnings(
+                get_kumagai_correction,
+                charge_state=-1,
+                dielectric=self.ytos_dielectric,
+                defect_supercell=complex_supercell,
+                bulk_supercell=bulk,
+                verbose=False,
+            )
+            assert any("so their centroid is used as the defect position" in str(i.message) for i in w)
+            assert not any("supercell definitions" in str(i.message) for i in w)
+            assert np.allclose(
+                complex_corr.metadata["pydefect_ExtendedFnvCorrection"].defect_coords, centroid
+            )
 
         # polaron-like structure; Ti-O bonds contracted around one Ti site, with some noise on all sites:
         ti_idx = next(i for i, site in enumerate(bulk) if site.specie.symbol == "Ti")
@@ -881,8 +906,24 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             verbose=False,
         )  # point-charge term only here, as no site potentials are provided:
         assert any("only the point charge term" in str(warning.message) for warning in w)
+        assert not any("supercell definitions" in str(warning.message) for warning in w)
         assert np.allclose(
             polaron_corr.metadata["pydefect_ExtendedFnvCorrection"].defect_coords, polaron_frac_coords
+        )
+
+        # mismatching supercell definitions (here a shifted origin) are warned about, as for parsing:
+        shifted_supercell = Structure(bulk.lattice, bulk.species, polaron_supercell.frac_coords + 0.1)
+        _corr, _output, w = _run_func_and_capture_stdout_warnings(
+            get_kumagai_correction,
+            charge_state=-1,
+            dielectric=self.ytos_dielectric,
+            defect_coords=polaron_frac_coords,
+            defect_supercell=shifted_supercell,
+            bulk_supercell=bulk,
+            verbose=False,
+        )
+        assert any(
+            "mismatch between the bulk and defect supercell definitions" in str(i.message) for i in w
         )
 
     def test_gkfo_correction_defect_entry_vs_bare_inputs(self):
@@ -896,21 +937,27 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         """
         final_outcar = f"{self.ytos_example_dir}/F_O_1/OUTCAR.gz"
         entry_corr = get_gkfo_correction(self.F_O_1_entry, final_outcar, -1, [6, 6, 5], verbose=False)
-        bare_corr = get_gkfo_correction(
-            None,
-            final_outcar,
-            -1,
-            [6, 6, 5],
-            self.ytos_dielectric,
-            defect_site_potentials=final_outcar,
-            bulk_site_potentials=f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
-            charge_state=1,
-            defect_coords=self.F_O_1_entry.sc_defect_frac_coords,
-            defect_supercell=f"{self.ytos_example_dir}/F_O_1/CONTCAR",
-            bulk_supercell=f"{self.ytos_example_dir}/Bulk/POSCAR",
-            verbose=False,
-        )
+        bare_args = (None, final_outcar, -1, [6, 6, 5], self.ytos_dielectric)
+        bare_kwargs = {
+            "defect_site_potentials": final_outcar,
+            "bulk_site_potentials": f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
+            "charge_state": 1,
+            "defect_coords": self.F_O_1_entry.sc_defect_frac_coords,
+            "defect_supercell": f"{self.ytos_example_dir}/F_O_1/CONTCAR",
+            "bulk_supercell": f"{self.ytos_example_dir}/Bulk/POSCAR",
+            "verbose": False,
+        }
+        bare_corr = get_gkfo_correction(*bare_args, **bare_kwargs)
         assert np.isclose(entry_corr.correction_energy, bare_corr.correction_energy, atol=1e-8)
+
+        # initial state and bulk site potentials are required (rather than a point-charge-only eFNV); e.g.
+        # for a neutral initial state, where the eFNV correction itself doesn't need them:
+        with pytest.raises(ValueError, match="`defect_site_potentials` and `bulk_site_potentials`"):
+            get_gkfo_correction(
+                *bare_args, **{**bare_kwargs, "bulk_site_potentials": None, "charge_state": 0}
+            )
+        with pytest.raises(TypeError, match="multiple values for keyword argument 'plot'"):
+            get_gkfo_correction(*bare_args, **bare_kwargs, plot=True)  # no plotting of the initial eFNV
         gkfo_correction = entry_corr.metadata["pydefect_GkfoCorrection"]
         assert gkfo_correction.charge == 1
         assert gkfo_correction.additional_charge == -1

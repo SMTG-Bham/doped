@@ -70,16 +70,17 @@ from doped.core import (
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
 )
-from doped.generation import _custom_formatwarning
 from doped.io import get_backend
 from doped.io.outputs import CalculationOutputs
 from doped.parsing import _get_defect_frac_coords_from_structures
 from doped.utils import vise_handling
-from doped.utils.mappings import get_half_max_face_distance, get_site_mappings
+from doped.utils.mappings import (
+    check_atom_mapping_far_from_defect,
+    get_half_max_face_distance,
+    get_site_mappings,
+)
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
-
-warnings.formatwarning = _custom_formatwarning
 
 
 def _monty_decode_nested_dicts(d):
@@ -209,6 +210,13 @@ def _get_bare_defect_entry(
     if frac_coords is None and structures:  # determine the defect site from the supercells
         frac_coords = _get_defect_frac_coords_from_structures(
             structures["defect_supercell"], structures["bulk_supercell"]
+        )
+    if structures:  # warn if the supercell definitions mismatch (e.g. different origins), as for parsing
+        check_atom_mapping_far_from_defect(
+            structures["defect_supercell"],
+            structures["bulk_supercell"],
+            np.asarray(frac_coords),
+            warning=True,
         )
     return SimpleNamespace(
         name=None,
@@ -553,7 +561,8 @@ def get_freysoldt_correction(
             with :func:`~doped.parsing.guess_defect_position` for cases with
             no composition difference to the bulk supercell (e.g. polarons, for
             which specifying the site on which the charge is localised is
-            recommended).
+            recommended). For defect complexes, the centroid of the constituent
+            point defect sites is used (with a warning).
         **kwargs:
             Additional keyword arguments for the FNV correction; ``q_model``
             (``pymatgen-analysis-defects`` ``QModel`` object for the model
@@ -1008,7 +1017,8 @@ def get_kumagai_correction(
             no composition difference to the bulk supercell (e.g. polarons, or
             displaced structures in configuration coordinate diagrams, for
             which specifying the site of the localised charge / defect is
-            recommended).
+            recommended). For defect complexes, the centroid of the constituent
+            point defect sites is used (with a warning).
         defect_supercell (|Structure| or PathLike):
             Defect/polaron supercell structure (or path to its structure file;
             e.g. ``CONTCAR``), with the same site ordering as
@@ -1424,8 +1434,13 @@ def get_gkfo_correction(
         **kwargs:
             Additional keyword arguments for
             :func:`~doped.corrections.get_kumagai_correction`, used to compute
-            the eFNV correction of the initial state (e.g. ``bulk_site_potentials``,
-            ``defect_region_radius``, ``defect_coords``).
+            the eFNV correction of the initial state (e.g.
+            ``bulk_site_potentials``, ``defect_region_radius``,
+            ``defect_coords``). Note that the site potentials of the initial
+            state and bulk supercell calculations are required here, so
+            ``defect_site_potentials`` and ``bulk_site_potentials`` must be
+            provided if these are not stored in ``defect_entry`` (e.g. for
+            neutral defects).
 
     Returns:
         ``CorrectionResult`` with the GKFO correction energy, and the
@@ -1450,9 +1465,22 @@ def get_gkfo_correction(
     if dielectric is None:
         dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
 
-    efnv_correction = get_kumagai_correction(  # eFNV correction of the initial state
-        defect_entry, dielectric, defect_site_potentials=defect_site_potentials, verbose=False, **kwargs
-    ).metadata["pydefect_ExtendedFnvCorrection"]
+    efnv_result = get_kumagai_correction(  # eFNV correction of the initial state
+        defect_entry,
+        dielectric,
+        defect_site_potentials=defect_site_potentials,
+        plot=False,
+        filename=None,
+        verbose=False,
+        **kwargs,
+    )
+    if "point_charge_only" in efnv_result.metadata:  # (placeholder potentials are used in that case)
+        raise ValueError(
+            "The GKFO correction requires the site potentials of the initial state defect and bulk "
+            "supercell calculations, which are not available here; please provide "
+            "`defect_site_potentials` and `bulk_site_potentials`."
+        )
+    efnv_correction = efnv_result.metadata["pydefect_ExtendedFnvCorrection"]
 
     structure = _get_defect_supercell(defect_entry).copy()
     structure.remove_oxidation_states()  # pydefect needs structure without oxidation states
@@ -1660,6 +1688,8 @@ def get_ccd_correction(
             eps,
             bulk_site_potentials=None,
             point_charges=point_charges,
+            plot=False,
+            filename=None,
             verbose=False,
             **kwargs,
         )

@@ -505,6 +505,17 @@ class DefectDictSetTest(unittest.TestCase):
             assert not os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
             assert os.path.exists(os.path.join(tmp_dir, "INCAR"))
 
+            # a stale ``KPOINTS`` file in the output folder (e.g. from previous input generation without
+            # ``KSPACING``) is removed, as ``VASP`` would use it in place of ``KSPACING``:
+            DopedDictSet(
+                self.prim_cdte.copy(), user_kpoints_settings={"reciprocal_density": 64}
+            ).write_input(tmp_dir, potcar_spec=True)
+            assert os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+            dds.write_input(tmp_dir, potcar_spec=True, kpoints=False)  # ``KPOINTS`` not managed
+            assert os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+            dds.write_input(tmp_dir, potcar_spec=True)
+            assert not os.path.exists(os.path.join(tmp_dir, "KPOINTS"))
+
         # ``VASP``'s formula: N_i = max(1, ceil(|b_i|/KSPACING)); |b| = 1.664 Å⁻¹ for primitive CdTe
         assert _kspacing_kpts(self.prim_cdte, 0.3) == (6, 6, 6)
         assert _kspacing_kpts(self.prim_cdte, 5) == (1, 1, 1)  # never less than Γ-only
@@ -1228,16 +1239,21 @@ class DefectRelaxSetTest(unittest.TestCase):
         )
 
         # non-grid-like kpoints -> NKRED cannot be automatically determined, with warning:
-        drs = DefectRelaxSet(
-            self.CdTe_defect_gen["v_Cd_0"],
-            user_kpoints_settings=Kpoints(
-                style=Kpoints.supported_modes.Automatic, num_kpts=0, kpts=[(101,)]
+        for kpoints in [
+            Kpoints(style=Kpoints.supported_modes.Automatic, num_kpts=0, kpts=[(101,)]),
+            Kpoints(  # explicit (e.g. special) k-point, rather than a mesh
+                style=Kpoints.supported_modes.Reciprocal,
+                num_kpts=1,
+                kpts=[(1 / 3, 1 / 3, 0)],
+                kpts_weights=[1],
             ),
-        )
-        with warnings.catch_warnings(record=True) as w:
-            assert drs.vasp_nkred_std is None
-        _print_warning_info(w)
-        assert any("NKRED settings cannot be automatically determined" in str(i.message) for i in w)
+        ]:
+            drs = DefectRelaxSet(self.CdTe_defect_gen["v_Cd_0"], user_kpoints_settings=kpoints)
+            with warnings.catch_warnings(record=True) as w:
+                assert drs.vasp_nkred_std is None
+                assert drs.vasp_std.kpoints.kpts == kpoints.kpts
+            _print_warning_info(w)
+            assert any("NKRED settings cannot be automatically determined" in str(i.message) for i in w)
 
         # Structure (rather than DefectEntry) input -> no bulk supercell folder generation, with warning:
         drs = DefectRelaxSet(self.CdTe_defect_gen.bulk_supercell, charge_state=-1)

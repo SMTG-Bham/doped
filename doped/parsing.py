@@ -52,9 +52,11 @@ from doped.utils.mappings import (
     get_defect_site_indices,
     get_dimer_bonds,
     get_matching_site,
+    get_point_defect_types_and_site_indices,
     guess_defect_type_from_composition_diff,
 )
 from doped.utils.plotting import format_defect_name
+from doped.utils.supercells import _get_unwrapped_complex_frac_coords
 from doped.utils.symmetry import (
     _frac_coords_sort_func,
     get_equiv_frac_coords_in_primitive,
@@ -63,22 +65,6 @@ from doped.utils.symmetry import (
     point_symmetry_from_defect_entry,
 )
 
-
-def _custom_formatwarning(
-    message: Warning | str,
-    category: type[Warning],
-    filename: str,
-    lineno: int,
-    line: str | None = None,
-) -> str:
-    """
-    Reformat warnings to just print the warning message, and add two newlines
-    for spacing.
-    """
-    return f"{message}\n\n"
-
-
-warnings.formatwarning = _custom_formatwarning
 _ignore_pmg_warnings()  # ignore unnecessary pymatgen warnings
 
 _BULK_FOLDER_PATTERN = "bulk"
@@ -781,11 +767,13 @@ def _get_defect_frac_coords_from_structures(
 
     For point defects, this is the defect site as determined by
     ``defect_site_from_structures`` (i.e. the vacated site for vacancies, or
-    the relaxed defect site otherwise). If this fails; e.g. for polarons or
-    displaced structures, where the 'defect' and 'bulk' supercells have the
-    same composition, the position is instead `estimated` from the differences
-    in local atomic environments between the structures, with
-    ``guess_defect_position``.
+    the relaxed defect site otherwise). For polarons or displaced structures,
+    where the 'defect' and 'bulk' supercells have the same composition, the
+    position is instead `estimated` from the differences in local atomic
+    environments between the structures, with ``guess_defect_position``. For
+    defect complexes (from the composition difference), it is the centroid of
+    the constituent point defect sites (with a warning), as determined by
+    ``get_point_defect_types_and_site_indices``.
 
     Args:
         defect_supercell (|Structure|): Defect/polaron supercell structure.
@@ -797,14 +785,27 @@ def _get_defect_frac_coords_from_structures(
         np.ndarray:
             Fractional coordinates of the defect in the defect supercell.
     """
-    try:  # exact site for point defects (where the defect and bulk compositions differ):
-        return defect_site_from_structures(  # type: ignore[union-attr]
-            defect_supercell, bulk_supercell, _parameter_order_warn=False
-        ).frac_coords
-    except Exception:  # e.g. polarons (same composition as bulk); estimate from local structural changes
-        return defect_supercell.lattice.get_fractional_coords(
+    structures = (defect_supercell, bulk_supercell)
+    if defect_supercell.composition.element_composition == bulk_supercell.composition.element_composition:
+        return defect_supercell.lattice.get_fractional_coords(  # estimate from local structural changes
             guess_defect_position(defect_supercell, bulk_supercell=bulk_supercell)
         )
+    if guess_defect_type_from_composition_diff(*structures, _parameter_order_warn=False) != "complex":
+        return defect_site_from_structures(  # type: ignore[union-attr]
+            *structures, _parameter_order_warn=False
+        ).frac_coords  # exact site for point defects
+
+    sites = [  # constituent point defect sites of the complex (vacated bulk sites for vacancies):
+        bulk_supercell[bulk_idx] if defect_idx is None else defect_supercell[defect_idx]
+        for _defect_type, bulk_idx, defect_idx in get_point_defect_types_and_site_indices(*structures)
+    ]
+    warnings.warn(
+        f"Multiple defect sites ({len(sites)}) were identified from the defect and bulk supercells (i.e. "
+        f"a defect complex), so their centroid is used as the defect position. This can instead be set "
+        f"with the defect coordinates (or ``point_charges``, to use multiple point charges for the (e)FNV "
+        f"corrections)."
+    )
+    return np.mean(_get_unwrapped_complex_frac_coords(bulk_supercell, sites), axis=0) % 1
 
 
 class DefectsParser:

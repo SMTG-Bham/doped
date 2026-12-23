@@ -617,6 +617,7 @@ default_energy_affecting_incar_tags: dict[str, str | int | float] = {
     "LREAL": False,
     "HFSCREEN": 0,
     "GGA": "PE",
+    "METAGGA": "None",
     "LHFCALC": False,
     "ADDGRID": False,
     "LASPH": False,
