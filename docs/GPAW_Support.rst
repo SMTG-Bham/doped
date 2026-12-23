@@ -78,8 +78,9 @@ from a |DefectsGenerator| (or a dictionary/list of |DefectEntry| objects), with
 ``structure.cif`` and a ``relax.py`` GPAW script in a ``<defect name>/`` folder
 for each, and a static ``singlepoint.py`` reference calculation for the bulk
 supercell in ``{formula}_bulk/`` (e.g. ``MgO_bulk/``). The defect structures
-are rattled by default (``rattle=True`` in ``write_files()``), to break symmetry
-if |ShakeNBreak| structure-searching is being skipped:
+are rattled by default for relaxations (controlled by the ``rattle`` option in
+``write_files()``), to break symmetry if |ShakeNBreak| structure-searching is
+being skipped:
 
 .. code-block:: python
 
@@ -237,9 +238,12 @@ scalar stages. A failed earlier stage stops the driver without leaving a
 stale SOC result to parse. Check that every final SOC result exists before
 analysis.
 
-Use ``subfolder="gpaw_std"`` to parse the scalar stages explicitly. An
-explicit ``subfolder`` (including ``"."``) only selects files directly in
-that folder; it does not switch to a nested SOC stage.
+SOC results are parsed by default, so ``subfolder`` only needs to be set to
+parse the scalar stages instead, if desired, with ``subfolder="gpaw_std"``.
+An explicit ``subfolder`` (including ``"."``) only matches files directly in
+that folder, so e.g. ``"SinglePoint"`` should not be used for competing phases
+with ``soc=True``, where the outputs are in ``SinglePoint/gpaw_std`` and
+``SinglePoint/gpaw_soc``.
 
 The energy is the scalar total energy plus the change in band free energy
 between SOC and a zero-SOC reference on the same frozen state, including
@@ -269,9 +273,12 @@ bulk, defects and competing phases. For instance,
 ``gpaw_settings['convergence'] = {'bands': 'all'}`` requests convergence of
 all bands; explicit eigensolver tuning or fewer empty bands may be needed to
 converge the highest states. The generator preserves the user's convergence
-settings. SOC DOS/carrier integration remains unsupported. Reorientation of
-saved SOC planar-averaged potentials is unsupported; orient the scalar
-calculations consistently before post-processing, or use site-potential eFNV.
+settings.
+
+The scalar ``.gpw`` files in ``gpaw_std/`` are not needed for parsing SOC
+results, except for FNV (not eFNV) charge corrections of defects whose
+supercells do not match the bulk supercell definition, and so are re-oriented
+when parsing.
 
 Running the calculations
 ------------------------
@@ -512,30 +519,29 @@ The SCF calculation must be run on the DOS mesh: ``fixed_density()`` restarts
 without stored total energies cannot be read by this interface.
 
 :func:`~doped.io.gpaw.outputs.get_fermi_dos` uses energy-bin differences of
-GPAW's integrated linear-tetrahedron state counts. This preserves narrow
+integrated linear-tetrahedron state counts. This preserves narrow
 semicore bands which point sampling can miss, without Gaussian broadening.
 Band edges are resolved to the energy-bin width.
 It retains the absolute GPAW energy reference and obtains the VBM and gap
 from the stored occupations, as for supercell parsing. For insulators the
 ``FermiDos.efermi`` is set to mid-gap, independently of the stored SCF Fermi
-level, so smearing does not change the carrier-integration bounds. The reader
-does not run an SCF calculation or evaluate electrostatic potentials.
+level, so smearing does not change the carrier-integration bounds.
 
-Collinear spin-polarised and unpolarised calculations are supported. DOS
-parsing for non-collinear/SOC calculations, separate spin-channel Fermi levels
-(``fixmagmom=True``), irregular k-point lists and reduced-dimensional meshes
-is not currently supported; an independently constructed ``FermiDos`` may be
-supplied instead. These restrictions concern the DOS reader, not defect
-output parsing. The returned DOS is in states/eV per calculation cell;
-``FermiDos`` uses the GPAW valence-electron count and cell volume to calculate
-carrier concentrations in cm\ :sup:`-3`.
+Unpolarised, spin-polarised and non-collinear calculations are supported, as
+are non-SCF SOC results. To include SOC in the DOS, write the bulk calculation
+with :class:`~doped.io.gpaw.inputs.SOCSinglePointSet` and the DOS k-point mesh,
+run its ``run.py``, and set ``bulk_dos`` to its folder. Metals with separate
+spin-channel Fermi levels (``fixmagmom=True``), irregular k-point lists and
+reduced-dimensional meshes are not currently supported; an independently
+constructed ``FermiDos`` may be supplied instead. These restrictions concern
+the DOS reader, not defect output parsing. The returned DOS is in states/eV
+per calculation cell; ``FermiDos`` uses the GPAW valence-electron count and
+cell volume to calculate carrier concentrations in cm\ :sup:`-3`.
 
-The default DOS energy grid contains 10001 points. For an energy-grid
-convergence check, call ``get_fermi_dos(path, npoints=20001)`` and pass its
-first return value to ``DefectThermodynamics`` with ``skip_dos_check=True``
-to avoid a warning from the DOS energy-bin resolution. Converge the k-point
-mesh and number of empty bands separately, over the intended
-temperature/Fermi-level range.
+The DOS energy grid has a spacing (``resolution``) of 2 meV by default, which
+converges carrier concentrations to within ~0.03% at 300 K. The k-point mesh
+and number of empty bands should be converged over the intended temperature
+and Fermi-level range.
 
 Anisotropic and two-dimensional systems
 ---------------------------------------

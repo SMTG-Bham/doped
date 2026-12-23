@@ -78,13 +78,12 @@ Functionality
      - ✓ (PAW projections from the ``.gpw`` files)
    * - Bulk DOS parsing (for Fermi level & concentration analysis)
      - ✓ (``vasprun.xml(.gz)`` files)
-     - ✓ (``.gpw`` files; collinear, regular 3D k-point mesh)
+     - ✓ (``.gpw`` files or saved non-SCF SOC results; regular 3D `k`-point mesh)
    * - Spin-orbit coupling (SOC)
      - ``vasp_ncl`` inputs (by default if any element has an atomic number
        Z >= 31), and parsing
      - Opt-in non-SCF final-stage inputs (force-theorem energy approximation);
-       parsing of native non-collinear ``.gpw`` and saved non-SCF SOC results.
-       SOC DOS parsing is not yet supported
+       parsing of native non-collinear ``.gpw`` and saved non-SCF SOC results
    * - Compatibility checks when parsing
      - ``INCAR``, ``KPOINTS`` and ``POTCAR`` settings
      - Mode (and plane-wave cutoff), functional, `k`-points, PAW datasets,
@@ -132,8 +131,9 @@ Default Settings
        default for relaxations (not for single-point calculations), as
        structures are expected to be taken from structure-searching (e.g.
        with |ShakeNBreak|) or the preceding calculation stage
-     - ``structure.cif`` files are always written, rattled by default for
-       defect relaxations
+     - ``structure.cif`` files are written by default, rattled for defect
+       relaxations; except for the final competing phase single points, where
+       they are only written when requested (``positions=True``)
    * - Pseudopotentials
      - PBE ``POTCAR``\s, as chosen in |PotcarSet.yaml|
      - ``GPAW`` default PAW datasets

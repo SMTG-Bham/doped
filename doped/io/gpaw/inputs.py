@@ -152,17 +152,19 @@ class DefectDictSet:
                 Whether to create the directory (and the whole path) if it is
                 not present. Default is ``True``.
             rattle (bool):
-                For a `relaxation` (not single-point), apply random
-                displacements to all atomic positions in the written structure
-                using the |ShakeNBreak| rattling algorithm; i.e. with the
-                displacement distances randomly drawn from a Gaussian
-                distribution of standard deviation equal to 10% of the nearest
-                neighbour distance and using a Monte Carlo algorithm to
-                penalise displacements that bring atoms closer than 80% of the
-                nearest neighbour distance. This is intended to partially aid
-                location of lower-energy broken-symmetry structures, but is far
-                less effective than |ShakeNBreak| or more comprehensive energy
-                landscape exploration strategies. Default is ``False``.
+                Apply random displacements to all atomic positions in the
+                written structure (if ``positions=True``) using the
+                |ShakeNBreak| rattling algorithm; i.e. with the displacement
+                distances randomly drawn from a Gaussian distribution of
+                standard deviation equal to 10% of the nearest neighbour
+                distance and using a Monte Carlo algorithm to penalise
+                displacements that bring atoms closer than 80% of the nearest
+                neighbour distance. For relaxations, this is intended to
+                partially aid location of lower-energy broken-symmetry
+                structures, but is far less effective than |ShakeNBreak| or
+                more comprehensive energy landscape exploration strategies.
+                For single-points, this can be used to e.g. generate training
+                data for machine-learned potentials. Default is ``False``.
             stdev (float):
                 Standard deviation (in Å) of the Gaussian distribution for the
                 ``rattle`` displacements. Default (``None``) is 10% of the
@@ -197,7 +199,7 @@ class DefectDictSet:
             )
 
         structure = self.structure
-        if positions and rattle and self.calculation_type == "relax":
+        if positions and rattle:
             try:
                 from shakenbreak.distortions import rattle as SnB_rattle
             except ImportError as e:
@@ -455,40 +457,45 @@ class SOCSinglePointSet(DefectDictSet):
         )
         self.soc_set = SOCSet("../gpaw_std/singlepoint.gpw", soc_settings)
 
-    def write_input(
+    def write_input(  # type: ignore[override]  # ``rattle`` options in ``kwargs``
         self,
         output_path: str,
         filename: str | None = None,
         make_dir_if_not_present: bool = True,
-        rattle: bool = False,
-        stdev: float | None = None,
-        d_min: float | None = None,
+        *,
         positions: bool = True,
+        **kwargs,
     ) -> None:
         """
-        Write the scalar single point, ``gpaw_soc/soc.py`` and ``run.py``.
+        Write the scalar single point (in ``gpaw_std/``), ``gpaw_soc/soc.py``
+        and a ``run.py`` driver (or ``filename``).
 
-        Writing options follow :meth:`DefectDictSet.write_input`. The scalar
-        inputs are written in ``gpaw_std/``; ``positions=False`` preserves
-        its existing ``structure.cif``. ``filename`` cannot be overridden.
+        Args:
+            output_path (str):
+                Directory to write the stage folders and driver to.
+            filename (str):
+                Name of the driver script. Default (``None``) is ``"run.py"``.
+            make_dir_if_not_present (bool):
+                Whether to create the directory (and the whole path) if it is
+                not present. Default is ``True``.
+            positions (bool):
+                Write ``structure.cif`` in ``gpaw_std/`` from the supplied
+                structure. Default is ``True``. Set ``False`` to retain a
+                previously copied relaxation geometry, or add one before
+                running the script.
+            **kwargs:
+                Additional keyword arguments for
+                :meth:`DefectDictSet.write_input`; i.e. ``rattle``, ``stdev``
+                and ``d_min``, to apply random displacements to the structure
+                (not applied by default).
         """
         self.soc_set._generate_script()
-        if filename is not None:
-            raise ValueError(
-                "SOC single points use singlepoint.py and run.py; filename cannot be overridden."
-            )
         root = Path(output_path)
         if not make_dir_if_not_present and not root.is_dir():
             raise FileNotFoundError(f"Output directory does not exist: {output_path}")
-        super().write_input(
-            str(root / "gpaw_std"),
-            rattle=rattle,
-            stdev=stdev,
-            d_min=d_min,
-            positions=positions,
-        )
+        super().write_input(str(root / "gpaw_std"), positions=positions, **kwargs)
         self.soc_set.write_input(root / "gpaw_soc")
-        (root / "run.py").write_text("""from contextlib import chdir
+        (root / (filename or "run.py")).write_text("""from contextlib import chdir
 from pathlib import Path
 from runpy import run_path
 from gpaw.mpi import world
@@ -570,7 +577,7 @@ class DefectRelaxSet:
         self.stages: dict[str, DefectDictSet | SOCSet] = {}
         previous_stage = None
         if gamma_pre_relax and not (len(kpoints) == 1 and np.allclose(kpoints, 0)):
-            gamma_settings = copy.deepcopy(self.gpaw_settings)
+            gamma_settings = copy.deepcopy(_gpaw_settings_to_dicts(gpaw_settings))  # no SOC empty bands
             gamma_settings["kpts"] = {"size": (1, 1, 1), "gamma": True}
             self.stages["gpaw_gam"] = DefectDictSet(structure, charge_state, gamma_settings)
             previous_stage = "../gpaw_gam"
@@ -593,9 +600,31 @@ class DefectRelaxSet:
         """
         Write stage inputs and a ``run.py`` driver (or ``filename``).
 
-        Writing options follow :meth:`DefectDictSet.write_input`. Only the
-        first-stage input geometry is rattled, when requested; later stages
-        read the preceding output. Rewriting inputs retains trajectories.
+        Later stages read the geometry output by the preceding stage. Rewriting
+        inputs retains trajectories.
+
+        Args:
+            output_path (PathLike):
+                Directory to write the stage folders and driver to.
+            filename (str):
+                Name of the driver script. Default (``None``) is ``"run.py"``.
+            make_dir_if_not_present (bool):
+                Whether to create the directory (and the whole path) if it is
+                not present. Default is ``True``.
+            rattle (bool):
+                Apply random displacements to the atomic positions in the
+                first-stage input structure (only), as described in
+                :meth:`DefectDictSet.write_input`. Default is ``False``.
+            stdev (float):
+                Standard deviation (in Å) of the ``rattle`` displacements.
+                Default (``None``) is 10% of the nearest neighbour distance.
+            d_min (float):
+                Minimum interatomic distance (in Å) for the ``rattle``
+                displacements. Default (``None``) is 80% of the nearest
+                neighbour distance.
+            positions (bool):
+                Write ``structure.cif`` in each relaxation stage folder.
+                Default is ``True``.
         """
         for stage in self.stages.values():
             stage._generate_script("structure.cif")  # validate before creating any folders
@@ -750,7 +779,7 @@ class DefectsSet(DefectsSetBase):
     def write_files(  # type: ignore[override]  # narrows the base signature's ``bulk`` (to a bool)
         self,
         output_path: PathLike = ".",
-        rattle: bool = True,
+        rattle: bool | None = None,
         bulk: bool = True,
         processes: int | None = None,
         **kwargs,
@@ -765,10 +794,11 @@ class DefectsSet(DefectsSetBase):
                 Default is the current directory (".").
             rattle (bool):
                 Whether to apply random displacements to all atomic positions
-                in the written defect structures (for relaxations), using the
-                |ShakeNBreak| rattling algorithm (see
-                :meth:`DefectDictSet.write_input`). Default is ``True``. The
-                reference bulk supercell is never rattled.
+                in the written defect structures, using the |ShakeNBreak|
+                rattling algorithm (see :meth:`DefectDictSet.write_input`).
+                Default (``None``) is ``True`` for relaxations and ``False``
+                for single-points. The reference bulk supercell is never
+                rattled.
             bulk (bool):
                 Whether to also write inputs for the (singlepoint) reference
                 bulk supercell calculation, to ``{formula}_bulk``. Default is
@@ -782,8 +812,8 @@ class DefectsSet(DefectsSetBase):
                 ``d_min`` to control the magnitude of the ``rattle``
                 displacements.
         """
-        if self.soc and kwargs.get("filename") is not None:
-            raise ValueError("SOC workflows use fixed singlepoint.py / run.py names; omit filename.")
+        if rattle is None:
+            rattle = self.calculation_type == "relax"
         super().write_files(
             output_path=output_path, bulk=False, processes=processes, rattle=rattle, **kwargs
         )

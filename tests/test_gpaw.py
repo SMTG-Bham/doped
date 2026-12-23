@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ase import Atoms
 from ase.build import bulk, molecule
 from ase.io import read
 from ase.io.trajectory import Trajectory
@@ -66,7 +67,7 @@ from doped.io.inputs import _get_bulk_folder_name
 from doped.io.outputs import nelect_from_eigenvalues
 from doped.parsing import DefectParser, DefectsParser, _handle_charge_correction_errors
 from doped.thermodynamics import DefectThermodynamics, FermiSolver
-from doped.utils.eigenvalues import _is_noncollinear
+from doped.utils.eigenvalues import _is_noncollinear, get_band_edge_info
 
 
 class GPAWTest(unittest.TestCase):
@@ -191,14 +192,21 @@ class GPAWTest(unittest.TestCase):
         assert [site.specie.symbol for site in rattled] == [site.specie.symbol for site in unrattled]
         assert np.allclose(rattled.lattice.parameters, unrattled.lattice.parameters, atol=1e-5)
         assert 0 < np.mean([a.distance(b) for a, b in zip(rattled, unrattled, strict=True)]) < 0.5
-        # ... unless ``rattle=False``, and never for single-points:
-        for kwargs in ({"rattle": False}, {"calculation_type": "singlepoint", "rattle": True}):
-            write_kwargs = {"rattle": kwargs.pop("rattle")}
-            folder = os.path.join(self.output_dir, "unrattled")
-            DefectDictSet(unrattled, **kwargs).write_input(folder, **write_kwargs)
-            written = Structure.from_file(os.path.join(folder, "structure.cif"))
-            displacements = (written.frac_coords - unrattled.frac_coords + 0.5) % 1 - 0.5
-            assert np.allclose(displacements, 0, atol=1e-6)
+        # ... unless ``rattle=False``, and only if ``rattle=True`` for single-points:
+        for calculation_type, kwargs, expected in [
+            ("relax", {"rattle": False}, False),
+            ("singlepoint", {}, False),
+            ("singlepoint", {"rattle": True}, True),
+        ]:
+            folder = os.path.join(self.output_dir, f"{calculation_type}_{expected}")
+            DefectsSet({name: entry}, calculation_type=calculation_type).write_files(folder, **kwargs)
+            for subfolder, structure, rattled in [
+                (name, unrattled, expected),
+                ("Cu_bulk", defect_gen.bulk_supercell, False),  # bulk never rattled
+            ]:
+                written = Structure.from_file(os.path.join(folder, subfolder, "structure.cif"))
+                displacements = (written.frac_coords - structure.frac_coords + 0.5) % 1 - 0.5
+                assert np.allclose(displacements, 0, atol=1e-6) != rattled
 
         # one (doped-named) folder per defect, plus the neutral bulk reference (static, regardless of the
         # defects' ``calculation_type``), with the settings forwarded and per-element moments expanded for
@@ -1398,6 +1406,20 @@ def test_gpaw_transformed_planar_averaged_potentials(tmp_path):
     original = get_gpaw_planar_averaged_potential(tmp_path / "original")
     assert all(np.abs(original[axis] - reoriented[axis]).max() > 1 for axis in "012")  # (> 1 V apart)
 
+    # non-SCF SOC results use the potential of their scalar calculation, including after being moved:
+    (tmp_path / "link").symlink_to(tmp_path)  # (paths may include symlinks)
+    run_soc_calculation(tmp_path / "link/original", tmp_path / "soc")
+    (tmp_path / "moved").mkdir()
+    for folder in ("original", "soc"):
+        shutil.move(tmp_path / folder, tmp_path / "moved" / folder)
+    for transform, expected in [(None, original), (transformation, reoriented)]:
+        potentials = get_planar_averaged_potentials(tmp_path / "moved/soc", transformation=transform)
+        for axis in "012":
+            np.testing.assert_allclose(potentials[axis], expected[axis], rtol=0, atol=1e-6)
+    shutil.rmtree(tmp_path / "moved/original")
+    with pytest.raises(FileNotFoundError, match="scalar restart file"):
+        get_planar_averaged_potentials(tmp_path / "moved/soc", transformation=transformation)
+
 
 def test_background_charge_restart(tmp_path):
     """
@@ -1776,14 +1798,22 @@ def test_gpaw_tetrahedron_state_counts():
     pytest.importorskip("gpaw")
     from gpaw.tetrahedron import TetrahedronMethod, count
 
-    tetrahedra = TetrahedronMethod(np.eye(3), (2, 2, 2))
+    i_ktq = TetrahedronMethod(np.eye(3), (6, 6, 6)).i_ktq  # 1296 tetrahedra, so >1 batch...
+    i_ktq = np.concatenate([i_ktq, i_ktq[-50:]])  # ...with unequal weights, as from symmetry
+    n = 6**3
     eigenvalues = np.column_stack(
-        (np.full(8, -2.0), np.linspace(-1, 1, 8), np.round(np.linspace(1, 2, 8)), np.full(8, 3.0))
+        (
+            np.full(n, -2.0),
+            np.linspace(-1, 1, n),
+            np.round(np.linspace(1, 2, n)),
+            np.full(n, 3.0),
+            4 + 1e-8 * np.linspace(-1, 1, n),  # narrow band, sensitive to rounding errors
+        )
     )
-    energies = np.unique(np.r_[np.linspace(-3, 4, 101), eigenvalues.ravel()])
-    expected = [count(energy, eigenvalues, tetrahedra.i_ktq)[0] for energy in energies]
-    actual = _count_states(energies, eigenvalues, tetrahedra.i_ktq)
-    np.testing.assert_allclose(actual, expected, atol=1e-12)
+    energies = np.unique(np.r_[np.linspace(-3, 5, 101), eigenvalues.ravel()])
+    expected = [count(energy, eigenvalues, i_ktq)[0] for energy in energies]
+    actual = _count_states(energies, eigenvalues, i_ktq)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
     assert np.isfinite(actual).all()
     assert np.all(np.diff(actual) >= -1e-12)
     assert actual[0] == 0
@@ -1803,25 +1833,42 @@ def test_gpaw_fermi_dos_explicit_mesh(tmp_path):
     kpoints[:, 0] += np.linspace(1e-16, -1e-16, len(kpoints))
     assert not np.array_equal(np.lexsort(kpoints.T[::-1]), np.arange(len(kpoints)))
     _band_edge_calculation("GaAs", tmp_path, kpts=kpoints.tolist())
-    fdos, _, _ = get_fermi_dos(tmp_path, npoints=2001)
+    resolution = 0.02
+    fdos, _, _ = get_fermi_dos(tmp_path, resolution=resolution)
+    assert np.allclose(np.diff(fdos.energies), resolution)
     calc = gpaw.GPAW(tmp_path / "singlepoint.gpw", txt=None)
     tetrahedra = TetrahedronMethod(calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map())
     values = _get_eigenvalues(calc, raw=True)[Spin.up][..., 0]
-    padding = max(0.1, np.ptp(values) / (len(fdos.energies) - 2))
-    edges = np.linspace(values.min() - padding, values.max() + padding, len(fdos.energies) + 1)
+    edges = np.append(fdos.energies - resolution / 2, fdos.energies[-1] + resolution / 2)
+    assert edges[1] < values.min() < values.max() < edges[-2]  # empty bins at both ends
     expected = np.diff([count(energy, values, tetrahedra.i_ktq)[0] for energy in edges])
     np.testing.assert_allclose(
         fdos.get_densities(), 2 * np.maximum(expected, 0) / np.diff(edges), atol=1e-8
     )
     calc.atoms.calc = None
+    with pytest.raises(ValueError, match="resolution must be a positive"):
+        get_fermi_dos(tmp_path, resolution=0)
+
+
+def _point_dos_carriers(fdos, point_dos, temperature):
+    """
+    Integrate a DOS sampled at ``fdos.energies`` (in states/eV) for the
+    electron and hole concentrations (in cm^-3) at ``fdos.efermi``.
+    """
+    from ase.units import kB
+    from scipy.special import expit
+
+    carriers = point_dos * expit(-np.abs(fdos.energies - fdos.efermi) / (kB * temperature))
+    return [
+        np.trapezoid(carriers[mask], fdos.energies[mask]) / (fdos.volume * 1e-24)
+        for mask in (fdos.energies >= fdos.efermi, fdos.energies < fdos.efermi)
+    ]
 
 
 def test_gpaw_fermi_dos(gpaw_competing_phases):
     """Real primitive MgO: energy reference, spin degeneracy, electron count and gap."""
     from ase.io.gpw import read_gpw
-    from ase.units import kB
     from gpaw.dos import DOSCalculator
-    from scipy.special import expit
 
     from doped.io.gpaw.outputs import _open_gpaw_restart
 
@@ -1869,16 +1916,14 @@ def test_gpaw_fermi_dos(gpaw_competing_phases):
         assert holes >= 0
         # Direct integration of GPAW's point DOS is an independent check on carrier units and
         # normalisation: its missed deep semicore bands do not contribute to thermally excited carriers.
-        kbt = kB * temperature
-        expected_e = np.trapezoid(
-            point_dos[~occupied] * expit((fdos.efermi - fdos.energies[~occupied]) / kbt),
-            fdos.energies[~occupied],
-        ) / (fdos.volume * 1e-24)
-        expected_h = np.trapezoid(
-            point_dos[occupied] * expit((fdos.energies[occupied] - fdos.efermi) / kbt),
-            fdos.energies[occupied],
-        ) / (fdos.volume * 1e-24)
-        np.testing.assert_allclose([electrons, holes], [expected_e, expected_h], rtol=0.01, atol=0)
+        np.testing.assert_allclose(
+            [electrons, holes], _point_dos_carriers(fdos, point_dos, temperature), rtol=0.01, atol=0
+        )
+        # default energy resolution is converged:
+        fine_dos, _, _ = get_fermi_dos(path, resolution=0.0005)
+        np.testing.assert_allclose(
+            [electrons, holes], fine_dos.get_e_h_concs(fdos.efermi, temperature), rtol=5e-4, atol=0
+        )
 
 
 def test_gpaw_fermi_dos_thermodynamics(gpaw_competing_phases):
@@ -1976,30 +2021,56 @@ def test_gpaw_fermi_dos_requires_dos_mesh():
         get_fermi_dos(Path(gpaw_data_dir) / "MgO" / "bulk")
 
 
-def test_gpaw_fermi_dos_unsupported_spin(tmp_path):
+def test_gpaw_fermi_dos_non_collinear(tmp_path):
     """
-    Reject real spinor and constrained-spin restarts before DOS spin counting.
+    Spinor bands count once each, giving the same DOS as a spin-paired
+    calculation for a non-magnetic system without spin-orbit coupling.
+    """
+    pytest.importorskip("gpaw")
+    results = []
+    for name, settings in [("paired", {}), ("spinor", {"magmoms": [[0, 0, 0], [0, 0, 0]]})]:
+        kpts = {"size": (2, 2, 2), "gamma": True}
+        _band_edge_calculation("GaAs", tmp_path / name, xc="LDA", kpts=kpts, symmetry="off", **settings)
+        results.append(get_fermi_dos(tmp_path / name))
+    (paired, vbm, gap), (spinor, spinor_vbm, spinor_gap) = results
+    assert (spinor_vbm, spinor_gap) == pytest.approx((vbm, gap), abs=1e-3)
+    assert spinor.nelecs == pytest.approx(paired.nelecs)
+    np.testing.assert_allclose(
+        spinor.get_e_h_concs(spinor.efermi, 300), paired.get_e_h_concs(paired.efermi, 300), rtol=0.02
+    )
+
+
+def test_gpaw_fermi_dos_fixed_magnetic_moment(tmp_path):
+    """
+    Separate spin-channel Fermi levels are only ambiguous for metals.
     """
     gpaw = pytest.importorskip("gpaw")
-    atoms = molecule("OH")
-    atoms.center(vacuum=2)
-    atoms.pbc = True
-    for name, settings, message in [
-        ("spinor", {"magmoms": [[0, 0, 1], [0, 0, 0]], "symmetry": "off"}, "non-collinear"),
-        (
-            "fixed",
-            {"spinpol": True, "occupations": {"name": "fermi-dirac", "width": 0.1, "fixmagmom": True}},
-            "single Fermi level",
-        ),
+    for system, atoms, nbands in [
+        ("insulator", Atoms("H", cell=[4, 4, 4], pbc=True), 6),
+        ("metal", bulk("Fe", "bcc", a=2.87), 12),
     ]:
-        atoms.set_initial_magnetic_moments([1.0, 0.0])
-        atoms.calc = gpaw.GPAW(mode={"name": "pw", "ecut": 250}, xc="LDA", txt=None, **settings)
+        atoms.set_initial_magnetic_moments([1.0 if system == "insulator" else 2.2])
+        atoms.calc = gpaw.GPAW(
+            mode={"name": "pw", "ecut": 250},
+            xc="LDA",
+            kpts=(2, 2, 2),
+            nbands=nbands,
+            occupations={"name": "fermi-dirac", "width": 0.05, "fixmagmom": True},
+            txt=None,
+        )
         atoms.get_potential_energy()
-        path = tmp_path / f"{name}.gpw"
-        atoms.calc.write(path)
-        with pytest.raises(NotImplementedError, match=message):
-            get_fermi_dos(path)
+        atoms.calc.write(tmp_path / f"{system}.gpw")
         atoms.calc = None
+    fdos, vbm, gap = get_fermi_dos(tmp_path / "insulator.gpw")
+    assert gap > 1
+    assert fdos.efermi == pytest.approx(vbm + gap / 2)
+    assert fdos.nelecs == pytest.approx(1)
+    for spin, n_filled in [(Spin.up, 1), (Spin.down, 0)]:
+        occupied = fdos.energies < fdos.efermi
+        states = np.trapezoid(fdos.densities[spin][occupied], fdos.energies[occupied])
+        assert states == pytest.approx(n_filled, abs=1e-6)
+    with pytest.raises(NotImplementedError, match="single Fermi level"):
+        get_fermi_dos(tmp_path / "metal.gpw")
 
 
 def test_gpaw_fermi_dos_invalid_sampling_and_bands(tmp_path):
@@ -2143,7 +2214,8 @@ def test_gpaw_phase_magnetic_overrides(gpaw_phase_inputs, moments, expected):
 @pytest.mark.parametrize("input_class", [SOCSinglePointSet, DefectRelaxSet])
 def test_gpaw_soc_band_defaults(input_class):
     """
-    SOC sources include empty bands by default and preserve explicit counts.
+    SOC sources include empty bands by default and preserve explicit counts,
+    while Gamma pre-relaxations only use explicit counts.
     """
     structure = AseAtomsAdaptor.get_structure(bulk("GaAs", "zincblende", a=5.75))
     options = {"soc": True} if input_class is DefectRelaxSet else {}
@@ -2152,6 +2224,10 @@ def test_gpaw_soc_band_defaults(input_class):
         input_set = input_class(structure, gpaw_settings=settings, **options)
         assert input_set.gpaw_settings["nbands"] == expected
         assert settings == original
+        if input_class is DefectRelaxSet:
+            stages = input_class(structure, gpaw_settings={**settings, "kpts": (2, 2, 2)}, soc=True).stages
+            assert stages["gpaw_gam"].gpaw_settings.get("nbands") == settings.get("nbands")
+            assert stages["gpaw_std"].gpaw_settings["nbands"] == expected
     assert "nbands" not in DefectDictSet(structure).gpaw_settings
 
 
@@ -2165,7 +2241,7 @@ def test_gpaw_competing_phase_convergence_inputs(gpaw_phase_inputs, tmp_path):
     cp.extrinsic_entries = [entry for entry in cp.entries if entry.composition.reduced_formula == "Mg"]
     sets = cp.write_kpoint_convergence_files(
         kpoints_metals=(5, 25, 1),
-        kpoints_nonmetals=(5, 25, 1),
+        kpoints_nonmetals=(10, 11, 1),
         output_path=tmp_path,
         gpaw_settings={"mode": {"name": "pw", "ecut": 250}},
     )
@@ -2179,6 +2255,9 @@ def test_gpaw_competing_phase_convergence_inputs(gpaw_phase_inputs, tmp_path):
         seen.add((phase, mesh))
         assert phase_set.gpaw_settings["xc"] == "PBE"
         assert (Path(folder) / "singlepoint.py").is_file()
+    phases = [phase for phase, _mesh in seen]
+    assert phases.count("MgO") == 1  # one non-metal density
+    assert phases.count("Mg") > 1
     only = cp.get_kpoint_convergence_sets(
         extrinsic_only=True,
         kpoints_metals=(5, 25, 1),
@@ -2671,8 +2750,31 @@ def test_gpaw_soc_output_routes(gpaw_soc_gaas, tmp_path):
     np.testing.assert_allclose(get_gpaw_site_potentials(tmp_path), outputs.site_potentials)
     for axis, potential in get_gpaw_planar_averaged_potential(tmp_path).items():
         np.testing.assert_allclose(potential, outputs.planar_averaged_potentials[int(axis)])
-    with pytest.raises(NotImplementedError, match="SOC"):
-        get_fermi_dos(root)
+
+
+def test_gpaw_soc_fermi_dos(gpaw_soc_gaas):
+    """
+    Compare the SOC DOS with GPAW's own (point-sampled) SOC DOS.
+    """
+    from gpaw.dos import DOSCalculator
+
+    from doped.io.gpaw.outputs import _open_gpaw_restart
+
+    root, outputs = gpaw_soc_gaas
+    fdos, vbm, gap = get_fermi_dos(root)  # (SOC results preferred by default)
+    _, scalar_vbm, scalar_gap = get_fermi_dos(root / "gpaw_std")
+    assert (vbm, gap) == (outputs.vbm, outputs.band_gap)
+    assert vbm > scalar_vbm + 0.05  # split-off
+    assert gap < scalar_gap - 0.05
+    assert set(fdos.densities) == {Spin.up}
+    assert fdos.nelecs == pytest.approx(outputs.nelect)
+    assert np.trapezoid(fdos.get_densities(), fdos.energies) == pytest.approx(40)  # spinor bands
+    with _open_gpaw_restart(root / "gpaw_std/singlepoint.gpw", txt=None) as calc:
+        native = DOSCalculator.from_calculator(calc, soc=True, shift_fermi_level=False)
+        point_dos = native.raw_dos(fdos.energies, width=0.0)
+    np.testing.assert_allclose(
+        fdos.get_e_h_concs(fdos.efermi, 300), _point_dos_carriers(fdos, point_dos, 300), rtol=0.01
+    )
 
 
 def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
@@ -2689,8 +2791,8 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
         soc=True,
         soc_settings={"theta": 30, "phi": 45},
     )
-    _, _, captured = _run_func_and_capture_stdout_warnings(
-        inputs.write_files, tmp_path, rattle=False, processes=1
+    _, _, captured = _run_func_and_capture_stdout_warnings(  # (``stdev`` is also passed for the bulk)
+        inputs.write_files, tmp_path, rattle=False, stdev=0.1, filename="job.py", processes=1
     )
     _check_warnings(captured, [(stage, "relax.traj already exists") for stage in ("gpaw_gam", "gpaw_std")])
     restored = DefectsSet.from_json(tmp_path / inputs.json_name)
@@ -2698,7 +2800,7 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
     assert restored.soc_settings == inputs.soc_settings
     for name in ("v_Mg_-2", "MgO_bulk"):
         with contextlib.chdir(tmp_path / name):
-            runpy.run_path("run.py")
+            runpy.run_path("job.py")
     parser = DefectsParser(
         output_path=tmp_path,
         calculator="gpaw",
@@ -2737,6 +2839,11 @@ def test_gpaw_soc_staged_defects(gpaw_staged_workflow, tmp_path):
         assert selected.sc_entry.energy == scalar_defect.energy
         assert selected.bulk_entry.energy == scalar_bulk.energy
         assert selected.calculation_metadata["mismatching_gpaw_parameters"] is False
+        selected._load_and_parse_eigenvalue_data()  # later loading uses the same files as the energies
+        band_orb = get_band_edge_info(
+            scalar_defect, scalar_bulk, defect_supercell_site=selected.defect_supercell_site
+        )[0]
+        assert selected.calculation_metadata["eigenvalue_data"]["band_orb"].as_dict() == band_orb.as_dict()
         if subfolder == "gpaw_std":
             assert Path(scalar_parser.bulk_path).name == "gpaw_std"
 
@@ -2767,6 +2874,7 @@ def test_gpaw_soc_competing_phases(gpaw_phase_inputs, tmp_path):
             oxygen_folder / "gpaw_std/singlepoint.gpw", tmp_path / "rotated_soc", theta=theta, phi=phi
         )
         np.testing.assert_allclose(rotated.magnetization, 2 * np.array(axis), atol=1e-3)
+        np.testing.assert_allclose(np.cross(rotated.magnetization, axis), 0, atol=1e-10)
         assert np.dot(rotated.structure.site_properties["final_magmom"][0], axis) > 0.2
 
 
@@ -2874,19 +2982,28 @@ def test_gpaw_phase_output_selection(gpaw_competing_phases, tmp_path):
         assert _find_gpaw_output(phase) == str(scalar)
         scalar_paths.add(str(scalar))
         root_paths.add(str(phase / "singlepoint.gpw"))
-    default = CompetingPhasesAnalyzer("MgO", entries=tmp_path, calculator="gpaw", processes=1)
-    assert set(default.calc_output_paths) == scalar_paths
-    for path in scalar_paths:
+
+    def _check_selected_outputs(expected_paths):
+        for subfolder, expected in expected_paths.items():
+            selected = CompetingPhasesAnalyzer(
+                "MgO", entries=tmp_path, calculator="gpaw", processes=1, subfolder=subfolder
+            )
+            assert set(selected.calc_output_paths) == expected
+            assert len(selected.entries) == 3
+
+    _check_selected_outputs({None: scalar_paths, "SinglePoint": scalar_paths, ".": root_paths})
+    for path in list(scalar_paths):  # stage folders, as from ``write_singlepoint_files(soc=True)``
+        scalar = Path(path).parent / "gpaw_std/singlepoint.gpw"
+        scalar.parent.mkdir()
+        shutil.move(path, scalar)
+        scalar_paths.symmetric_difference_update({path, str(scalar)})
         target = Path(path).parent / "gpaw_soc"
-        run_soc_calculation(path, target)
+        run_soc_calculation(scalar, target)
         soc_paths.add(str(target / "soc.json.gz"))
-        assert _find_gpaw_output(Path(path).parent.parent) == str(target / "soc.json.gz")
-    for subfolder, expected in [(None, soc_paths), ("SinglePoint", scalar_paths), (".", root_paths)]:
-        selected = CompetingPhasesAnalyzer(
-            "MgO", entries=tmp_path, calculator="gpaw", processes=1, subfolder=subfolder
-        )
-        assert set(selected.calc_output_paths) == expected
-        assert len(selected.entries) == 3
+        assert _find_gpaw_output(target.parent.parent) == str(target / "soc.json.gz")
+    _check_selected_outputs(
+        {None: soc_paths, "gpaw_soc": soc_paths, "gpaw_std": scalar_paths, ".": root_paths}
+    )
 
 
 @pytest.mark.parametrize("xc", ["r2SCAN", {"name": "MGGA_X_R2SCAN+MGGA_C_R2SCAN"}])

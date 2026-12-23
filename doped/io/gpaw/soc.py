@@ -243,7 +243,8 @@ def run_soc_calculation(
     outputs.run_metadata["gpaw_parameters"]["doped_soc"] = {"method": "force_theorem", **settings}
     outputs.run_metadata["non_scf_soc"] = {
         "version": 1,
-        "source": str(Path(source).resolve()),
+        # relative path, so that calculations can be moved (resolved first, as paths may include symlinks):
+        "source": os.path.relpath(os.path.realpath(source), os.path.realpath(output_path)),
         "scalar_energy": outputs.energy - correction,
         "energy_correction": correction,
         "reference_band_entropy_extrapolation": reference_energy,

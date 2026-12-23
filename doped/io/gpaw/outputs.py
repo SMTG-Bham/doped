@@ -1,17 +1,9 @@
 """
 Parsing of GPAW defect / bulk supercell calculation outputs.
-
-GPAW support is experimental, but implements the core of the ``doped.io``
-backend protocol, so GPAW calculations are parsed with ``doped``'s generic
-machinery, as for any other calculator:
-``DefectsParser(..., calculator="gpaw")`` and
-``DefectParser.from_paths(..., calculator="gpaw")``.
-
-Bulk DOS parsing uses GPAW's linear-tetrahedron integration for collinear
-calculations on regular three-dimensional k-point meshes.
 """
 
 import contextlib
+import itertools
 import os
 import warnings
 from pathlib import Path
@@ -406,7 +398,8 @@ def load_eigenvalue_outputs(
         path (PathLike):
             Path to the calculation directory or ``.gpw`` file (e.g.
             ``DefectEntry.calculation_metadata["bulk_path"]``), used if
-            ``outputs`` is not provided.
+            ``outputs`` is not provided. Files directly in this directory are
+            used if present, rather than those in any stage subfolders.
         outputs (PathLike):
             Path to the calculation directory or ``.gpw`` file, which takes
             precedence over ``path``. Default is ``None``.
@@ -428,6 +421,9 @@ def load_eigenvalue_outputs(
         raise ValueError("GPAW reads projections from the .gpw output, not a separate projections file.")
     if (source := outputs if outputs is not None else path) is None:
         raise FileNotFoundError(f"No {label} '.gpw' file path supplied. Required for eigenvalue analysis!")
+    if outputs is None:  # match the already-parsed calculation, rather than switching to another stage
+        with contextlib.suppress(FileNotFoundError):
+            source = find_calc_output(source)
     return _parse_gpaw_restart(source, label=label, eigenvalue_analysis_only=True)
 
 
@@ -479,16 +475,24 @@ def get_gpaw_planar_averaged_potential(
     Extracts planar-averaged potential from a ``GPAW`` ``.gpw`` file (along the
     lattice vectors of the re-oriented supercell if ``transformation`` is
     given; see :func:`get_planar_averaged_potentials`).
+
+    Non-SCF SOC results only store the planar averages of the (frozen) scalar
+    potential, so if ``transformation`` is given, the scalar ``.gpw`` file they
+    were calculated from is used.
     """
     gpw_file = _find_gpaw_output(gpw_file)
     if Path(gpw_file).name == SOC_FILENAME:
-        if transformation is not None:
-            raise NotImplementedError(
-                "Reorient the scalar calculation before non-SCF SOC post-processing."
+        outputs = _read_soc_outputs(gpw_file)
+        if transformation is None:
+            assert outputs.planar_averaged_potentials is not None  # typing
+            return {str(k): v for k, v in outputs.planar_averaged_potentials.items()}
+        source = outputs.run_metadata["non_scf_soc"]["source"]
+        gpw_file = os.path.normpath(Path(gpw_file).parent / source)
+        if not os.path.isfile(gpw_file):
+            raise FileNotFoundError(
+                f"The scalar restart file {gpw_file} is needed to get the planar-averaged potentials of "
+                f"this SOC calculation along the lattice vectors of the re-oriented supercell."
             )
-        potentials = _read_soc_outputs(gpw_file).planar_averaged_potentials
-        assert potentials is not None
-        return {str(k): v for k, v in potentials.items()}
     with _open_gpaw_restart(gpw_file) as calc:
         return _get_planar_averaged_potential_from_calc(calc, transformation=transformation)
 
@@ -685,7 +689,7 @@ def _parse_gpaw_restart(
             structure=structure,
             energy=calc.get_potential_energy(),
             calculator="gpaw",
-            directory=str(path),
+            directory=str(Path(gpw_file).parent),
             converged_electronic=True,  # (as results-less restarts are rejected by _open_gpaw_restart)
             # a ``.gpw`` restart file holds the final state only, with no ionic-step history to check:
             converged_ionic=None,
@@ -717,59 +721,83 @@ def _parse_gpaw_restart(
 
 def _count_states(energies: np.ndarray, eigenvalues: np.ndarray, i_ktq: np.ndarray) -> np.ndarray:
     """
-    Count states per spin below ascending energies with linear tetrahedra.
+    Get the number of states below each energy, using linear tetrahedron
+    integration over the Brillouin zone.
 
-    Evaluates GPAW's ``tetrahedron.count`` over all energies at once, merging
-    symmetry-equivalent tetrahedra before integrating each band.
+    Equivalent to calling ``gpaw.tetrahedron.count`` for each energy, but this
+    evaluates all energies together, and so is ~100 times faster for DOS energy
+    grids. See Eqs. A1-A5 in https://doi.org/10.1103/PhysRevB.49.16223.
+
+    Args:
+        energies (np.ndarray):
+            Energies at which to count states, in ascending order.
+        eigenvalues (np.ndarray):
+            Eigenvalues for one spin channel, with shape
+            ``(irreducible k-points, bands)``.
+        i_ktq (np.ndarray):
+            Irreducible `k`-point indices of the corners of each tetrahedron,
+            with shape ``(k-points, 6, 4)``, from GPAW's ``TetrahedronMethod``.
+
+    Returns:
+        np.ndarray:
+            The number of states below each energy, where each band holds one
+            state (i.e. without spin degeneracy).
     """
+
+    # fraction of a tetrahedron below energy x, for (sorted) corner energies e1 <= e2 <= e3 <= e4:
+    def low(x, e1, e2, e3, e4):  # e1 < x <= e2
+        return (x - e1) ** 3 / ((e2 - e1) * (e3 - e1) * (e4 - e1))
+
+    def middle(x, e1, e2, e3, e4):  # e2 < x <= e3
+        cubic = ((e3 - e1) + (e4 - e2)) / ((e3 - e2) * (e4 - e2)) * (x - e2) ** 3
+        return ((e2 - e1) ** 2 + 3 * (x - e1) * (x - e2) - cubic) / ((e3 - e1) * (e4 - e1))
+
+    def high(x, e1, e2, e3, e4):  # e3 < x <= e4
+        return 1 - low(x, e4, e3, e2, e1)
+
+    # merge symmetry-equivalent tetrahedra:
     corners, n_equiv = np.unique(np.sort(i_ktq.reshape(-1, 4), axis=1), axis=0, return_counts=True)
     weights = n_equiv / n_equiv.sum()
-    counts = np.zeros(len(energies) + 1)
-    for band in eigenvalues.T:
-        e = np.sort(band[corners], axis=1)
-        i1, i2, i3, i4 = np.searchsorted(energies, e, side="right").T
-        counts += np.cumsum(np.bincount(i4, weights, minlength=len(counts)))
-        # Only evaluate partially filled tetrahedra, at e1 < energy <= e4.
-        t = np.repeat(np.arange(len(e)), i4 - i1)
-        i = np.arange(len(t)) - np.repeat(np.cumsum(i4 - i1) - i4, i4 - i1)
-        x, (e1, e2, e3, e4) = energies[i], e[t].T
-        with np.errstate(divide="ignore", invalid="ignore"):  # only from unselected branches
-            low = (x - e1) ** 3 / ((e2 - e1) * (e3 - e1) * (e4 - e1))
-            cubic = (e3 - e1 + e4 - e2) / ((e3 - e2) * (e4 - e2)) * (x - e2) ** 3
-            mid = (e2 - e1) ** 2 + 3 * (e2 - e1) * (x - e2) + 3 * (x - e2) ** 2 - cubic
-            mid /= (e3 - e1) * (e4 - e1)
-            high = 1 - (e4 - x) ** 3 / ((e4 - e1) * (e4 - e2) * (e4 - e3))
-        filled = np.select([i < i2[t], i < i3[t]], [low, mid], high)
-        counts += np.bincount(i, weights[t] * filled, minlength=len(counts))
-    return counts[:-1]
+    partial, full = np.zeros((2, len(energies) + 1))
+    for start, band in itertools.product(range(0, len(corners), 1000), eigenvalues.T):  # limits memory
+        weight = weights[start : start + 1000]
+        e = np.sort(band[corners[start : start + 1000]], axis=1)
+        idxs = np.searchsorted(energies, e, side="right").T  # first energy above each corner
+        full += np.bincount(idxs[3], weight, minlength=len(full))
+        for first, last, fraction in zip(idxs[:-1], idxs[1:], (low, middle, high), strict=True):
+            n = last - first  # number of energies in this range, for each tetrahedron
+            t = np.repeat(np.arange(len(e)), n)  # tetrahedron and energy indices of each pair
+            i = np.arange(len(t)) + np.repeat(last - np.cumsum(n), n)
+            partial += np.bincount(i, weight[t] * fraction(energies[i], *e[t].T), minlength=len(partial))
+    return (partial + np.cumsum(full))[:-1]
 
 
-def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos, float, float]:
+def get_fermi_dos(dos_path: PathLike, *, resolution: float = 0.002) -> tuple[FermiDos, float, float]:
     """
     Read a bulk GPAW DOS calculation for Fermi-level / carrier analysis.
 
-    Uses differences of GPAW's integrated linear-tetrahedron state counts
-    over energy bins (no Gaussian broadening), in states/eV per calculation
-    cell. This preserves narrow semicore bands which a point-sampled DOS can
-    miss, distorting ``FermiDos``'s electron-count normalisation. Energies
-    retain the GPAW eigenvalue reference, and band edges are determined from
-    occupations, as in the supercell parser. No SCF or electrostatic-potential
-    calculation is run.
+    Uses differences of integrated linear-tetrahedron state counts over energy
+    bins (no Gaussian broadening), in states/eV per calculation cell. This
+    preserves narrow semicore bands which a point-sampled DOS (as from GPAW's
+    ``DOSCalculator``) can miss, distorting ``FermiDos``'s electron-count
+    normalisation. Energies retain the GPAW eigenvalue reference, and band
+    edges are determined from occupations, as in the supercell parser. No SCF
+    or electrostatic-potential calculation is run.
 
     Args:
         dos_path (PathLike):
             Bulk DOS ``.gpw`` restart file from an SCF calculation on the DOS
-            mesh, or directory containing one. ``fixed_density()`` restarts
-            without stored total energies are not supported.
-            The stored calculation must be collinear (spin-polarised or
-            unpolarised), with unoccupied bands and a regular k-point mesh
-            containing at least two points in each direction. Non-collinear
-            / SOC calculations and separate spin-channel Fermi levels are
-            not currently supported.
-        npoints (int):
-            Number of uniformly spaced DOS energy points. Default is 10001.
-            Converge both this grid and the underlying k-point mesh for
-            quantitative carrier concentrations.
+            mesh, a non-SCF SOC result (``soc.json.gz``) from such a
+            calculation, or a directory containing one. ``fixed_density()``
+            restarts without stored total energies are not supported.
+            The calculation must have unoccupied bands and a regular k-point
+            mesh containing at least two points in each direction. Metallic
+            calculations with separate Fermi levels for each spin channel
+            (``fixmagmom=True``) are not supported.
+        resolution (float):
+            Spacing of the DOS energy grid in eV. Default is 0.002 (2 meV),
+            which converges carrier concentrations to within ~0.03% at 300 K
+            (and ~0.2% at 100 K).
 
     Returns:
         tuple[FermiDos, float, float]:
@@ -778,78 +806,63 @@ def get_fermi_dos(dos_path: PathLike, *, npoints: int = 10001) -> tuple[FermiDos
             carrier-integration bounds are independent of SCF smearing;
             the energy grid and returned band edges are not shifted.
     """
+    from ase.cell import Cell
     from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
     from gpaw.tetrahedron import TetrahedronMethod
 
-    if not isinstance(npoints, int) or isinstance(npoints, bool) or npoints < 3:
-        raise ValueError("npoints must be an integer of at least 3.")
+    if not resolution > 0:
+        raise ValueError("resolution must be a positive energy spacing (in eV).")
 
     gpw_file = _find_gpaw_output(dos_path)
-    if Path(gpw_file).name == SOC_FILENAME:
-        raise NotImplementedError(
-            "GPAW bulk DOS parsing does not yet support non-collinear / SOC calculations."
+    outputs = _parse_gpaw_restart(gpw_file, parse_projected_eigen=False, eigenvalue_analysis_only=True)
+    band_gap, cbm, vbm, efermi = outputs.band_gap, outputs.cbm, outputs.vbm, outputs.efermi
+    if band_gap is None or cbm is None or vbm is None:
+        raise ValueError(
+            "Cannot determine the GPAW DOS band edges. Calculate both occupied and unoccupied "
+            "bands (increase nbands) before using the restart for carrier concentrations."
         )
-    with _open_gpaw_restart(gpw_file, txt=None) as calc:
-        density = calc.density if calc.old else calc.dft.density
-        if not density.collinear:
-            raise NotImplementedError(
-                "GPAW bulk DOS parsing does not yet support non-collinear / SOC calculations. "
-                "Supply a separately constructed FermiDos for these calculations."
-            )
-        try:
-            efermi = calc.get_fermi_level()
-        except (AssertionError, ValueError) as exc:
-            raise NotImplementedError(
-                "GPAW bulk DOS parsing requires a single Fermi level; separate spin-channel Fermi "
-                "levels (fixmagmom=True) are not supported."
-            ) from exc
+    if Path(gpw_file).name == SOC_FILENAME:  # spinor bands, at all k-points in the Brillouin zone
+        bz_kpoints, bz2ibz_map, collinear = np.asarray(outputs.kpoint_coords), None, False
+    else:
+        with _open_gpaw_restart(gpw_file, txt=None) as calc:
+            bz_kpoints, bz2ibz_map = calc.get_bz_k_points(), calc.get_bz_to_ibz_map()
+            collinear = (calc.density if calc.old else calc.dft.density).collinear
+            if not band_gap:
+                try:
+                    calc.get_fermi_level()
+                except (AssertionError, ValueError) as exc:
+                    raise NotImplementedError(
+                        "GPAW bulk DOS parsing requires a single Fermi level for metals; separate "
+                        "spin-channel Fermi levels (fixmagmom=True) are not supported."
+                    ) from exc
+    try:
+        mesh, _ = get_monkhorst_pack_size_and_offset(bz_kpoints)
+    except ValueError as exc:
+        raise ValueError("GPAW bulk DOS requires a regular Monkhorst-Pack k-point mesh.") from exc
+    if np.any(mesh < 2):
+        raise ValueError(
+            "GPAW bulk DOS requires at least two k-points in each direction for tetrahedron "
+            "integration. Run a separate bulk DOS calculation on a converged 3D k-point mesh; "
+            "Gamma-only supercell calculations are insufficient."
+        )
 
-        eigenvalues = _get_eigenvalues(calc, raw=True)
-        band_gap, cbm, vbm = _get_band_edges(eigenvalues, calc.get_k_point_weights(), efermi)
-        if band_gap is None or cbm is None or vbm is None or not np.all(np.isfinite([band_gap, cbm, vbm])):
-            raise ValueError(
-                "Cannot determine the GPAW DOS band edges. Calculate both occupied and unoccupied "
-                "bands (increase nbands) before using the restart for carrier concentrations."
-            )
-        bz_kpoints = calc.get_bz_k_points()
-        try:
-            mesh, _ = get_monkhorst_pack_size_and_offset(bz_kpoints)
-        except ValueError as exc:
-            raise ValueError("GPAW bulk DOS requires a regular Monkhorst-Pack k-point mesh.") from exc
-        if np.any(mesh < 2):
-            raise ValueError(
-                "GPAW bulk DOS requires at least two k-points in each direction for tetrahedron "
-                "integration. Run a separate bulk DOS calculation on a converged 3D k-point mesh; "
-                "Gamma-only supercell calculations are insufficient."
-            )
-
-        tetrahedra = TetrahedronMethod(
-            calc.atoms.cell.reciprocal(), mesh, bz2ibzmap=calc.get_bz_to_ibz_map()
-        )
-        band_energies = [values[..., 0] for values in eigenvalues.values()]
-        # Empty bins at both ends make trapezoidal integration of the bin-centred DOS conserve the
-        # total state count, including arbitrarily narrow semicore bands. No Fermi-level shift.
-        emin, emax = (
-            min(values.min() for values in band_energies),
-            max(values.max() for values in band_energies),
-        )
-        padding = max(0.1, (emax - emin) / (npoints - 2))
-        edges = np.linspace(emin - padding, emax + padding, npoints + 1)
-        energies = (edges[:-1] + edges[1:]) / 2
-        densities = {}
-        for spin, values in zip(eigenvalues, band_energies, strict=True):
-            integrated = _count_states(edges, values, tetrahedra.i_ktq)
-            bin_counts = np.diff(integrated)
-            if not np.all(np.isfinite(bin_counts)) or np.any(bin_counts < -1e-8):
-                raise ValueError("GPAW tetrahedron DOS is non-finite or negative; check the k-point mesh.")
-            # One collinear channel represents two degenerate spins; two channels count each once.
-            densities[spin] = np.maximum(bin_counts, 0) / np.diff(edges) * (2 / len(eigenvalues))
-        dos = Dos((vbm + cbm) / 2 if band_gap > 0 else efermi, energies, densities)
-        return (
-            FermiDos(dos, structure=_structure_from_calc(calc), nelecs=calc.get_number_of_electrons()),
-            vbm,
-            band_gap,
-        )
+    assert outputs.eigenvalues is not None  # typing
+    band_energies = {spin: values[..., 0] for spin, values in outputs.eigenvalues.items()}
+    emin = min(values.min() for values in band_energies.values())
+    emax = max(values.max() for values in band_energies.values())
+    # Empty bins at both ends make trapezoidal integration of the bin-centred DOS conserve the total
+    # state count, including arbitrarily narrow semicore bands. No Fermi-level shift.
+    edges = np.arange(emin - 1.5 * resolution, emax + 2.5 * resolution, resolution)
+    cell = Cell(outputs.structure.lattice.matrix)
+    i_ktq = TetrahedronMethod(cell.reciprocal(), mesh, bz2ibzmap=bz2ibz_map).i_ktq
+    # One collinear channel represents two degenerate spins; two channels, or spinor bands, count once.
+    degeneracy = 2 / len(band_energies) if collinear else 1
+    densities = {
+        spin: degeneracy * np.maximum(np.diff(_count_states(edges, values, i_ktq)), 0) / resolution
+        for spin, values in band_energies.items()
+    }
+    dos = Dos((vbm + cbm) / 2 if band_gap > 0 else efermi, (edges[:-1] + edges[1:]) / 2, densities)
+    return FermiDos(dos, structure=outputs.structure, nelecs=outputs.nelect), vbm, band_gap
 
 
 def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:

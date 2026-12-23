@@ -2460,6 +2460,8 @@ class DefectParser:
                 parse_projected_eigen=parse_projected_eigen,
                 label="bulk",
             )
+            if os.path.isdir(bulk_path) and bulk_outputs.directory:  # may be a subfolder of ``bulk_path``
+                calculation_metadata["bulk_path"] = os.path.abspath(bulk_outputs.directory)
             parse_projected_eigen = bulk_outputs.projected_eigenvalues is not None
 
         elif bulk_outputs is None:
@@ -2472,6 +2474,8 @@ class DefectParser:
             defect_outputs = backend.get_calculation_outputs(
                 defect_path, parse_projected_eigen=parse_projected_eigen, label="defect"
             )
+            if os.path.isdir(defect_path) and defect_outputs.directory:  # may be a subfolder, as above
+                calculation_metadata["defect_path"] = os.path.abspath(defect_outputs.directory)
         parse_projected_eigen = defect_outputs.projected_eigenvalues is not None
 
         # parse (possible) defect name and charge state
