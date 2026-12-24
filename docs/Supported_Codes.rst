@@ -57,11 +57,15 @@ Functionality
      - ``vasp_gam`` (Γ-point only), ``vasp_nkred_std`` (hybrid DFT with
        ``NKRED``) and ``vasp_std`` relaxations, and ``vasp_ncl`` single-point
        calculations with spin-orbit coupling (SOC), each in its own subfolder
-     - One relaxation per defect
+     - One relaxation per defect by default; optional ``gpaw_gam``
+       (Γ-only) → ``gpaw_std`` (requested k-points) with
+       ``gamma_pre_relax=True``; optional non-SCF ``gpaw_soc`` final stage
+       with ``soc=True``
    * - Competing phase inputs
      - ✓ (`k`-point convergence tests, relaxations and single-point
        calculations)
-     - ✗
+     - ✓ (`k`-point convergence tests, fixed-cell relaxations and single
+       points; optional non-hybrid plane-wave cell relaxations)
    * - Defect & competing phase parsing
      - ✓ (``vasprun.xml(.gz)`` files)
      - ✓ (``.gpw`` restart files)
@@ -74,11 +78,12 @@ Functionality
      - ✓ (PAW projections from the ``.gpw`` files)
    * - Bulk DOS parsing (for Fermi level & concentration analysis)
      - ✓ (``vasprun.xml(.gz)`` files)
-     - ✗ (a ``pymatgen`` ``FermiDos`` object can be supplied instead)
+     - ✓ (``.gpw`` files or saved non-SCF SOC results; regular 3D `k`-point mesh)
    * - Spin-orbit coupling (SOC)
      - ``vasp_ncl`` inputs (by default if any element has an atomic number
        Z >= 31), and parsing
-     - No input generation; non-collinear outputs can be parsed
+     - Opt-in non-SCF final-stage inputs (force-theorem energy approximation);
+       parsing of native non-collinear ``.gpw`` and saved non-SCF SOC results
    * - Compatibility checks when parsing
      - ``INCAR``, ``KPOINTS`` and ``POTCAR`` settings
      - Mode (and plane-wave cutoff), functional, `k`-points, PAW datasets,
@@ -114,7 +119,8 @@ Default Settings
      - Reciprocal density of 100 Å\ :sup:`-3` for defect supercells
        (``vasp_gam`` if this is Γ-point only), and 64 / 200 Å\ :sup:`-3` for
        non-metallic / metallic competing phases
-     - Γ-point only
+     - Γ-point only for defects; reciprocal density of 64 / 200 Å\ :sup:`-3`
+       for non-metallic / metallic competing phases, and Γ-only for molecules
    * - Relaxations
      - Fixed cell (``ISIF = 2``), to forces below 0.01 eV/Å (``EDIFFG``)
      - Fixed cell, with the ``PreconLBFGS`` optimiser, to forces below
@@ -125,8 +131,9 @@ Default Settings
        default for relaxations (not for single-point calculations), as
        structures are expected to be taken from structure-searching (e.g.
        with |ShakeNBreak|) or the preceding calculation stage
-     - ``structure.cif`` files are always written, rattled by default for
-       defect relaxations
+     - ``structure.cif`` files are written by default, rattled for defect
+       relaxations; except for the final competing phase single points, where
+       they are only written when requested (``positions=True``)
    * - Pseudopotentials
      - PBE ``POTCAR``\s, as chosen in |PotcarSet.yaml|
      - ``GPAW`` default PAW datasets
@@ -134,4 +141,4 @@ Default Settings
      - ``<defect>/<stage>/``, and ``<formula>_bulk/<stage>/`` for the
        reference bulk supercell
      - ``<defect>/``, and ``<formula>_bulk/`` for the reference bulk
-       supercell
+       supercell; optional ``<defect>/gpaw_gam`` and ``gpaw_std`` stages

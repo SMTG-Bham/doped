@@ -1,21 +1,9 @@
 """
 Parsing of GPAW defect / bulk supercell calculation outputs.
-
-GPAW support is experimental, but implements the core of the ``doped.io``
-backend protocol, so GPAW calculations are parsed with ``doped``'s generic
-machinery, as for any other calculator:
-``DefectsParser(..., calculator="gpaw")`` and
-``DefectParser.from_paths(..., calculator="gpaw")``.
-
-Not implemented, and so unavailable with GPAW:
-
-- ``get_fermi_dos()``: bulk DOS parsing, for Fermi level / carrier
-  concentration analysis (``FermiSolver``).
-
-See the GPAW tracking issue.
 """
 
 import contextlib
+import itertools
 import os
 import warnings
 from pathlib import Path
@@ -25,40 +13,29 @@ import numpy as np
 from pymatgen.core.entries import ComputedStructureEntry
 from pymatgen.core.structure import Structure
 from pymatgen.electronic_structure.core import Spin
+from pymatgen.electronic_structure.dos import Dos, FermiDos
 from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.util.typing import PathLike
 
 from doped.io import utils as _io_utils
+from doped.io.gpaw.soc import SOC_FILENAME, _read_soc_outputs
 from doped.io.outputs import CalculationOutputs
 
-# ``doped`` accesses the remaining unimplemented protocol name directly (rather than probing with
-# ``getattr(backend, name, default)``), so it is intercepted here to fail informatively rather than with an
-# obscure ``AttributeError``. The optional, ``getattr``-probed protocol names (``SUBFOLDER_PRIORITY``,
-# ``PLANAR_POTENTIALS_FILE``, ``SITE_POTENTIALS_FILE``) must keep raising ``AttributeError``, so that those
-# features degrade gracefully as intended:
-_UNIMPLEMENTED_BACKEND_ATTRS = ("get_fermi_dos",)
-
-
-def __getattr__(name: str) -> Any:
-    """
-    Raise an informative error for the ``doped.io`` backend protocol
-    functions/constants which are not implemented for GPAW (see the module
-    docstring).
-    """
-    if name in _UNIMPLEMENTED_BACKEND_ATTRS:
-        raise NotImplementedError(
-            f"`{__name__}.{name}` is not implemented; GPAW support in `doped` is experimental, and "
-            f"does not yet cover bulk DOS parsing. For a bulk DOS, build a `pymatgen` `FermiDos` "
-            f"object yourself and pass it to `DefectThermodynamics` directly. See the GPAW tracking issue."
-        )
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 _GPAW_OUTPUT_PRIORITY = (
+    SOC_FILENAME,
     "relaxed.gpw",
     "singlepoint.gpw",
     "final.gpw",
 )
+
+SUBFOLDER_PRIORITY = ["gpaw_soc", "singlepoint", "final", "relax", "gpaw_std", "gpaw_gam"]
+"""
+Priority order for staged GPAW relaxation outputs, using the full-k result
+before its Gamma-only pre-relaxation.
+
+Legacy calculations without stage subfolders retain their existing file
+selection.
+"""
 
 
 def _find_gpaw_output(
@@ -68,12 +45,15 @@ def _find_gpaw_output(
     """
     Find a GPAW restart file in a calculation directory.
 
+    When ``subfolder`` is ``None``, recognised stage folders with restart
+    files are searched first, in :data:`SUBFOLDER_PRIORITY` order. Set
+    ``subfolder="."`` to restrict selection to files in the given directory.
     If multiple restart files are present, standard relaxation, single-point,
     and final-state filenames are preferred in that order.
     """
     calc_path = Path(output_path)
     if calc_path.is_file():
-        if calc_path.name.lower().endswith(".gpw"):
+        if calc_path.name.lower().endswith(".gpw") or calc_path.name == SOC_FILENAME:
             return str(calc_path)
         raise ValueError(f"GPAW output must be a '.gpw' file: {calc_path}")
 
@@ -83,8 +63,18 @@ def _find_gpaw_output(
     if not calc_path.is_dir():
         raise FileNotFoundError(f"GPAW calculation directory not found: {calc_path}")
 
+    if subfolder is None:
+        subfolders = {path.name.lower(): path for path in calc_path.iterdir() if path.is_dir()}
+        for name in SUBFOLDER_PRIORITY:
+            stage = subfolders.get(name)
+            if stage is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    return _find_gpaw_output(stage)
+
     gpw_files = [
-        path for path in calc_path.iterdir() if path.is_file() and path.name.lower().endswith(".gpw")
+        path
+        for path in calc_path.iterdir()
+        if path.is_file() and (path.name.lower().endswith(".gpw") or path.name == SOC_FILENAME)
     ]
     files_by_name = {path.name.lower(): path for path in gpw_files}
     for preferred_name in _GPAW_OUTPUT_PRIORITY:
@@ -408,7 +398,8 @@ def load_eigenvalue_outputs(
         path (PathLike):
             Path to the calculation directory or ``.gpw`` file (e.g.
             ``DefectEntry.calculation_metadata["bulk_path"]``), used if
-            ``outputs`` is not provided.
+            ``outputs`` is not provided. Files directly in this directory are
+            used if present, rather than those in any stage subfolders.
         outputs (PathLike):
             Path to the calculation directory or ``.gpw`` file, which takes
             precedence over ``path``. Default is ``None``.
@@ -430,6 +421,9 @@ def load_eigenvalue_outputs(
         raise ValueError("GPAW reads projections from the .gpw output, not a separate projections file.")
     if (source := outputs if outputs is not None else path) is None:
         raise FileNotFoundError(f"No {label} '.gpw' file path supplied. Required for eigenvalue analysis!")
+    if outputs is None:  # match the already-parsed calculation, rather than switching to another stage
+        with contextlib.suppress(FileNotFoundError):
+            source = find_calc_output(source)
     return _parse_gpaw_restart(source, label=label, eigenvalue_analysis_only=True)
 
 
@@ -467,7 +461,10 @@ def get_gpaw_site_potentials(
     """
     Extracts atomic site potentials from a ``GPAW`` ``.gpw`` file.
     """
-    with _open_gpaw_restart(_find_gpaw_output(gpw_file)) as calc:
+    gpw_file = _find_gpaw_output(gpw_file)
+    if Path(gpw_file).name == SOC_FILENAME:
+        return np.asarray(_read_soc_outputs(gpw_file).site_potentials)
+    with _open_gpaw_restart(gpw_file) as calc:
         return _get_site_potentials_from_calc(calc)
 
 
@@ -478,8 +475,25 @@ def get_gpaw_planar_averaged_potential(
     Extracts planar-averaged potential from a ``GPAW`` ``.gpw`` file (along the
     lattice vectors of the re-oriented supercell if ``transformation`` is
     given; see :func:`get_planar_averaged_potentials`).
+
+    Non-SCF SOC results only store the planar averages of the (frozen) scalar
+    potential, so if ``transformation`` is given, the scalar ``.gpw`` file they
+    were calculated from is used.
     """
-    with _open_gpaw_restart(_find_gpaw_output(gpw_file)) as calc:
+    gpw_file = _find_gpaw_output(gpw_file)
+    if Path(gpw_file).name == SOC_FILENAME:
+        outputs = _read_soc_outputs(gpw_file)
+        if transformation is None:
+            assert outputs.planar_averaged_potentials is not None  # typing
+            return {str(k): v for k, v in outputs.planar_averaged_potentials.items()}
+        source = outputs.run_metadata["non_scf_soc"]["source"]
+        gpw_file = os.path.normpath(Path(gpw_file).parent / source)
+        if not os.path.isfile(gpw_file):
+            raise FileNotFoundError(
+                f"The scalar restart file {gpw_file} is needed to get the planar-averaged potentials of "
+                f"this SOC calculation along the lattice vectors of the re-oriented supercell."
+            )
+    with _open_gpaw_restart(gpw_file) as calc:
         return _get_planar_averaged_potential_from_calc(calc, transformation=transformation)
 
 
@@ -545,8 +559,22 @@ def get_potentials_from_input(
     return potentials_input
 
 
-find_calc_output = _find_gpaw_output  # used by CompetingPhasesAnalyzer for file selection
-CALC_OUTPUT_MASK = (".gpw",)
+def find_calc_output(path: PathLike) -> str:
+    """
+    Select a GPAW output directly inside an already chosen directory.
+
+    Args:
+        path (PathLike):
+            Calculation file or directory selected by the shared parsers.
+
+    Returns:
+        str:
+            Preferred output file, without searching other stage folders.
+    """
+    return _find_gpaw_output(path, subfolder=".")
+
+
+CALC_OUTPUT_MASK = (".gpw", SOC_FILENAME)
 """
 Filename patterns identifying ``GPAW`` calculation output files, used for
 calculation folder discovery.
@@ -618,6 +646,13 @@ def _parse_gpaw_restart(
     time, and are not needed for eigenvalue analysis) are skipped.
     """
     gpw_file = _find_gpaw_output(path, subfolder)
+    if Path(gpw_file).name == SOC_FILENAME:
+        outputs = _read_soc_outputs(gpw_file)
+        if parse_projected_eigen is False:
+            outputs.projected_eigenvalues = None
+        if eigenvalue_analysis_only:
+            outputs.site_potentials = outputs.planar_averaged_potentials = None
+        return outputs
     with _open_gpaw_restart(gpw_file, txt=None) as calc:
         density = calc.density if calc.old else calc.dft.density  # (legacy or new ``GPAW`` calculator)
         _check_non_collinear_occupations(gpw_file, density.collinear)
@@ -654,7 +689,7 @@ def _parse_gpaw_restart(
             structure=structure,
             energy=calc.get_potential_energy(),
             calculator="gpaw",
-            directory=str(path),
+            directory=str(Path(gpw_file).parent),
             converged_electronic=True,  # (as results-less restarts are rejected by _open_gpaw_restart)
             # a ``.gpw`` restart file holds the final state only, with no ionic-step history to check:
             converged_ionic=None,
@@ -684,6 +719,152 @@ def _parse_gpaw_restart(
         )
 
 
+def _count_states(energies: np.ndarray, eigenvalues: np.ndarray, i_ktq: np.ndarray) -> np.ndarray:
+    """
+    Get the number of states below each energy, using linear tetrahedron
+    integration over the Brillouin zone.
+
+    Equivalent to calling ``gpaw.tetrahedron.count`` for each energy, but this
+    evaluates all energies together, and so is ~100 times faster for DOS energy
+    grids. See Eqs. A1-A5 in https://doi.org/10.1103/PhysRevB.49.16223.
+
+    Args:
+        energies (np.ndarray):
+            Energies at which to count states, in ascending order.
+        eigenvalues (np.ndarray):
+            Eigenvalues for one spin channel, with shape
+            ``(irreducible k-points, bands)``.
+        i_ktq (np.ndarray):
+            Irreducible `k`-point indices of the corners of each tetrahedron,
+            with shape ``(k-points, 6, 4)``, from GPAW's ``TetrahedronMethod``.
+
+    Returns:
+        np.ndarray:
+            The number of states below each energy, where each band holds one
+            state (i.e. without spin degeneracy).
+    """
+
+    # fraction of a tetrahedron below energy x, for (sorted) corner energies e1 <= e2 <= e3 <= e4:
+    def low(x, e1, e2, e3, e4):  # e1 < x <= e2
+        return (x - e1) ** 3 / ((e2 - e1) * (e3 - e1) * (e4 - e1))
+
+    def middle(x, e1, e2, e3, e4):  # e2 < x <= e3
+        cubic = ((e3 - e1) + (e4 - e2)) / ((e3 - e2) * (e4 - e2)) * (x - e2) ** 3
+        return ((e2 - e1) ** 2 + 3 * (x - e1) * (x - e2) - cubic) / ((e3 - e1) * (e4 - e1))
+
+    def high(x, e1, e2, e3, e4):  # e3 < x <= e4
+        return 1 - low(x, e4, e3, e2, e1)
+
+    # merge symmetry-equivalent tetrahedra:
+    corners, n_equiv = np.unique(np.sort(i_ktq.reshape(-1, 4), axis=1), axis=0, return_counts=True)
+    weights = n_equiv / n_equiv.sum()
+    partial, full = np.zeros((2, len(energies) + 1))
+    for start, band in itertools.product(range(0, len(corners), 1000), eigenvalues.T):  # limits memory
+        weight = weights[start : start + 1000]
+        e = np.sort(band[corners[start : start + 1000]], axis=1)
+        idxs = np.searchsorted(energies, e, side="right").T  # first energy above each corner
+        full += np.bincount(idxs[3], weight, minlength=len(full))
+        for first, last, fraction in zip(idxs[:-1], idxs[1:], (low, middle, high), strict=True):
+            n = last - first  # number of energies in this range, for each tetrahedron
+            t = np.repeat(np.arange(len(e)), n)  # tetrahedron and energy indices of each pair
+            i = np.arange(len(t)) + np.repeat(last - np.cumsum(n), n)
+            partial += np.bincount(i, weight[t] * fraction(energies[i], *e[t].T), minlength=len(partial))
+    return (partial + np.cumsum(full))[:-1]
+
+
+def get_fermi_dos(dos_path: PathLike, *, resolution: float = 0.002) -> tuple[FermiDos, float, float]:
+    """
+    Read a bulk GPAW DOS calculation for Fermi-level / carrier analysis.
+
+    Uses differences of integrated linear-tetrahedron state counts over energy
+    bins (no Gaussian broadening), in states/eV per calculation cell. This
+    preserves narrow semicore bands which a point-sampled DOS (as from GPAW's
+    ``DOSCalculator``) can miss, distorting ``FermiDos``'s electron-count
+    normalisation. Energies retain the GPAW eigenvalue reference, and band
+    edges are determined from occupations, as in the supercell parser. No SCF
+    or electrostatic-potential calculation is run.
+
+    Args:
+        dos_path (PathLike):
+            Bulk DOS ``.gpw`` restart file from an SCF calculation on the DOS
+            mesh, a non-SCF SOC result (``soc.json.gz``) from such a
+            calculation, or a directory containing one. ``fixed_density()``
+            restarts without stored total energies are not supported.
+            The calculation must have unoccupied bands and a regular k-point
+            mesh containing at least two points in each direction. Metallic
+            calculations with separate Fermi levels for each spin channel
+            (``fixmagmom=True``) are not supported.
+        resolution (float):
+            Spacing of the DOS energy grid in eV. Default is 0.002 (2 meV),
+            which converges carrier concentrations to within ~0.03% at 300 K
+            (and ~0.2% at 100 K).
+
+    Returns:
+        tuple[FermiDos, float, float]:
+            The ``FermiDos``, VBM eigenvalue and band gap (eV). For an
+            insulator, ``FermiDos.efermi`` is placed at mid-gap so its
+            carrier-integration bounds are independent of SCF smearing;
+            the energy grid and returned band edges are not shifted.
+    """
+    from ase.cell import Cell
+    from ase.dft.kpoints import get_monkhorst_pack_size_and_offset
+    from gpaw.tetrahedron import TetrahedronMethod
+
+    if not resolution > 0:
+        raise ValueError("resolution must be a positive energy spacing (in eV).")
+
+    gpw_file = _find_gpaw_output(dos_path)
+    outputs = _parse_gpaw_restart(gpw_file, parse_projected_eigen=False, eigenvalue_analysis_only=True)
+    band_gap, cbm, vbm, efermi = outputs.band_gap, outputs.cbm, outputs.vbm, outputs.efermi
+    if band_gap is None or cbm is None or vbm is None:
+        raise ValueError(
+            "Cannot determine the GPAW DOS band edges. Calculate both occupied and unoccupied "
+            "bands (increase nbands) before using the restart for carrier concentrations."
+        )
+    if Path(gpw_file).name == SOC_FILENAME:  # spinor bands, at all k-points in the Brillouin zone
+        bz_kpoints, bz2ibz_map, collinear = np.asarray(outputs.kpoint_coords), None, False
+    else:
+        with _open_gpaw_restart(gpw_file, txt=None) as calc:
+            bz_kpoints, bz2ibz_map = calc.get_bz_k_points(), calc.get_bz_to_ibz_map()
+            collinear = (calc.density if calc.old else calc.dft.density).collinear
+            if not band_gap:
+                try:
+                    calc.get_fermi_level()
+                except (AssertionError, ValueError) as exc:
+                    raise NotImplementedError(
+                        "GPAW bulk DOS parsing requires a single Fermi level for metals; separate "
+                        "spin-channel Fermi levels (fixmagmom=True) are not supported."
+                    ) from exc
+    try:
+        mesh, _ = get_monkhorst_pack_size_and_offset(bz_kpoints)
+    except ValueError as exc:
+        raise ValueError("GPAW bulk DOS requires a regular Monkhorst-Pack k-point mesh.") from exc
+    if np.any(mesh < 2):
+        raise ValueError(
+            "GPAW bulk DOS requires at least two k-points in each direction for tetrahedron "
+            "integration. Run a separate bulk DOS calculation on a converged 3D k-point mesh; "
+            "Gamma-only supercell calculations are insufficient."
+        )
+
+    assert outputs.eigenvalues is not None  # typing
+    band_energies = {spin: values[..., 0] for spin, values in outputs.eigenvalues.items()}
+    emin = min(values.min() for values in band_energies.values())
+    emax = max(values.max() for values in band_energies.values())
+    # Empty bins at both ends make trapezoidal integration of the bin-centred DOS conserve the total
+    # state count, including arbitrarily narrow semicore bands. No Fermi-level shift.
+    edges = np.arange(emin - 1.5 * resolution, emax + 2.5 * resolution, resolution)
+    cell = Cell(outputs.structure.lattice.matrix)
+    i_ktq = TetrahedronMethod(cell.reciprocal(), mesh, bz2ibzmap=bz2ibz_map).i_ktq
+    # One collinear channel represents two degenerate spins; two channels, or spinor bands, count once.
+    degeneracy = 2 / len(band_energies) if collinear else 1
+    densities = {
+        spin: degeneracy * np.maximum(np.diff(_count_states(edges, values, i_ktq)), 0) / resolution
+        for spin, values in band_energies.items()
+    }
+    dos = Dos((vbm + cbm) / 2 if band_gap > 0 else efermi, (edges[:-1] + edges[1:]) / 2, densities)
+    return FermiDos(dos, structure=outputs.structure, nelecs=outputs.nelect), vbm, band_gap
+
+
 def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
     """
     Parse a competing-phase calculation for ``CompetingPhasesAnalyzer``,
@@ -710,6 +891,28 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
     from ase.units import GPa
 
     gpw_file = _find_gpaw_output(path)
+    if Path(gpw_file).name == SOC_FILENAME:
+        outputs = _read_soc_outputs(gpw_file)
+        entry = outputs.get_computed_entry()
+        entry.data.update(
+            calculator="gpaw",
+            gpaw_parameters=outputs.run_metadata["gpaw_parameters"],
+            non_scf_soc=outputs.run_metadata["non_scf_soc"],
+            formula_pretty=entry.composition.reduced_formula,
+            nsites=len(entry.structure),
+            volume=entry.structure.volume,
+            energy_per_atom=entry.energy_per_atom,
+            elements=sorted(el.symbol for el in entry.composition.elements),
+            nelements=len(entry.composition.elements),
+            summary={"band_gap": outputs.band_gap, "total_magnetization": outputs.magnetization},
+            folder=str(Path(gpw_file).parent),
+            converged_electronic=True,
+        )
+        with contextlib.suppress(ValueError):
+            entry.data["kpoints"] = [get_monkhorst_pack_size_and_offset(outputs.kpoint_coords)[0].tolist()]
+        if "scalar_pressure" in outputs.run_metadata["non_scf_soc"]:
+            entry.data["pressure"] = outputs.run_metadata["non_scf_soc"]["scalar_pressure"]
+        return entry
     with ulm_open(gpw_file) as reader:  # first, so that non-ULM (e.g. empty) files give a clear error
         parameters, results = reader.parameters.asdict(), reader.results.asdict()
         if "energy" not in results:
@@ -756,6 +959,7 @@ def get_competing_phase_entry(path: PathLike) -> ComputedStructureEntry:
 
 
 _COMPATIBILITY_PARAMETERS = (
+    "doped_soc",  # non-SCF SOC method and orientation must match for all final energies
     "mode",  # PW/LCAO/FD and the plane-wave cutoff
     "xc",
     "kpts",
@@ -899,6 +1103,9 @@ def check_run_compatibility(
         f"{label}_gpaw_parameters": (outputs.run_metadata or {}).get("gpaw_parameters", {})
         for label, outputs in (("defect", defect_outputs), ("bulk", bulk_outputs))
     }
+    for label, outputs in (("defect", defect_outputs), ("bulk", bulk_outputs)):
+        if "non_scf_soc" in outputs.run_metadata:
+            run_metadata[f"{label}_non_scf_soc"] = outputs.run_metadata["non_scf_soc"]
     return {
         **compare_calculation_settings(
             defect_outputs.run_metadata or {}, bulk_outputs.run_metadata or {}, warn=warn

@@ -162,6 +162,16 @@ tutorials:
 
       A complete defect workflow for MgO, from bulk relaxation and convergence tests to thermodynamics.
 
+   .. grid-item-card:: MgO Defects with GPAW
+      :link: GPAW_tutorial
+      :link-type: doc
+      :img-top: Images/GPAW_MgO_formation_energies.png
+      :class-card: tutorial-card
+      :class-img-top: tutorial-thumb
+      :text-align: center
+
+      Run GPAW bulk, defect and competing-phase calculations, then plot MgO formation energies.
+
    .. grid-item-card:: NEB / CC Diagram Path Generation
       :link: CCD_NEB_tutorial
       :link-type: doc
@@ -197,5 +207,6 @@ tutorials:
       fermisolver_tutorial
       plotting_customisation_tutorial
       GGA_workflow_tutorial
+      GPAW_tutorial
       CCD_NEB_tutorial
       stenciling_tutorial

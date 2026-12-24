@@ -145,6 +145,11 @@ reference backend):
   :class:`~doped.thermodynamics.DefectThermodynamics`. Without this,
   ``FermiDos`` objects can still be constructed directly by the user and
   passed as ``bulk_dos``.
+  The DOS energies and returned band edges must share the calculation's
+  energy reference. Supply the calculation's valence-electron count and cell
+  structure to ``FermiDos``, and account for spin degeneracy exactly once.
+  The GPAW implementation uses native linear-tetrahedron integration to
+  avoid Gaussian tails in the band gap (see :doc:`GPAW_Support`).
 - ``get_competing_phase_entry(path) -> ComputedStructureEntry``: parsing of a
   competing phase (bulk crystal) calculation to a ``pymatgen``
   ``ComputedStructureEntry``, for chemical potential analysis with
@@ -157,9 +162,11 @@ reference backend):
   ``CompetingPhasesAnalyzer`` can still be initialised directly from a list of
   ``ComputedEntry``/``ComputedStructureEntry`` objects.
 - ``find_calc_output(directory) -> str``: selection of the calculation output
-  file to parse in a competing phase directory (e.g. with the filename
-  priorities used for defect parsing), for ``CompetingPhasesAnalyzer``. If not
-  implemented, or raising ``FileNotFoundError``/``ValueError`` (no or ambiguous
+  file directly in an already selected calculation directory (e.g. with the
+  filename priorities used for defect parsing). Used by ``DefectsParser``
+  and ``CompetingPhasesAnalyzer``; it must not search other stage folders.
+  For ``CompetingPhasesAnalyzer``, if not implemented or raising
+  ``FileNotFoundError``/``ValueError`` (no or ambiguous
   files), the generic ``CALC_OUTPUT_MASK[0]`` filename matching is used.
 
 The generic calculation-file discovery helpers in ``doped.io.utils``

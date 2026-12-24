@@ -76,3 +76,10 @@ doped.io.gpaw.outputs module
    :members:
    :undoc-members:
    :show-inheritance:
+
+doped.io.gpaw.soc module
+----------------------------
+
+.. automodule:: doped.io.gpaw.soc
+   :members:
+   :show-inheritance:
