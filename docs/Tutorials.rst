@@ -199,6 +199,7 @@ tutorials:
       :maxdepth: 2
 
       quickstart_tutorial
+      quickstart_tutorial_aims
       generation_tutorial
       parsing_tutorial
       thermodynamics_tutorial
