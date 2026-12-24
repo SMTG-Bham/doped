@@ -27,6 +27,11 @@ If you use the corrections implemented in this module, please cite:
     or
     Freysoldt, Neugebauer, and Van de Walle, Phys. Rev. Lett. 2009 for FNV.
 
+The required electrostatic potential inputs (planar-averaged potentials for
+FNV, atomic-site potentials for eFNV) can be provided as calculator-agnostic
+:class:`~doped.io.outputs.CalculationOutputs` objects, or directly as ``VASP``
+``LOCPOT``/``OUTCAR`` outputs.
+
 **Note**: Ideally, the "defect site" used for all charge corrections should
 actually be the centre of the localised charge in the defect supercell. Usually
 this coincides with the defect site, but not always (e.g. vacancy where the
@@ -36,8 +41,9 @@ centre-of-charge sites are close enough that any resulting quantitative error
 in the correction is negligible. However, in cases where we have large
 finite-size correction values, this can be significant. If some efficient
 methods for determining the centroid of charge difference between bulk/defect
-LOCPOTs (for FNV) or bulk/defect site potentials (for eFNV) were developed,
-they should be used here.
+planar-averaged electrostatic potentials (e.g. ``LOCPOT`` with ``VASP``) (for
+FNV) or bulk/defect site potentials (for eFNV) were developed, they should be
+used here.
 """
 
 import contextlib
@@ -45,6 +51,7 @@ import warnings
 from dataclasses import replace
 from itertools import combinations
 from types import SimpleNamespace
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -57,19 +64,20 @@ from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from pymatgen.util.typing import PathLike
 
-from doped.analysis import _get_defect_frac_coords_from_structures
-from doped.utils import vise_handling
-from doped.utils.parsing import (
+from doped.core import (
     _get_bulk_supercell,
-    _get_core_potentials_from_outcar_obj,
+    _get_calculation_metadata,
     _get_defect_supercell,
     _get_defect_supercell_frac_coords,
+)
+from doped.io import get_backend
+from doped.io.outputs import CalculationOutputs
+from doped.parsing import _get_defect_frac_coords_from_structures
+from doped.utils import vise_handling
+from doped.utils.mappings import (
     check_atom_mapping_far_from_defect,
-    get_core_potentials_from_outcar,
     get_half_max_face_distance,
-    get_locpot,
     get_site_mappings,
-    get_transformed_planar_averages,
 )
 from doped.utils.plotting import doped_plot_style, format_defect_name
 from doped.utils.supercells import _get_min_image_distance_from_matrix, _get_unwrapped_complex_frac_coords
@@ -99,36 +107,64 @@ def _check_if_None_and_raise_error_if_so(var, var_name, display_name):
 
 
 def _get_and_check_metadata(entry, key, display_name):
-    value = entry.calculation_metadata.get(key, None)
+    value = _get_calculation_metadata(entry, key)  # handles renamed (pre-v4.0) metadata keys
     _check_if_None_and_raise_error_if_so(value, display_name, key)
     return value
 
 
-def _check_if_pathlike_and_get_locpot_or_core_pots(
-    locpot_or_outcar: Locpot | Outcar | PathLike | dict,
-    obj_type: str = "locpot",
+def _get_potentials(
+    potentials_input: Locpot | Outcar | PathLike | dict | CalculationOutputs,
+    potential_type: str = "planar",
     dir_type: str = "",
-    total_energy: list | float | None = None,
+    defect_entry=None,
+    transformation: dict | None = None,
 ):
-    if isinstance(locpot_or_outcar, PathLike):
-        if obj_type == "locpot":
-            return get_locpot(locpot_or_outcar)
-        return get_core_potentials_from_outcar(  # otherwise OUTCAR
-            locpot_or_outcar, dir_type=dir_type, total_energy=total_energy
+    """
+    Get planar-averaged (``potential_type="planar"``) or atomic-site
+    (``"site"``) electrostatic potentials from ``potentials_input``, for
+    finite-size charge corrections.
+
+    Calculator-agnostic inputs (a
+    :class:`~doped.io.outputs.CalculationOutputs` object) are handled here;
+    anything else is a calculator-native input (e.g. a ``LOCPOT``/``OUTCAR``
+    path or object with VASP) and is passed to the ``doped.io`` output-parsing
+    backend's ``get_potentials_from_input()`` function.
+
+    If ``transformation`` is given (``matrix``, ``translation`` and ``lengths``
+    for :func:`~doped.io.utils.get_transformed_planar_averages`), calculator-
+    native planar-averaged potentials are taken along the lattice vectors of
+    the re-oriented supercell (see ``orient_defect_supercell_like_bulk``).
+    """
+    if isinstance(potentials_input, CalculationOutputs):
+        if potential_type == "planar":
+            potentials_input.require(
+                "planar_averaged_potentials", task="The FNV (Freysoldt) charge correction"
+            )
+            if transformation:
+                raise ValueError(
+                    "The defect supercell was re-oriented to match the bulk supercell when parsing, but "
+                    "the (already planar-averaged) potentials of a `CalculationOutputs` object cannot be "
+                    "transformed accordingly; supply the calculation output file/folder instead."
+                )
+            return potentials_input.planar_averaged_potentials
+        potentials_input.require("site_potentials", task="The eFNV (Kumagai) charge correction")
+        return list(potentials_input.site_potentials)  # type: ignore[arg-type]
+
+    calculation_metadata = getattr(defect_entry, "calculation_metadata", None) or {}
+    entry_energy = None
+    with contextlib.suppress(Exception):  # for cross-checking a supplied OUTCAR against the calculation
+        entry_energy = (
+            defect_entry.sc_entry.energy if dir_type == "defect" else defect_entry.bulk_entry.energy
         )
 
-    if isinstance(locpot_or_outcar, Outcar):
-        return _get_core_potentials_from_outcar_obj(
-            locpot_or_outcar, dir_type=dir_type, total_energy=total_energy
-        )
-
-    if not isinstance(locpot_or_outcar, Locpot | Outcar | dict):
-        raise TypeError(
-            f"`{obj_type}` input must be either a path to a {obj_type.upper()} file or a pymatgen "
-            f"{obj_type.upper()[0] + obj_type[1:]} object, but got {type(locpot_or_outcar)} instead."
-        )
-
-    return locpot_or_outcar
+    return get_backend(calculation_metadata.get("calculator", "vasp")).get_potentials_from_input(
+        potentials_input,
+        potential_type=potential_type,
+        dir_type=dir_type,
+        entry_energy=entry_energy,
+        run_metadata=calculation_metadata.get("run_metadata"),
+        **({"transformation": transformation} if transformation else {}),
+    )
 
 
 def _get_bare_defect_entry(
@@ -397,8 +433,8 @@ def _get_multi_site_freysoldt_correction(
 def get_freysoldt_correction(
     defect_entry=None,
     dielectric: float | np.ndarray | list | None = None,
-    defect_locpot: PathLike | Locpot | dict | None = None,
-    bulk_locpot: PathLike | Locpot | dict | None = None,
+    defect_planar_averaged_potentials: PathLike | Locpot | dict | CalculationOutputs | None = None,
+    bulk_planar_averaged_potentials: PathLike | Locpot | dict | CalculationOutputs | None = None,
     point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     plot: bool = False,
     filename: PathLike | None = None,
@@ -448,8 +484,9 @@ def get_freysoldt_correction(
             charge correction. If ``None`` (default), the correction is
             computed directly from the bare calculation outputs (e.g. for
             polarons), for which ``charge_state``, ``dielectric``,
-            ``defect_locpot`` and ``bulk_locpot`` (as ``LOCPOT`` paths or
-            ``Locpot`` objects) must then be provided.
+            ``defect_planar_averaged_potentials`` and
+            ``bulk_planar_averaged_potentials`` (as ``LOCPOT`` paths or
+            ``Locpot`` objects, with VASP) must then be provided.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
             same xyz Cartesian basis as the bulk supercell calculation (likely
@@ -459,20 +496,23 @@ def get_freysoldt_correction(
             ``defect_entry`` ``calculation_metadata`` if available. See the
             |Dielectric Constant| tutorial section for information on
             calculating and converging the dielectric constant.
-        defect_locpot:
-            Path to the output VASP LOCPOT file from the defect supercell
-            calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form: ``{i:
-            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
-            will try to use ``defect_locpot_dict`` from the ``defect_entry``
+        defect_planar_averaged_potentials:
+            The planar-averaged electrostatic potential from the defect
+            supercell calculation, as a dictionary in the form:
+            ``{i: 1D array of potential along axis i, for i in [0,1,2]}``
+            (i.e. ``{i: Locpot.get_average_along_axis(i)}`` with VASP), a
+            :class:`~doped.io.outputs.CalculationOutputs` object with
+            ``planar_averaged_potentials``, a path to the output VASP
+            ``LOCPOT`` file, or the corresponding ``pymatgen`` ``Locpot``
+            object. If ``None``, will try to use
+            ``defect_planar_averaged_potentials`` from the ``defect_entry``
             ``calculation_metadata`` if available.
-        bulk_locpot:
-            Path to the output ``VASP`` ``LOCPOT`` file from the bulk supercell
-            calculation, or the corresponding ``pymatgen`` ``Locpot`` object,
-            or a dictionary of the planar-averaged potential in the form: ``{i:
-            Locpot.get_average_along_axis(i) for i in [0,1,2]}``. If ``None``,
-            will try to use ``bulk_locpot_dict`` from the ``defect_entry``
-            ``calculation_metadata`` if available.
+        bulk_planar_averaged_potentials:
+            The planar-averaged electrostatic potential from the bulk supercell
+            calculation, in any of the formats accepted for
+            ``defect_planar_averaged_potentials`` above. If ``None``, will
+            try to use ``bulk_planar_averaged_potentials`` from the
+            ``defect_entry`` ``calculation_metadata`` if available.
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple
             (Gaussian) model charges for the defect (e.g. for the constituents
@@ -517,8 +557,8 @@ def get_freysoldt_correction(
             ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
             ``point_charges`` is not set), the defect site is automatically
             determined from the ``LOCPOT`` structures, with
-            :func:`~doped.analysis.defect_site_from_structures`, or `estimated`
-            with :func:`~doped.analysis.guess_defect_position` for cases with
+            :func:`~doped.parsing.defect_site_from_structures`, or `estimated`
+            with :func:`~doped.parsing.guess_defect_position` for cases with
             no composition difference to the bulk supercell (e.g. polarons, for
             which specifying the site on which the charge is localised is
             recommended). For defect complexes, the centroid of the constituent
@@ -538,14 +578,6 @@ def get_freysoldt_correction(
     """
     if defect_entry is None:  # bare calculation outputs
         defect_entry = _get_bare_defect_entry(charge_state, defect_frac_coords, point_charges)
-        if isinstance(defect_locpot, dict) or (  # no lattice / structure (for defect site) information
-            isinstance(bulk_locpot, dict) and defect_entry.sc_defect_frac_coords is None
-        ):
-            raise TypeError(
-                "If `defect_entry` is not provided, then `defect_locpot` must be a `LOCPOT` path or "
-                "`Locpot` object (and likewise for `bulk_locpot`, if `defect_frac_coords` is not "
-                "specified), rather than a dictionary of planar-averaged potentials."
-            )
 
     # ensure calculation_metadata are decoded in case defect_dict was reloaded from json
     if hasattr(defect_entry, "calculation_metadata"):
@@ -554,37 +586,54 @@ def get_freysoldt_correction(
     if dielectric is None:
         dielectric = _get_and_check_metadata(defect_entry, "dielectric", "Dielectric constant")
 
-    defect_locpot = defect_locpot or _get_and_check_metadata(
-        defect_entry, "defect_locpot_dict", "Defect LOCPOT"
+    defect_planar_averaged_potentials = defect_planar_averaged_potentials or _get_and_check_metadata(
+        defect_entry, "defect_planar_averaged_potentials", "Defect planar-averaged potentials"
     )
-    bulk_locpot = bulk_locpot or _get_and_check_metadata(defect_entry, "bulk_locpot_dict", "Bulk LOCPOT")
+    bulk_planar_averaged_potentials = bulk_planar_averaged_potentials or _get_and_check_metadata(
+        defect_entry, "bulk_planar_averaged_potentials", "Bulk planar-averaged potentials"
+    )
 
-    defect_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(defect_locpot, obj_type="locpot")
-    bulk_locpot = _check_if_pathlike_and_get_locpot_or_core_pots(bulk_locpot, obj_type="locpot")
-    if (  # bare outputs with no defect coordinates given; determine the defect site from the structures:
-        isinstance(defect_entry, SimpleNamespace)
-        and defect_entry.sc_defect_frac_coords is None
-        and isinstance(defect_locpot, Locpot)
-        and isinstance(bulk_locpot, Locpot)
-    ):
-        defect_entry.sc_defect_frac_coords = _get_defect_frac_coords_from_structures(
-            defect_locpot.structure, bulk_locpot.structure
-        )
-
-    transformation = defect_entry.calculation_metadata.get("defect_supercell_transformation")
-    if transformation and isinstance(defect_locpot, Locpot):  # defect supercell re-oriented to match bulk
-        defect_locpot = get_transformed_planar_averages(
-            defect_locpot.data["total"],
+    bulk_planar_averaged_potentials = _get_potentials(
+        bulk_planar_averaged_potentials, dir_type="bulk", defect_entry=defect_entry
+    )
+    transformation = (getattr(defect_entry, "calculation_metadata", None) or {}).get(
+        "defect_supercell_transformation"
+    )
+    if transformation:  # defect supercell re-oriented to match bulk, so its potential is transformed too
+        bulk_pots: Any = bulk_planar_averaged_potentials  # ``Locpot``, or dict of planar averages
+        transformation = {
             **transformation,
-            lengths=bulk_locpot.dim
-            if isinstance(bulk_locpot, Locpot)
-            else [len(bulk_locpot[k]) for k in sorted(bulk_locpot, key=int)],
-        )
+            "lengths": bulk_pots.dim
+            if isinstance(bulk_pots, Locpot)
+            else [len(bulk_pots[k]) for k in sorted(bulk_pots, key=int)],
+        }
+    defect_planar_averaged_potentials = _get_potentials(
+        defect_planar_averaged_potentials,
+        dir_type="defect",
+        defect_entry=defect_entry,
+        transformation=transformation,
+    )
+    if isinstance(defect_entry, SimpleNamespace):  # bare calculation outputs
+        if isinstance(defect_planar_averaged_potentials, dict) or (  # no lattice / structure information
+            isinstance(bulk_planar_averaged_potentials, dict)
+            and defect_entry.sc_defect_frac_coords is None
+        ):
+            raise TypeError(
+                "If `defect_entry` is not provided, then `defect_planar_averaged_potentials` must be a "
+                "`LOCPOT` path or `Locpot` object (and likewise for `bulk_planar_averaged_potentials`, if "
+                "`defect_frac_coords` is not specified), rather than already planar-averaged potentials "
+                "(e.g. a dictionary or `CalculationOutputs` object)."
+            )
+        if defect_entry.sc_defect_frac_coords is None:  # determine the defect site from the structures
+            defect_entry.sc_defect_frac_coords = _get_defect_frac_coords_from_structures(
+                defect_planar_averaged_potentials.structure,
+                bulk_planar_averaged_potentials.structure,  # type: ignore[union-attr]  # (Locpots here)
+            )
 
     lattice = (
         _get_defect_supercell(defect_entry).lattice
-        if isinstance(defect_locpot, dict)
-        else defect_locpot.structure.lattice
+        if isinstance(defect_planar_averaged_potentials, dict)
+        else defect_planar_averaged_potentials.structure.lattice
     )
     if defect_frac_coords is None:  # _relaxed_ defect coords (except for vacancies) by default
         defect_frac_coords = np.asarray(_get_defect_supercell_frac_coords(defect_entry))
@@ -595,7 +644,13 @@ def get_freysoldt_correction(
         "FNV",
     )
     fnv_correction = _get_multi_site_freysoldt_correction(
-        site_charges, charge_coords, dielectric, defect_locpot, bulk_locpot, lattice, **kwargs
+        site_charges,
+        charge_coords,
+        dielectric,
+        defect_planar_averaged_potentials,
+        bulk_planar_averaged_potentials,
+        lattice,
+        **kwargs,
     )
     if point_charges:  # store multiple point charge model, for reproducibility
         fnv_correction.metadata["point_charges"] = [
@@ -819,8 +874,8 @@ def get_kumagai_correction(
     dielectric: float | np.ndarray | list | None = None,
     defect_region_radius: float | None = None,
     excluded_indices: list[int] | None = None,
-    defect_outcar: PathLike | Outcar | None = None,
-    bulk_outcar: PathLike | Outcar | None = None,
+    defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    bulk_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
     point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     plot: bool = False,
     filename: PathLike | None = None,
@@ -880,8 +935,9 @@ def get_kumagai_correction(
             charge correction. If ``None`` (default), the correction is
             computed directly from the bare calculation outputs (e.g. for
             polarons), for which ``charge_state``, ``dielectric``,
-            ``defect_supercell``, ``bulk_supercell``, ``defect_outcar`` and
-            ``bulk_outcar`` must then be provided.
+            ``defect_supercell``, ``bulk_supercell``,
+            ``defect_site_potentials`` and ``bulk_site_potentials`` must then
+            be provided.
         dielectric (float or int or 3x1 matrix or 3x3 matrix):
             Total dielectric constants (ionic + static contributions), in the
             same xyz Cartesian basis as the bulk supercell calculation (likely
@@ -905,20 +961,23 @@ def get_kumagai_correction(
             List of site indices (in the defect supercell) to exclude from
             the site potential sampling in the correction calculation/plot.
             If ``None`` (default), no sites are excluded.
-        defect_outcar (PathLike or |Outcar|):
-            Path to the output ``VASP`` ``OUTCAR`` file from the defect
-            supercell calculation, or the corresponding ``pymatgen`` |Outcar|
-            object. If ``None``, will try to use the ``defect_site_potentials``
-            from the ``defect_entry`` ``calculation_metadata`` if available.
-        bulk_outcar (PathLike or |Outcar|):
-            Path to the output ``VASP`` ``OUTCAR`` file from the bulk supercell
-            calculation, or the corresponding ``pymatgen`` |Outcar| object.
-            If ``None``, will try to use the ``bulk_site_potentials``
-            from the ``defect_entry`` ``calculation_metadata`` if available. If
-            the defect or bulk site potentials are not available, only the
-            point charge term of the correction is computed (with a warning
-            for charged defects, for which the potential alignment term is
-            then missing; ``"point_charge_only"`` is set in the ``metadata``).
+        defect_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the defect supercell
+            calculation, as a :class:`~doped.io.outputs.CalculationOutputs`
+            object with ``site_potentials``, a path to the output ``VASP``
+            ``OUTCAR`` file, or the corresponding ``pymatgen`` |Outcar| object.
+            If ``None``, will try to use the ``defect_site_potentials`` from
+            the ``defect_entry`` ``calculation_metadata`` if available.
+        bulk_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the bulk supercell
+            calculation, in any of the formats accepted for
+            ``defect_site_potentials`` above. If ``None``, will try to use
+            the ``bulk_site_potentials`` from the ``defect_entry``
+            ``calculation_metadata`` if available. If the defect or bulk site
+            potentials are not available, only the point charge term of the
+            correction is computed (with a warning for charged defects, for
+            which the potential alignment term is then missing;
+            ``"point_charge_only"`` is set in the ``metadata``).
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple point
             charges for the defect (e.g. for the constituents of a defect
@@ -953,8 +1012,8 @@ def get_kumagai_correction(
             ``defect_entry`` is used. If ``defect_entry`` is also ``None`` (and
             ``point_charges`` is not set), the defect site is automatically
             determined from ``defect_supercell`` and ``bulk_supercell``, with
-            :func:`~doped.analysis.defect_site_from_structures`, or `estimated`
-            with :func:`~doped.analysis.guess_defect_position` for cases with
+            :func:`~doped.parsing.defect_site_from_structures`, or `estimated`
+            with :func:`~doped.parsing.guess_defect_position` for cases with
             no composition difference to the bulk supercell (e.g. polarons, or
             displaced structures in configuration coordinate diagrams, for
             which specifying the site of the localised charge / defect is
@@ -962,12 +1021,14 @@ def get_kumagai_correction(
             point defect sites is used (with a warning).
         defect_supercell (|Structure| or PathLike):
             Defect/polaron supercell structure (or path to its structure file;
-            e.g. ``CONTCAR``), with the same site ordering as ``defect_outcar``.
-            Only used (and required) if ``defect_entry`` is ``None``.
+            e.g. ``CONTCAR``), with the same site ordering as
+            ``defect_site_potentials``. Only used (and required) if
+            ``defect_entry`` is ``None``.
         bulk_supercell (|Structure| or PathLike):
             Bulk supercell structure (or path to its structure file; e.g.
-            ``CONTCAR``), with the same site ordering as ``bulk_outcar``. Only
-            used (and required) if ``defect_entry`` is ``None``.
+            ``CONTCAR``), with the same site ordering as
+            ``bulk_site_potentials``. Only used (and required) if
+            ``defect_entry`` is ``None``.
         **kwargs:
             Additional kwargs for the eFNV correction calculation (e.g.
             ``accuracy``).
@@ -1077,6 +1138,8 @@ def get_kumagai_correction(
             )  # qᵢqⱼ[φ_per(r_ij) - φ_iso(r_ij)]
 
         site_distances = np.array([site.distance for site in sites])
+        if not site_distances.size:
+            raise ValueError("No matched atomic sites are available for eFNV potential sampling.")
         if defect_region_radius is None:
             defect_region_radius = get_half_max_face_distance(lattice)
             # ensure a minimum number of _inequivalent_ sites in the sampling region, as the default radius
@@ -1152,21 +1215,12 @@ def get_kumagai_correction(
 
     core_potentials_dict = {}
     point_charge_only = False  # if the site potentials are not available
-    for key, outcar in zip(["defect", "bulk"], [defect_outcar, bulk_outcar], strict=False):
-        total_energy = []
-        with contextlib.suppress(Exception):
-            total_energy.append(
-                defect_entry.sc_entry.energy if key == "defect" else defect_entry.bulk_entry.energy
-            )
-            total_energy.append(
-                defect_entry.calculation_metadata["run_metadata"][f"{key}_vasprun_dict"]["output"][
-                    "ionic_steps"
-                ][-1]["electronic_steps"][-1]["e_0_energy"]
-            )
-
-        if outcar is not None:
-            core_potentials_dict[key] = _check_if_pathlike_and_get_locpot_or_core_pots(
-                outcar, obj_type="outcar", dir_type=key, total_energy=total_energy
+    for key, site_potentials in zip(
+        ["defect", "bulk"], [defect_site_potentials, bulk_site_potentials], strict=False
+    ):
+        if site_potentials is not None:
+            core_potentials_dict[key] = _get_potentials(
+                site_potentials, potential_type="site", dir_type=key, defect_entry=defect_entry
             )
         elif (potentials := defect_entry.calculation_metadata.get(f"{key}_site_potentials")) is not None:
             core_potentials_dict[key] = potentials
@@ -1227,10 +1281,11 @@ def get_kumagai_correction(
         kumagai_correction_result.metadata["point_charge_only"] = True
         if defect_entry.charge_state:  # not neutral, should have alignment term
             warnings.warn(
-                "The site potentials (from the defect and bulk `OUTCAR` files) are not available, so only "
-                "the point charge term of the finite-size charge correction is applied, without the "
-                "potential alignment term. This is usually the larger term, but the correction may still "
-                "be inaccurate (depending on the supercell size and shape, and the dielectric screening)."
+                "The site potentials (from the defect and bulk calculation outputs; `OUTCAR` files with "
+                "VASP) are not available, so only the point charge term of the finite-size charge "
+                "correction is applied, without the potential alignment term. This is usually the larger "
+                "term, but the correction may still be inaccurate (depending on the supercell size and "
+                "shape, and the dielectric screening)."
             )
     if point_charges:  # store multiple point charge model, for reproducibility
         kumagai_correction_result.metadata["point_charges"] = [
@@ -1299,11 +1354,11 @@ def get_kumagai_correction(
 
 def get_gkfo_correction(
     defect_entry,
-    final_outcar: PathLike | Outcar,
+    final_site_potentials: PathLike | Outcar | CalculationOutputs,
     additional_charge: int,
     ion_clamped_dielectric: float | np.ndarray | list,
     dielectric: float | np.ndarray | list | None = None,
-    defect_outcar: PathLike | Outcar | None = None,
+    defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
     verbose: bool = True,
     **kwargs,
 ) -> CorrectionResult:
@@ -1344,15 +1399,17 @@ def get_gkfo_correction(
             (i.e. the relaxed defect in charge state ``q``). If ``None``, the
             bare calculation outputs for the initial state must be provided
             (``charge_state``, ``defect_supercell``, ``bulk_supercell``,
-            ``dielectric``, ``defect_outcar`` and ``bulk_outcar``, and
-            optionally ``defect_coords``), as for
+            ``dielectric``, ``defect_site_potentials`` and
+            ``bulk_site_potentials``, and optionally ``defect_coords``), as for
             :func:`~doped.corrections.get_kumagai_correction`.
-        final_outcar (PathLike or |Outcar|):
-            Path to the output ``VASP`` ``OUTCAR`` file for the `final` state
-            of the transition (i.e. the defect supercell calculation with
-            charge ``q + additional_charge``, at the `same geometry` and with
-            the same site ordering as the initial state), or the corresponding
-            ``pymatgen`` |Outcar| object.
+        final_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials for the `final` state of
+            the transition (i.e. the defect supercell calculation with charge
+            ``q + additional_charge``, at the `same geometry` and with the same
+            site ordering as the initial state), as a
+            :class:`~doped.io.outputs.CalculationOutputs` object with
+            ``site_potentials``, a path to the output ``VASP`` ``OUTCAR`` file,
+            or the corresponding ``pymatgen`` |Outcar| object.
         additional_charge (int):
             Change in charge state for the transition (final minus initial),
             which must be +1 or -1; e.g. -1 for an electron excited from the
@@ -1366,10 +1423,10 @@ def get_gkfo_correction(
             the same xyz Cartesian basis as the supercell calculations. If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available.
-        defect_outcar (PathLike or |Outcar|):
-            Path to the output ``VASP`` ``OUTCAR`` file from the `initial`
-            state defect supercell calculation, or the corresponding
-            ``pymatgen`` |Outcar| object. If ``None``, will try to use the
+        defect_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the `initial` state
+            defect supercell calculation, in any of the formats accepted for
+            ``final_site_potentials``. If ``None``, will try to use the
             ``defect_site_potentials`` from the ``defect_entry``
             ``calculation_metadata`` if available.
         verbose (bool):
@@ -1377,10 +1434,11 @@ def get_gkfo_correction(
         **kwargs:
             Additional keyword arguments for
             :func:`~doped.corrections.get_kumagai_correction`, used to compute
-            the eFNV correction of the initial state (e.g. ``bulk_outcar``,
-            ``defect_region_radius``, ``defect_coords``). Note that the site
-            potentials of the initial state and bulk supercell calculations are
-            required here, so ``defect_outcar`` and ``bulk_outcar`` must be
+            the eFNV correction of the initial state (e.g.
+            ``bulk_site_potentials``, ``defect_region_radius``,
+            ``defect_coords``). Note that the site potentials of the initial
+            state and bulk supercell calculations are required here, so
+            ``defect_site_potentials`` and ``bulk_site_potentials`` must be
             provided if these are not stored in ``defect_entry`` (e.g. for
             neutral defects).
 
@@ -1410,7 +1468,7 @@ def get_gkfo_correction(
     efnv_result = get_kumagai_correction(  # eFNV correction of the initial state
         defect_entry,
         dielectric,
-        defect_outcar=defect_outcar,
+        defect_site_potentials=defect_site_potentials,
         plot=False,
         filename=None,
         verbose=False,
@@ -1419,18 +1477,18 @@ def get_gkfo_correction(
     if "point_charge_only" in efnv_result.metadata:  # (placeholder potentials are used in that case)
         raise ValueError(
             "The GKFO correction requires the site potentials of the initial state defect and bulk "
-            "supercell calculations, which are not available here; please provide `defect_outcar` and "
-            "`bulk_outcar`."
+            "supercell calculations, which are not available here; please provide "
+            "`defect_site_potentials` and `bulk_site_potentials`."
         )
     efnv_correction = efnv_result.metadata["pydefect_ExtendedFnvCorrection"]
 
     structure = _get_defect_supercell(defect_entry).copy()
     structure.remove_oxidation_states()  # pydefect needs structure without oxidation states
     final_potentials, initial_potentials = (
-        _get_and_check_metadata(defect_entry, "defect_site_potentials", "Defect OUTCAR")
-        if outcar is None
-        else _check_if_pathlike_and_get_locpot_or_core_pots(outcar, obj_type="outcar", dir_type="defect")
-        for outcar in (final_outcar, defect_outcar)
+        _get_and_check_metadata(defect_entry, "defect_site_potentials", "Defect site potentials")
+        if potentials is None
+        else _get_potentials(potentials, potential_type="site", dir_type="defect")
+        for potentials in (final_site_potentials, defect_site_potentials)
     )
     if not len(final_potentials) == len(initial_potentials) == len(structure):
         raise ValueError(
@@ -1466,8 +1524,8 @@ def get_ccd_correction(
     displacement: float,
     ion_clamped_dielectric: float | np.ndarray | list,
     dielectric: float | np.ndarray | list | None = None,
-    displaced_outcar: PathLike | Outcar | None = None,
-    defect_outcar: PathLike | Outcar | None = None,
+    displaced_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
+    defect_site_potentials: PathLike | Outcar | CalculationOutputs | None = None,
     point_charges: list[tuple[float, np.ndarray | list]] | None = None,
     verbose: bool = True,
     **kwargs,
@@ -1512,11 +1570,12 @@ def get_ccd_correction(
             (``q``) of the displaced structure calculation. If ``None``, the
             bare calculation outputs for the relaxed structure must be provided
             (``charge_state``, ``defect_supercell``, ``dielectric`` and
-            ``defect_outcar``, and optionally ``defect_coords``; see
+            ``defect_site_potentials``, and optionally ``defect_coords``; see
             ``**kwargs``).
         displaced_supercell (|Structure| or PathLike):
             Displaced structure (or path to its structure file; e.g.
-            ``POSCAR``), with the same site ordering as ``displaced_outcar``.
+            ``POSCAR``), with the same site ordering as
+            ``displaced_site_potentials``.
         other_charge_state (int):
             Charge state of the other state in the CC diagram, toward whose
             relaxed structure the atomic positions are displaced.
@@ -1534,19 +1593,21 @@ def get_ccd_correction(
             the same xyz Cartesian basis as the supercell calculations. If
             ``None``, then the dielectric constant is taken from the
             ``defect_entry`` ``calculation_metadata`` if available.
-        displaced_outcar (PathLike or |Outcar|):
-            Path to the ``VASP`` ``OUTCAR`` file from the displaced structure
-            calculation (in charge state ``q``), or the corresponding
-            ``pymatgen`` |Outcar| object. If the site potentials of the
-            displaced or relaxed structures are not available, only the point
-            charge term of the correction is computed (with a warning, and
-            ``"point_charge_only"`` set in the ``metadata``).
-        defect_outcar (PathLike or |Outcar|):
-            Path to the ``VASP`` ``OUTCAR`` file from the `relaxed` structure
-            calculation (in charge state ``q``), or the corresponding
-            ``pymatgen`` |Outcar| object. If ``None``, will try to use the
-            ``defect_site_potentials`` from the ``defect_entry``
-            ``calculation_metadata`` if available.
+        displaced_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the displaced
+            structure calculation (in charge state ``q``), as a
+            :class:`~doped.io.outputs.CalculationOutputs` object with
+            ``site_potentials``, a path to the ``VASP`` ``OUTCAR`` file, or the
+            corresponding ``pymatgen`` |Outcar| object. If the site potentials
+            of the displaced or relaxed structures are not available, only the
+            point charge term of the correction is computed (with a warning,
+            and ``"point_charge_only"`` set in the ``metadata``).
+        defect_site_potentials (PathLike, |Outcar| or CalculationOutputs):
+            The atomic-site electrostatic potentials from the `relaxed`
+            structure calculation (in charge state ``q``), in any of the
+            formats accepted for ``displaced_site_potentials``. If ``None``,
+            will try to use the ``defect_site_potentials`` from the
+            ``defect_entry`` ``calculation_metadata`` if available.
         point_charges (list[tuple[float, ArrayLike]]):
             List of ``(charge, frac_coords)`` pairs specifying multiple point
             charges for the `charge difference` of the two states (e.g. over
@@ -1611,21 +1672,21 @@ def get_ccd_correction(
         bulk_supercell=relaxed_supercell,
     )
     efnv_entry.calculation_metadata = {  # site potentials (parsed once, for both dielectric tensors)
-        "defect_site_potentials": displaced_outcar,
+        "defect_site_potentials": displaced_site_potentials,
         "bulk_site_potentials": calculation_metadata.get("defect_site_potentials")
-        if defect_outcar is None
-        else defect_outcar,
+        if defect_site_potentials is None
+        else defect_site_potentials,
     }
-    for key, outcar in efnv_entry.calculation_metadata.items():
-        if isinstance(outcar, PathLike | Outcar):
-            efnv_entry.calculation_metadata[key] = _check_if_pathlike_and_get_locpot_or_core_pots(
-                outcar, obj_type="outcar", dir_type="defect"
+    for key, potentials in efnv_entry.calculation_metadata.items():
+        if isinstance(potentials, PathLike | Outcar | CalculationOutputs):
+            efnv_entry.calculation_metadata[key] = _get_potentials(
+                potentials, potential_type="site", dir_type="defect"
             )
-    efnv_results = [  # (``bulk_outcar`` not applicable here, with the relaxed structure as the reference)
+    efnv_results = [  # (no ``bulk_site_potentials`` here, with the relaxed structure as the reference)
         get_kumagai_correction(
             efnv_entry,
             eps,
-            bulk_outcar=None,
+            bulk_site_potentials=None,
             point_charges=point_charges,
             plot=False,
             filename=None,

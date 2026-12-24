@@ -1,0 +1,6 @@
+/* Wrap the text in table cells, so that tables use their column widths and fit in the page: the Read the
+   Docs theme otherwise sets ``white-space: nowrap``, with wide tables then having to be scrolled sideways */
+.wy-table-responsive table td,
+.wy-table-responsive table th {
+    white-space: normal;
+}

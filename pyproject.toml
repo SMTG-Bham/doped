@@ -49,6 +49,14 @@ tests = [
     "pytest-split>=0.10.0",  # for test splitting
     "ase>=3.30.0",  # ase build utilities used in some tests; >=3.30.0 for NumPy 2.5 compatibility
 ]
+gpaw = [
+    # Experimental GPAW support (``doped.io.gpaw``). ``.gpw`` outputs are read with GPAW's own reader, so
+    # GPAW must be installed; see https://gpaw.readthedocs.io/install.html for build requirements. Hybrid
+    # relaxations (the default) fail with GPAW 26.7.0, and spin-polarised hybrid forces are wrong before
+    # 26.11.0:
+    "gpaw>=26.11.0",
+    "ase>=3.30.0",  # correct reading of non-collinear band energies from ``.gpw`` files
+]
 docs = [
     "sphinx>7,<9",  # current issue with Sphinx 9: https://github.com/sphinx-doc/sphinx/issues/14270; remove limit once resolved
     "myst-nb>=1.0",
@@ -71,7 +79,8 @@ exclude = ["examples*", "*testing", "tests*", "docs*"]
 
 [tool.setuptools.package-data]
 "doped" = ["py.typed"]
-"doped.VASP_sets" = ["*.yaml"]
+"doped.io.vasp.VASP_sets" = ["*.yaml"]
+"doped.io.gpaw.GPAW_sets" = ["*.yaml"]
 "doped.utils" = ["*.dat", "*.mplstyle"]
 
 [tool.ruff]

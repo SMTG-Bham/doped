@@ -23,17 +23,21 @@ from pymatgen.analysis.defects.utils import QModel
 from pymatgen.core.entries import ComputedStructureEntry
 from pymatgen.core.lattice import Lattice
 from pymatgen.core.structure import PeriodicSite, Structure
+from pymatgen.io.common import VolumetricData
 from pymatgen.io.vasp.inputs import Poscar
 from pymatgen.io.vasp.outputs import Locpot, Outcar
 from test_utils import (
     EXAMPLE_DIR,
+    _assert_site_potentials_match,
+    _outcar_site_potentials,
     _run_func_and_capture_stdout_warnings,
+    _sampled_site_potentials,
     custom_mpl_image_compare,
     data_dir,
     module_path,
+    vasp_data_dir,
 )
 
-from doped.analysis import DefectParser, DefectsParser
 from doped.core import DefectEntry, Vacancy
 from doped.corrections import (
     get_ccd_correction,
@@ -42,7 +46,15 @@ from doped.corrections import (
     get_gkfo_correction,
     get_kumagai_correction,
 )
-from doped.utils.parsing import get_core_potentials_from_outcar, get_defect_site_indices
+from doped.io.utils import (
+    _FALLBACK_SMEARING_WIDTH,
+    BOHR_TO_ANGSTROM,
+    PAW_COMPENSATION_RADII,
+    get_atomic_site_potentials,
+)
+from doped.io.vasp.outputs import get_core_potentials_from_outcar, get_locpot
+from doped.parsing import DefectParser, DefectsParser
+from doped.utils.mappings import get_defect_site_indices
 from doped.utils.supercells import _get_unwrapped_complex_frac_coords
 
 mpl.use("Agg")  # don't show interactive plots if testing from CLI locally
@@ -71,8 +83,8 @@ class FiniteSizeChargeCorrectionTest(unittest.TestCase):
         }
         # load necessary parameters for defect_entry to make use of Freysoldt and Kumagai corrections
         metadata = {
-            "bulk_locpot_dict": bldata,
-            "defect_locpot_dict": dldata,
+            "bulk_planar_averaged_potentials": bldata,
+            "defect_planar_averaged_potentials": dldata,
             "defect_frac_sc_coords": struct.sites[0].frac_coords,
         }
         bulk_atomic_site_averages, defect_atomic_site_averages = [], []
@@ -746,12 +758,13 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
 
     def test_kumagai_correction_w_outcar_objects(self):
         """
-        Test that ``Outcar`` objects can be used as the ``defect_outcar`` and
-        ``bulk_outcar`` inputs, giving the same result as their file paths.
+        Test that ``Outcar`` objects can be used as the
+        ``defect_site_potentials`` and ``bulk_site_potentials`` inputs, giving
+        the same result as their file paths.
         """
         outcar_paths = {
-            "defect_outcar": f"{self.CdTe_example_dir}/Int_Te_3_2/vasp_ncl/OUTCAR.gz",
-            "bulk_outcar": f"{self.CdTe_bulk_data_dir}/OUTCAR.gz",
+            "defect_site_potentials": f"{self.CdTe_example_dir}/Int_Te_3_2/vasp_ncl/OUTCAR.gz",
+            "bulk_site_potentials": f"{self.CdTe_bulk_data_dir}/OUTCAR.gz",
         }
         corr_from_paths = get_kumagai_correction(self.Te_i_2_ent, verbose=False, **outcar_paths)
         corr_from_objs = get_kumagai_correction(
@@ -776,8 +789,8 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             "defect_coords": self.F_O_1_entry.sc_defect_frac_coords,
             "defect_supercell": f"{self.ytos_example_dir}/F_O_1/CONTCAR",  # path or Structure:
             "bulk_supercell": Structure.from_file(f"{self.ytos_example_dir}/Bulk/POSCAR"),
-            "defect_outcar": f"{self.ytos_example_dir}/F_O_1/OUTCAR.gz",
-            "bulk_outcar": f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
+            "defect_site_potentials": f"{self.ytos_example_dir}/F_O_1/OUTCAR.gz",
+            "bulk_site_potentials": f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
         }
         corr, fig = get_kumagai_correction(**bare_kwargs, **efnv_kwargs, plot=True)
         assert np.isclose(
@@ -785,7 +798,7 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         )
 
         locpots = {
-            f"{k}_locpot": f"{self.ytos_example_dir}/{v}/LOCPOT.gz"
+            f"{k}_planar_averaged_potentials": f"{self.ytos_example_dir}/{v}/LOCPOT.gz"
             for k, v in [("defect", "F_O_1"), ("bulk", "Bulk")]
         }
         fnv_kwargs = {"defect_frac_coords": self.F_O_1_entry.sc_defect_frac_coords, **locpots}
@@ -819,9 +832,13 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
                     ):
                         func(**{k: v for k, v in {**bare_kwargs, **kwargs}.items() if k != missing})
 
-        for locpot in ["defect_locpot", "bulk_locpot"]:  # no structure info, to determine the defect site
+        for locpot in [
+            "defect_planar_averaged_potentials",
+            "bulk_planar_averaged_potentials",
+        ]:  # no structure info, to determine the defect site
             with pytest.raises(
-                TypeError, match="`defect_locpot` must be a `LOCPOT` path or `Locpot` object"
+                TypeError,
+                match="`defect_planar_averaged_potentials` must be a `LOCPOT` path or `Locpot` object",
             ):
                 get_freysoldt_correction(**bare_kwargs, **{**fnv_kwargs, locpot: {0: [1.0, 2.0]}})
 
@@ -837,7 +854,7 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         polarons) are estimated with ``guess_defect_position``. For complexes,
         the centroid of the constituent point defect sites is used.
         """
-        from doped.analysis import _get_defect_frac_coords_from_structures
+        from doped.parsing import _get_defect_frac_coords_from_structures
 
         bulk = Structure.from_file(f"{self.ytos_example_dir}/Bulk/POSCAR")
         assert np.allclose(
@@ -922,8 +939,8 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
         entry_corr = get_gkfo_correction(self.F_O_1_entry, final_outcar, -1, [6, 6, 5], verbose=False)
         bare_args = (None, final_outcar, -1, [6, 6, 5], self.ytos_dielectric)
         bare_kwargs = {
-            "defect_outcar": final_outcar,
-            "bulk_outcar": f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
+            "defect_site_potentials": final_outcar,
+            "bulk_site_potentials": f"{self.ytos_example_dir}/Bulk/OUTCAR.gz",
             "charge_state": 1,
             "defect_coords": self.F_O_1_entry.sc_defect_frac_coords,
             "defect_supercell": f"{self.ytos_example_dir}/F_O_1/CONTCAR",
@@ -935,8 +952,10 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
 
         # initial state and bulk site potentials are required (rather than a point-charge-only eFNV); e.g.
         # for a neutral initial state, where the eFNV correction itself doesn't need them:
-        with pytest.raises(ValueError, match="`defect_outcar` and `bulk_outcar`"):
-            get_gkfo_correction(*bare_args, **{**bare_kwargs, "bulk_outcar": None, "charge_state": 0})
+        with pytest.raises(ValueError, match="`defect_site_potentials` and `bulk_site_potentials`"):
+            get_gkfo_correction(
+                *bare_args, **{**bare_kwargs, "bulk_site_potentials": None, "charge_state": 0}
+            )
         with pytest.raises(TypeError, match="multiple values for keyword argument 'plot'"):
             get_gkfo_correction(*bare_args, **bare_kwargs, plot=True)  # no plotting of the initial eFNV
         gkfo_correction = entry_corr.metadata["pydefect_GkfoCorrection"]
@@ -973,7 +992,7 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             0,
             0.6,
             [6, 6, 5],
-            displaced_outcar=outcar,
+            displaced_site_potentials=outcar,
             verbose=False,
         )
         bare_corr = get_ccd_correction(
@@ -983,8 +1002,8 @@ class CorrectionsPlottingTestCase(unittest.TestCase):
             0.6,
             [6, 6, 5],
             self.ytos_dielectric,
-            displaced_outcar=outcar,
-            defect_outcar=outcar,
+            displaced_site_potentials=outcar,
+            defect_site_potentials=outcar,
             charge_state=1,
             defect_coords=self.F_O_1_entry.sc_defect_frac_coords,
             defect_supercell=relaxed_supercell,
@@ -1036,7 +1055,7 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
     """
 
     def setUp(self):
-        self.data_dir = os.path.join(data_dir, "MgO_v_O_vertical_transition")
+        self.data_dir = os.path.join(vasp_data_dir, "MgO_v_O_vertical_transition")
         self.initial_outcar = f"{self.data_dir}/initial_+1/OUTCAR.gz"
         self.final_outcar = f"{self.data_dir}/final_+2/OUTCAR.gz"  # same geometry as initial, q = +2
         self.ion_clamped_dielectric = 2.769
@@ -1046,7 +1065,7 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
             "defect_coords": [0.25, 0, 0],
             "defect_supercell": f"{self.data_dir}/initial_+1/POSCAR",
             "bulk_supercell": f"{self.data_dir}/bulk/POSCAR",
-            "bulk_outcar": f"{self.data_dir}/bulk/OUTCAR.gz",
+            "bulk_site_potentials": f"{self.data_dir}/bulk/OUTCAR.gz",
             "defect_region_radius": 4.172850425,  # as in pydefect reference
             "verbose": False,
         }
@@ -1062,7 +1081,7 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
             1,
             self.ion_clamped_dielectric,
             self.dielectric,
-            defect_outcar=self.initial_outcar,
+            defect_site_potentials=self.initial_outcar,
             **{**self.kwargs, "verbose": True},
         )
         assert "Calculated GKFO correction is" in output
@@ -1099,10 +1118,10 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
                     None, self.final_outcar, 1, dielectric, dielectric, self.initial_outcar, **self.kwargs
                 ).correction_energy
                 initial_efnv_corr = get_kumagai_correction(
-                    dielectric=dielectric, defect_outcar=self.initial_outcar, **self.kwargs
+                    dielectric=dielectric, defect_site_potentials=self.initial_outcar, **self.kwargs
                 ).correction_energy
                 final_efnv_corr = get_kumagai_correction(
-                    dielectric=dielectric, defect_outcar=self.final_outcar, **final_kwargs
+                    dielectric=dielectric, defect_site_potentials=self.final_outcar, **final_kwargs
                 ).correction_energy
                 assert np.isclose(gkfo_corr, final_efnv_corr - initial_efnv_corr, atol=1e-8)
 
@@ -1150,8 +1169,8 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
             "defect_entry": None,
             "displaced_supercell": displaced_supercell,
             "other_charge_state": 2,
-            "displaced_outcar": self.final_outcar,
-            "defect_outcar": self.initial_outcar,
+            "displaced_site_potentials": self.final_outcar,
+            "defect_site_potentials": self.initial_outcar,
             "charge_state": 1,
             "defect_supercell": relaxed_supercell,
             "defect_coords": self.kwargs["defect_coords"],
@@ -1177,7 +1196,7 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
                 structure=kwargs[f"{key}_supercell"],
                 energy=np.inf,
                 magnetization=np.inf,
-                potentials=get_core_potentials_from_outcar(kwargs[f"{key}_outcar"]),
+                potentials=get_core_potentials_from_outcar(kwargs[f"{key}_site_potentials"]),
             )
             for key in ("displaced", "defect")
         ]
@@ -1216,8 +1235,8 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
             "defect_coords": kwargs["defect_coords"],
             "defect_supercell": kwargs["displaced_supercell"],
             "bulk_supercell": kwargs["defect_supercell"],
-            "defect_outcar": self.final_outcar,
-            "bulk_outcar": self.initial_outcar,
+            "defect_site_potentials": self.final_outcar,
+            "bulk_site_potentials": self.initial_outcar,
             "verbose": False,
         }
         ion_clamped = np.array([[6.0, 0.5, 0.0], [0.5, 7.0, -1.0], [0.0, -1.0, 10.0]])
@@ -1258,7 +1277,10 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
 
             # point charge term only, if the site potentials are not available:
             pc_only_corr, _output, w = _run_func_and_capture_stdout_warnings(
-                get_ccd_correction, displacement=0.8, **dielectrics, **{**kwargs, "displaced_outcar": None}
+                get_ccd_correction,
+                displacement=0.8,
+                **dielectrics,
+                **{**kwargs, "displaced_site_potentials": None},
             )
             assert any("only the point charge term" in str(warning.message) for warning in w)
             assert pc_only_corr.metadata["point_charge_only"]
@@ -1322,9 +1344,11 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
                 )
         with pytest.raises(ValueError, match="Dielectric constant must be provided"):
             get_ccd_correction(**kwargs)
-        with pytest.raises(TypeError, match="multiple values for keyword argument 'bulk_outcar'"):
+        with pytest.raises(TypeError, match="multiple values for keyword argument 'bulk_site_potentials'"):
             get_ccd_correction(  # the relaxed structure is the reference here, rather than the bulk
-                dielectric=self.dielectric, bulk_outcar=self.kwargs["bulk_outcar"], **kwargs
+                dielectric=self.dielectric,
+                bulk_site_potentials=self.kwargs["bulk_site_potentials"],
+                **kwargs,
             )
 
     def test_gkfo_correction_errors(self):
@@ -1349,7 +1373,9 @@ class GKFO_CCD_CorrectionsTestCase(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # non-matching bulk supercell here, see class docstring
             with pytest.raises(ValueError, match="must match the sites of the defect supercell"):
-                get_gkfo_correction(None, self.kwargs["bulk_outcar"], *args[2:], **self.kwargs)  # 64 sites
+                get_gkfo_correction(
+                    None, self.kwargs["bulk_site_potentials"], *args[2:], **self.kwargs
+                )  # 64 sites
 
 
 class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
@@ -1652,3 +1678,190 @@ class Ga2O3SplitVacanciesTestCase(unittest.TestCase):
         assert np.isclose(corr.correction_energy, 0.544, atol=1e-3)  # 0.583 eV with eFNV
         assert "point_charges" not in corr.metadata
         return fig
+
+
+class AtomicSitePotentialsTestCase(unittest.TestCase):
+    r"""
+    Tests for the Gaussian-smeared atomic-site potentials sampled from
+    volumetric electrostatic potentials (e.g. VASP ``LOCPOT``\s, espresso
+    ``pp.x`` cubes), with ``doped.io.utils.get_atomic_site_potentials``, for
+    the eFNV finite-size charge correction.
+    """
+
+    def test_smearing_matches_analytic_plane_wave_on_odd_grid(self):
+        """
+        Smearing a single plane wave must scale it by exactly ``exp(-beta^2
+        |G|^2 / 2)``, on odd FFT grids as well as even ones.
+
+        ``n = 35`` with ``h = 17`` places the wave in the Nyquist-most
+        frequency bin, which is the one (and only) bin where an
+        ``arange(-n//2, n//2)`` frequency ladder assigns the wrong Miller
+        index for odd ``n`` (``-18`` rather than ``+17``, i.e. ``|G|^2`` 12%
+        too large), giving a site potential ~23% too small here.
+        """
+        n, h, a, beta = 35, 17, 10.0, 0.3  # odd grid; Nyquist-most bin; cubic cell (Å); beta (Å)
+        structure = Structure(Lattice.cubic(a), ["H"], [[0.0, 0.0, 0.0]])
+        wave = np.cos(2 * np.pi * h * np.arange(n) / n)  # varies along the first lattice vector only
+        data = np.broadcast_to(wave[:, None, None], (n, n, n)).copy()
+
+        volumetric_data = VolumetricData(structure, {"total": data})
+        # the sampled potentials are negated, for the ``doped``/``pydefect`` eFNV sign convention:
+        site_potential = get_atomic_site_potentials(volumetric_data, beta=beta)["site_potentials"][0]
+
+        # exact; as this site lies on a grid point; the wrong Miller index would shift the result by ~23%:
+        assert np.isclose(site_potential, -np.exp(-0.5 * beta**2 * (2 * np.pi * h / a) ** 2), rtol=1e-12)
+
+    def test_per_element_smearing_widths(self):
+        """
+        With ``beta=None`` (the default), each site must be sampled from the
+        grid smeared with *its own* element's width (``rc``, from
+        ``PAW_COMPENSATION_RADII``), with elements missing from that table
+        falling back to the median tabulated radius with a warning.
+        """
+        assert np.isclose(_FALLBACK_SMEARING_WIDTH, np.median(list(PAW_COMPENSATION_RADII.values())))
+        assert 0.6 < _FALLBACK_SMEARING_WIDTH < 0.7  # bohr; within 25% of the heavy elements it serves
+        a, n = 8.0, 20
+        structure = Structure(
+            Lattice.cubic(a),
+            ["Cd", "Te", "Cd", "Tc"],  # Tc is not in ``PAW_COMPENSATION_RADII``
+            [[0, 0, 0], [0.5, 0.5, 0.5], [0.25, 0.5, 0.75], [0.75, 0.25, 0.5]],
+        )
+        axis = np.arange(n) / n
+        data = (  # deterministic, non-separable, with enough structure to resolve the widths apart
+            np.sin(2 * np.pi * axis)[:, None, None]
+            * np.cos(6 * np.pi * axis)[None, :, None]
+            * np.sin(8 * np.pi * axis)[None, None, :]
+            + np.cos(4 * np.pi * (axis[:, None, None] + axis[None, :, None] + axis[None, None, :]))
+        )
+        volumetric_data = VolumetricData(structure, {"total": data})
+
+        sampled, _output, w = _run_func_and_capture_stdout_warnings(
+            get_atomic_site_potentials, volumetric_data
+        )
+        assert any(
+            issubclass(warning.category, UserWarning)
+            and "No PAW compensation-charge radius is tabulated for ['Tc']" in str(warning.message)
+            for warning in w
+        )
+        per_element = sampled["site_potentials"]
+
+        # widths are tabulated in bohr, and so converted here for this (eV, Å) ``VolumetricData`` input:
+        for width_bohr, sites in [
+            (PAW_COMPENSATION_RADII["Cd"], [0, 2]),
+            (PAW_COMPENSATION_RADII["Te"], [1]),
+            (_FALLBACK_SMEARING_WIDTH, [3]),  # the fallback width (table median), for Tc
+        ]:
+            single = get_atomic_site_potentials(volumetric_data, beta=width_bohr * BOHR_TO_ANGSTROM)[
+                "site_potentials"
+            ]
+            assert np.allclose(per_element[sites], single[sites], rtol=0, atol=1e-12)
+            others = [i for i in range(len(structure)) if i not in sites]
+            assert not np.any(np.isclose(per_element[others], single[others], rtol=0, atol=1e-12))
+
+    def test_beta_dict_input(self):
+        """
+        ``beta`` can be given as a ``{element symbol: width}`` dict, with
+        unlisted elements taking their tabulated default, and keys for elements
+        absent from the structure ignored without warning.
+        """
+        a, n = 8.0, 8
+        structure = Structure(
+            Lattice.cubic(a), ["Cd", "Te", "Cd"], [[0, 0, 0], [0.5, 0.5, 0.5], [0.25, 0.5, 0.75]]
+        )
+        axis = np.arange(n) / n
+        data = np.cos(2 * np.pi * (axis[:, None, None] + 2 * axis[None, :, None] - axis[None, None, :]))
+        volumetric_data = VolumetricData(structure, {"total": data})
+
+        default = PAW_COMPENSATION_RADII["Te"] * BOHR_TO_ANGSTROM
+        mixed = get_atomic_site_potentials(volumetric_data, beta={"Cd": 0.4})["site_potentials"]
+        for width, sites in [(0.4, [0, 2]), (default, [1])]:
+            single = get_atomic_site_potentials(volumetric_data, beta=width)["site_potentials"]
+            assert np.allclose(mixed[sites], single[sites], rtol=0, atol=1e-12)
+            others = [i for i in range(len(structure)) if i not in sites]
+            assert not np.any(np.isclose(mixed[others], single[others], rtol=0, atol=1e-12))
+
+        # keys for elements absent from the structure are ignored without warning, as the same dict
+        # is used for the bulk and every defect supercell:
+        sampled, _output, w = _run_func_and_capture_stdout_warnings(
+            get_atomic_site_potentials, volumetric_data, beta={"Cd": 0.4, "Mg": 0.3}
+        )
+        assert not [warning for warning in w if issubclass(warning.category, UserWarning)]
+        assert np.array_equal(mixed, sampled["site_potentials"])
+
+    def test_spin_polarised_locpot(self):
+        r"""
+        Spin-polarised ``LOCPOT``\s hold ``spin_up``/``spin_down`` data, for
+        which ``total`` is a deprecated alias in ``pymatgen-core`` (and so an
+        error in these tests); their site potentials must match those of the
+        same (spin-independent) potential as unpolarised ``total`` data.
+        """
+        structure = Structure(Lattice.cubic(8.0), ["Cd", "Te"], [[0, 0, 0], [0.5, 0.5, 0.5]])
+        axis = np.arange(8) / 8
+        data = np.cos(2 * np.pi * (axis[:, None, None] + 2 * axis[None, :, None] - axis[None, None, :]))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            locpot_path = os.path.join(tmpdir, "LOCPOT")
+            Locpot(structure, {"spin_up": data, "spin_down": data}).write_file(locpot_path)
+            spin_polarised = get_atomic_site_potentials(get_locpot(locpot_path))["site_potentials"]
+
+        unpolarised = get_atomic_site_potentials(VolumetricData(structure, {"total": data}))
+        assert np.allclose(spin_polarised, unpolarised["site_potentials"], rtol=0, atol=1e-10)
+
+    def test_locpot_site_potentials_match_outcar(self):
+        r"""
+        The default per-element smearing widths (``beta = rc``), checked
+        against VASP: site potentials sampled from ``LOCPOT``\s, against the
+        core potentials that VASP writes to the ``OUTCAR`` of the same
+        calculation (as used by ``pydefect``'s eFNV implementation, and so by
+        ``doped`` with VASP).
+
+        Both come from the same code, structures and POTCARs, so any mismatch
+        in the (defect - bulk) site potentials far from the defect comes from
+        the smearing alone. The mean (defect - bulk) site potentials over the
+        eFNV sampling region must match to within 3 mV for each element, and
+        the eFNV corrections to within 5 meV.
+
+        Currently the largest differences are 2.2 mV (Cd) and 3.6 meV (CdTe
+        ``v_Cd_-2``), and 1.9 mV (O) and 0.7 meV for MgO. Using ``rc /
+        sqrt(2)``, or mixing up bohr and Å (widths 1.89x too small or large)
+        breaks these, with Cd potentials off by 5.3, 6.9 and 15.9 mV, and the
+        CdTe correction by 8.9, 12.2 and 24.0 meV.
+
+        The MgO data is a single point of the unrelaxed ``Mg_O_+1`` supercell
+        (so its defect entry is taken from the stored ``DefectsGenerator``),
+        with reduced ``LOCPOT``\s; see
+        ``tests/data/vasp/MgO_LOCPOT_vs_OUTCAR/README.md``.
+        """
+        cdte_dir = f"{data_dir}/vasp/CdTe_charge_correction_tests"
+        mgo_dir = f"{data_dir}/vasp/MgO_LOCPOT_vs_OUTCAR"
+        ytos_dir = f"{EXAMPLE_DIR}/YTOS"
+
+        def parsed(defect_dir, bulk_dir, dielectric):
+            entry = DefectParser.from_paths(defect_dir, bulk_dir, dielectric=dielectric).defect_entry
+            return entry, {"defect": defect_dir, "bulk": bulk_dir}, dielectric
+
+        with warnings.catch_warnings():  # parsing warnings are not under test here
+            warnings.simplefilter("ignore")
+            mgo_entry = loadfn(f"{EXAMPLE_DIR}/MgO/MgO_defects_generator.json.gz")["Mg_O_+1"]
+            systems = {  # name: (defect entry, {"defect"/"bulk": calculation directory}, dielectric)
+                "CdTe v_Cd_-2": parsed(f"{cdte_dir}/v_Cd_-2_vasp_gam", f"{cdte_dir}/bulk_vasp_gam", 9.13),
+                "YTOS F_O_1": parsed(f"{ytos_dir}/F_O_1", f"{ytos_dir}/Bulk", [40.7, 40.7, 25.2]),
+                "MgO Mg_O_+1": (
+                    mgo_entry,
+                    {"defect": f"{mgo_dir}/Mg_O_+1", "bulk": f"{mgo_dir}/MgO_bulk"},
+                    9.9934,
+                ),
+            }
+
+        for name, (entry, calc_dirs, dielectric) in systems.items():
+            with self.subTest(name):
+                sampled = {
+                    key: get_atomic_site_potentials(get_locpot(f"{path}/LOCPOT.gz"))
+                    for key, path in calc_dirs.items()
+                }
+                _assert_site_potentials_match(
+                    name,
+                    entry,
+                    dielectric,
+                    _sampled_site_potentials(sampled, entry),
+                    _outcar_site_potentials(calc_dirs),
+                )
